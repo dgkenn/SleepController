@@ -147,6 +147,18 @@ def choose_device(current: str, ids: list, statuses: dict, override: Optional[st
     return current, "the app's current Pod (no Pod online)"
 
 
+def device_model(dev: dict) -> Optional[str]:
+    """A short model label from a device record (field names vary by Pod generation)."""
+    if not isinstance(dev, dict):
+        return None
+    sensor = dev.get("sensorInfo") or {}
+    # not hubInfo or serials: this label is published in the public health snapshot
+    for v in (dev.get("modelString"), sensor.get("skuName")):
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:40]
+    return None
+
+
 class EightSleepAuthError(Exception):
     """Authentication (password or refresh grant) failed."""
 
@@ -352,23 +364,9 @@ class EightSleepDirectClient:
         # More than one Pod on the account (an upgrade: the new Pod added beside the old one).
         # ``currentDevice`` can stay on the old, unplugged Pod, which reads as "online: false"
         # forever -- so look at each and drive the one that is actually there.
-        ids = [str(d) for d in (user_obj.get("devices") or []) if d]
-        self.sensor_inventory["devices_on_account"] = max(len(ids), 1)
-        if len(ids) > 1 or os.environ.get("EIGHT_DEVICE_ID"):
-            statuses = {}
-            for did in ids:
-                try:
-                    got = await self._request("GET", f"{CLIENT_API_URL}/devices/{did}")
-                    statuses[did] = got.get("result", got) if isinstance(got, dict) else {}
-                except Exception:
-                    statuses[did] = {}
-            chosen, why = choose_device(self._device_id, ids, statuses,
-                                        os.environ.get("EIGHT_DEVICE_ID"))
-            if chosen != self._device_id:
-                _LOGGER.warning("Eight Sleep: %d Pods on the account; driving the one that is "
-                                "%s, not the app's current one", len(ids), why)
-            self._device_id = chosen
-            self.sensor_inventory["device_choice"] = why
+        self._device_ids = [str(d) for d in (user_obj.get("devices") or []) if d]
+        self.sensor_inventory["devices_on_account"] = max(len(self._device_ids), 1)
+        await self._pick_device()
         # Only adopt the API's side when it is a real physical side. It also
         # returns ``solo``/``away`` (away mode), which must NOT overwrite the
         # configured physical side -- otherwise device reads target keys that do
@@ -565,6 +563,32 @@ class EightSleepDirectClient:
         s = (self.side or "").lower()
         return s if s in ("left", "right") else "left"
 
+    async def _pick_device(self) -> None:
+        """With several Pods on the account, drive the one that is plugged in (choose_device)."""
+        ids = list(getattr(self, "_device_ids", None) or [])
+        self._device_recheck_at = time.monotonic()
+        if len(ids) <= 1 and not os.environ.get("EIGHT_DEVICE_ID"):
+            return
+        statuses = {}
+        for did in ids:
+            try:
+                got = await self._request("GET", f"{CLIENT_API_URL}/devices/{did}")
+                statuses[did] = got.get("result", got) if isinstance(got, dict) else {}
+            except Exception:
+                statuses[did] = {}
+        chosen, why = choose_device(self._device_id, ids, statuses,
+                                    os.environ.get("EIGHT_DEVICE_ID"))
+        if chosen != self._device_id:
+            _LOGGER.warning("Eight Sleep: %d Pods on the account; switching to the one that is %s",
+                            len(ids), why)
+            self._device_id = chosen
+            self._device = statuses.get(chosen) or self._device
+        self.sensor_inventory["device_choice"] = why
+        self.sensor_inventory["device_model"] = device_model(statuses.get(chosen) or {})
+
+    #: while the driven Pod reads offline and another is on the account, look again this often
+    DEVICE_RECHECK_S = 300
+
     async def update_device(self) -> None:
         """Fast device-state GET (~150ms live; rate-limit-tolerant at a few-second cadence).
         On failure, logs and keeps the last-known-good ``self._device`` (never raises)."""
@@ -580,6 +604,14 @@ class EightSleepDirectClient:
             return
         self._device = result
         self._device_ts = datetime.now()
+        # A newly plugged-in Pod comes online after start-up: switch to it without a restart.
+        if (result.get("online") is False and len(getattr(self, "_device_ids", None) or []) > 1
+                and time.monotonic() - getattr(self, "_device_recheck_at", 0.0)
+                >= self.DEVICE_RECHECK_S):
+            try:
+                await self._pick_device()
+            except Exception as exc:          # never let the re-check break the device read
+                _LOGGER.warning("device re-check failed: %r", exc)
 
     # ------------------------------------------------------------ slow path: physiology
     def _extract_latest_physiology(self, days: list) -> dict:
