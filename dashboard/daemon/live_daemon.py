@@ -1697,12 +1697,34 @@ class LiveDashboardDaemon:
                      "tempBedC": "bed temperature", "tempRoomC": "room temperature",
                      "tnt": "tosses and turns"}
 
+    def _store_pod_hypnogram(self) -> None:
+        """The Pod's own staging of recorded nights -> ``pod_sleep``, a rater in the morning
+        comparison (``wearable_consensus``). Only when the trends history was re-read."""
+        segs = getattr(self.client, "pod_hypnogram", None)
+        if not segs or segs is getattr(self, "_pod_hyp_seen", None):
+            return
+        self._pod_hyp_seen = segs
+        try:
+            from sleepctl.learning.wearable_consensus import store_pod_hypnogram
+            added = store_pod_hypnogram(self.repo.conn, segs)
+            if added:
+                self._log(f"Eight Sleep staging: stored {added} new stage segments for the "
+                          f"morning comparison")
+        except Exception as exc:
+            self._skip("pod hypnogram", exc)
+
     def _log_sensor_inventory(self) -> None:
         """Log what Eight Sleep's sleep-data feed returns, whenever that changes (a
         subscription bought or lapsed shows up as one line in the published daemon log)."""
         inv = getattr(self.client, "sensor_inventory", None)
         if not isinstance(inv, dict) or not inv.get("checked"):
             return
+        self._store_pod_hypnogram()
+        choice = (inv.get("device_choice"), inv.get("device_model"))
+        if inv.get("device_choice") and choice != getattr(self, "_device_choice_sig", None):
+            self._device_choice_sig = choice
+            self._log(f"Eight Sleep: {inv.get('devices_on_account')} Pods on the account; driving "
+                      f"{inv.get('device_model') or 'a Pod'} -- {inv.get('device_choice')}")
         nights = inv.get("nights_7d")
         if isinstance(nights, list):
             hsig = (tuple((n.get("day"), n.get("sessions")) for n in nights),

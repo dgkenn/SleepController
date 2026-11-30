@@ -147,6 +147,36 @@ def choose_device(current: str, ids: list, statuses: dict, override: Optional[st
     return current, "the app's current Pod (no Pod online)"
 
 
+_POD_STAGES = {"awake": "awake", "light": "light", "deep": "deep", "rem": "rem"}
+
+
+def session_segments(days: list) -> list:
+    """Eight Sleep's own hypnogram from a trends response: ``[{start, end, stage}]`` in UTC ISO.
+
+    Each session carries ``ts`` (its start) and ``stages`` -- consecutive ``{stage, duration}``
+    runs in seconds. "out" (out of bed) is dropped: it is not a sleep stage to compare."""
+    out = []
+    for day in days or []:
+        for sess in (day or {}).get("sessions") or []:
+            t0 = _parse_iso((sess or {}).get("ts"))
+            if t0 is None:
+                continue
+            t = t0
+            for run in (sess or {}).get("stages") or []:
+                try:
+                    dur = float((run or {}).get("duration") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if dur <= 0:
+                    continue
+                end = t + timedelta(seconds=dur)
+                stage = _POD_STAGES.get(str((run or {}).get("stage") or "").lower())
+                if stage:
+                    out.append({"start": t.isoformat(), "end": end.isoformat(), "stage": stage})
+                t = end
+    return out
+
+
 def device_model(dev: dict) -> Optional[str]:
     """A short model label from a device record (field names vary by Pod generation)."""
     if not isinstance(dev, dict):
@@ -677,6 +707,8 @@ class EightSleepDirectClient:
                 {"day": (d or {}).get("day"), "sessions": len((d or {}).get("sessions") or [])}
                 for d in days]
             self.sensor_inventory["day_keys"] = sorted({k for d in days for k in (d or {})})
+            # The Pod's own staging of each recorded night: a rater in the morning comparison.
+            self.pod_hypnogram = session_segments(days)
         except Exception as exc:
             self.sensor_inventory["nights_7d_error"] = str(exc)[:160]
         # The other session feed (what pyEight / Home Assistant read): if trends is empty but

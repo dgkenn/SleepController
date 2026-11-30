@@ -55,19 +55,21 @@ CONF_MIN = 0.7                 # reference posterior needed for an epoch to beco
 MAX_NIGHTS = 21                # recent nights considered
 MIN_REF_EPOCHS = 120           # an hour of referenced epochs before a night counts
 EM_ITERS = 25
-SOURCES = ("apple", "bevel", "autosleep", "openvitals", "ours", "ours_replay")
+SOURCES = ("apple", "bevel", "autosleep", "openvitals", "eightsleep", "ours", "ours_replay")
 #: The raters whose votes set the label our stager is calibrated against. OpenVitals
 #: (sleepctl.ml.openvitals: PSG-trained, heart-rate only, whole-night) is independent of Apple's
 #: algorithm and corrects its known deep-sleep under-call; ours never votes on its own label.
-REFERENCES = ("apple", "bevel", "autosleep", "openvitals")
+REFERENCES = ("apple", "bevel", "autosleep", "openvitals", "eightsleep")
 #: Raters with no independent PSG validation: they vote only after earning it on this sleeper's
 #: nights (see :func:`_earned_gate`). AutoSleep has no published validation and, in its "Apple
 #: sleep stages" mode, re-uses Apple's own stages; OpenVitals' accuracy is its author's benchmark.
-GATED = ("autosleep", "openvitals")
+#: The Pod's own stages (Eight Sleep's cloud, from the cover's sensors) are the maker's claim,
+#: with no independent PSG validation of this Pod, so they earn their vote the same way.
+GATED = ("autosleep", "openvitals", "eightsleep")
 #: Prior pseudo-counts on each confusion row: this many "agreed" epochs on the diagonal, one per
 #: off-diagonal cell. Apple's stages are PSG-validated; Bevel's method is unpublished; ours is
 #: what is being corrected.
-PRIOR_DIAG = {"apple": 40.0, "bevel": 20.0, "autosleep": 12.0, "openvitals": 25.0,
+PRIOR_DIAG = {"apple": 40.0, "bevel": 20.0, "autosleep": 12.0, "openvitals": 25.0, "eightsleep": 15.0,
               "ours": 10.0, "ours_replay": 6.0}
 #: Apple's prior is not "mostly right everywhere". Against lab PSG (Apple Watch Series 8, 35
 #: healthy adults; Sensors 2024, PMC11511193) Apple under-called deep sleep by ~43 min and wake by
@@ -100,8 +102,14 @@ CREATE TABLE IF NOT EXISTS consensus_hypnogram (
     epoch_s REAL NOT NULL DEFAULT 30,
     stage TEXT NOT NULL,           -- awake|light|deep|rem, or unknown (abstained)
     confidence REAL,               -- reference posterior of that stage
-    apple TEXT, bevel TEXT, ours TEXT, openvitals TEXT, autosleep TEXT,
+    apple TEXT, bevel TEXT, ours TEXT, openvitals TEXT, autosleep TEXT, eightsleep TEXT,
     PRIMARY KEY (night_date, epoch_unix)
+);
+-- the Pod's own hypnogram (Eight Sleep trends), kept apart from Apple Health's uploads
+CREATE TABLE IF NOT EXISTS pod_sleep (
+    start TEXT NOT NULL, end TEXT NOT NULL, stage TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'eightsleep', received TEXT,
+    PRIMARY KEY (start, end, stage, source)
 );
 CREATE TABLE IF NOT EXISTS staging_consensus (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -113,13 +121,15 @@ CREATE TABLE IF NOT EXISTS staging_consensus (
 
 #: Raters that arrive as Apple Health sleep samples (the rest are computed here).
 HEALTH_KINDS = ("apple", "bevel", "autosleep")
+#: Raters read from a stored hypnogram (Health uploads + the Pod's own).
+STORED_KINDS = HEALTH_KINDS + ("eightsleep",)
 
 
 def ensure_schema(conn) -> None:
     conn.executescript(CONSENSUS_DDL)
     try:
         have = {r[1] for r in conn.execute("PRAGMA table_info(consensus_hypnogram)").fetchall()}
-        for col in ("openvitals", "autosleep"):
+        for col in ("openvitals", "autosleep", "eightsleep"):
             if col not in have:
                 conn.execute(f"ALTER TABLE consensus_hypnogram ADD COLUMN {col} TEXT")
     except Exception:
@@ -133,6 +143,8 @@ def source_kind(src) -> Optional[str]:
         return "bevel"
     if "autosleep" in s or "auto sleep" in s:
         return "autosleep"
+    if "eight" in s or "8slp" in s:
+        return "eightsleep"           # the Eight Sleep app writing its stages to Apple Health
     if not s or any(k in s for k in ("watch", "iphone", "apple", "health")):
         return "apple"
     return None   # another app (AutoSleep, Pillow, ...) -- not one of the three
@@ -166,9 +178,25 @@ def recent_nights(conn, limit: int = MAX_NIGHTS) -> List[Tuple[str, float, float
     return out
 
 
+def store_pod_hypnogram(conn, segments) -> int:
+    """Keep the Pod's own stages (``[{start, end, stage}]``, UTC ISO) for the comparison.
+    Idempotent: the same night re-read every few hours is stored once."""
+    if not segments:
+        return 0
+    ensure_schema(conn)
+    now = datetime.now(timezone.utc).isoformat()
+    rows = [(g["start"], g["end"], g["stage"], now) for g in segments
+            if g.get("start") and g.get("end") and g.get("stage")]
+    before = conn.total_changes
+    conn.executemany("INSERT OR IGNORE INTO pod_sleep (start, end, stage, received) "
+                     "VALUES (?,?,?,?)", rows)
+    conn.commit()
+    return conn.total_changes - before
+
+
 def _segments(conn, lo: float, hi: float) -> Dict[str, List[Tuple[float, float, str]]]:
     """Health sleep segments overlapping [lo, hi), per source kind, mapped to our classes."""
-    out: Dict[str, List[Tuple[float, float, str]]] = {k: [] for k in HEALTH_KINDS}
+    out: Dict[str, List[Tuple[float, float, str]]] = {k: [] for k in STORED_KINDS}
     lo_s = datetime.fromtimestamp(lo - 86400, timezone.utc).isoformat()
     hi_s = datetime.fromtimestamp(hi + 86400, timezone.utc).isoformat()
     try:
@@ -176,8 +204,15 @@ def _segments(conn, lo: float, hi: float) -> Dict[str, List[Tuple[float, float, 
                             "WHERE end > ? AND start < ?", (lo_s, hi_s)).fetchall()
     except Exception:
         return out
+    try:
+        rows = list(rows) + [(st, en, stage, "eightsleep") for st, en, stage in conn.execute(
+            "SELECT start, end, stage FROM pod_sleep WHERE end > ? AND start < ?",
+            (lo_s, hi_s)).fetchall()]
+    except Exception:
+        pass
     for st, en, stage, src in rows:
-        kind, cls = source_kind(src), _HEALTH_STAGE.get(str(stage or "").lower())
+        kind = "eightsleep" if src == "eightsleep" else source_kind(src)
+        cls = _HEALTH_STAGE.get(str(stage or "").lower())
         a, b = _iso_unix(st), _iso_unix(en)
         if kind in out and cls and a is not None and b is not None and b > lo and a < hi:
             out[kind].append((a, b, cls))
@@ -209,7 +244,7 @@ def assemble_night(conn, night_date: str, lo: float, hi: float,
         return None
     g0 = math.floor(g0 / EPOCH_S) * EPOCH_S
     times = [g0 + i * EPOCH_S for i in range(int((g1 - g0) // EPOCH_S))]
-    labels = {k: [_label_at(segs[k], t + EPOCH_S / 2) for t in times] for k in HEALTH_KINDS}
+    labels = {k: [_label_at(segs[k], t + EPOCH_S / 2) for t in times] for k in STORED_KINDS}
     ours = recorded_labels(conn, night_date)
     labels["ours"] = align([(t, EPOCH_S, "") for t in times], ours) if ours else [None] * len(times)
     labels["openvitals"] = [None] * len(times)
@@ -457,7 +492,8 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
                                              if a["labels"]["ours_replay"][ei] else None)
         rows.append((a["night_date"], t, local_naive(t), EPOCH_S, stage, round(p[k], 4),
                      a["labels"]["apple"][ei], a["labels"]["bevel"][ei], ours_l,
-                     a["labels"]["openvitals"][ei], a["labels"]["autosleep"][ei]))
+                     a["labels"]["openvitals"][ei], a["labels"]["autosleep"][ei],
+                     a["labels"]["eightsleep"][ei]))
         per_night.setdefault(ni, {"n": 0, "labelled": 0})
         per_night[ni]["n"] += 1
         per_night[ni]["labelled"] += stage != "unknown"
@@ -466,7 +502,7 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
                      (assembled[ni]["night_date"],))
     conn.executemany("INSERT OR REPLACE INTO consensus_hypnogram (night_date, epoch_unix, "
                      "epoch_ts, epoch_s, stage, confidence, apple, bevel, ours, openvitals, "
-                     "autosleep) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+                     "autosleep, eightsleep) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     conn.commit()
 
     pooled: Dict[str, Tuple[list, list]] = {}
@@ -483,7 +519,9 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
                      ("autosleep", "openvitals"), ("bevel", "openvitals"),
                      ("apple", "ours"), ("bevel", "ours"), ("openvitals", "ours"),
                      ("ours", "consensus"), ("ours_replay", "consensus"),
-                     ("apple", "ours_replay"), ("openvitals", "ours_replay")):
+                     ("apple", "ours_replay"), ("openvitals", "ours_replay"),
+                     ("apple", "eightsleep"), ("eightsleep", "ours"),
+                     ("openvitals", "eightsleep")):
             pairs = [(u, v) for u, v in zip(streams[x], streams[y]) if u in _IDX and v in _IDX]
             if len(pairs) >= MIN_REF_EPOCHS:
                 kap = cohen_kappa([u for u, _ in pairs], [v for _, v in pairs])
