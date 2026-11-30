@@ -616,6 +616,28 @@ class EightSleepDirectClient:
         self.sensor_inventory["device_choice"] = why
         self.sensor_inventory["device_model"] = device_model(statuses.get(chosen) or {})
 
+    async def _refresh_device_list(self) -> None:
+        """Re-read the account's Pods (``/users/me``) and pick again. Never raises."""
+        self._device_recheck_at = time.monotonic()
+        try:
+            me = await self._request("GET", f"{CLIENT_API_URL}/users/me")
+        except Exception as exc:
+            _LOGGER.warning("device list refresh failed: %r", exc)
+            return
+        user_obj = (me or {}).get("user", {}) or {}
+        ids = [str(d) for d in (user_obj.get("devices") or []) if d]
+        current = str((user_obj.get("currentDevice") or {}).get("id") or "")
+        if not ids and not current:
+            return
+        self._device_ids = ids or [current]
+        self.sensor_inventory["devices_on_account"] = max(len(self._device_ids), 1)
+        if self._device_id not in self._device_ids:
+            _LOGGER.warning("Eight Sleep: the driven Pod is no longer on the account; "
+                            "switching to the account's current Pod")
+            self._device_id = current or self._device_ids[0]
+            self.sensor_inventory["device_choice"] = "the account's current Pod (the old one was removed)"
+        await self._pick_device()
+
     #: while the driven Pod reads offline and another is on the account, look again this often
     DEVICE_RECHECK_S = 300
 
@@ -628,6 +650,11 @@ class EightSleepDirectClient:
             data = await self._request("GET", f"{CLIENT_API_URL}/devices/{self._device_id}")
         except EightSleepRequestError as exc:
             _LOGGER.warning("device update failed, using stale data: %r", exc)
+            # The Pod may have been replaced (removed from the account, a new one added) while
+            # this process ran: re-read the account's Pods now and then instead of polling a
+            # device that is gone for good.
+            if time.monotonic() - getattr(self, "_device_recheck_at", 0.0) >= self.DEVICE_RECHECK_S:
+                await self._refresh_device_list()
             return
         result = data.get("result", data) if isinstance(data, dict) else None
         if not isinstance(result, dict):

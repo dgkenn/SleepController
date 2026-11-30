@@ -50,3 +50,28 @@ def test_a_pod_plugged_in_after_start_up_is_picked_up_without_a_restart():
     assert c._device_id == "pod3"
     assert c.sensor_inventory["device_model"] == "POD3"
     assert "offline" in c.sensor_inventory["device_choice"]
+
+
+def test_a_removed_pod_is_replaced_by_the_accounts_current_one():
+    import asyncio
+    from sleepctl.adapters import eightsleep_direct as ed
+
+    class Fake(ed.EightSleepDirectClient):
+        def __init__(self):
+            self._device_id, self._device_ids, self._device = "pod2", ["pod2"], {}
+            self.sensor_inventory = {}
+            self._device_recheck_at = 0.0
+
+        async def _request(self, method, url, **kw):
+            if url.endswith("/users/me"):
+                return {"user": {"devices": ["pod3"], "currentDevice": {"id": "pod3"}}}
+            if url.endswith("/devices/pod2"):
+                raise ed.EightSleepRequestError("404 not found")
+            return {"result": {"online": True, "modelString": "Pod 3"}}
+
+    c = Fake()
+    c.DEVICE_RECHECK_S = 0
+    asyncio.run(c.update_device())               # the old Pod fails -> re-read the account
+    assert c._device_id == "pod3"
+    asyncio.run(c.update_device())
+    assert c._device.get("modelString") == "Pod 3"
