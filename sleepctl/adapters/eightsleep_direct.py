@@ -128,6 +128,25 @@ def _backoff_delay(attempt: int) -> float:
 # --------------------------------------------------------------------------------------
 
 
+
+def choose_device(current: str, ids: list, statuses: dict, override: Optional[str] = None):
+    """Which Pod to drive when the account has several. Returns (device_id, reason).
+
+    An explicit ``EIGHT_DEVICE_ID`` wins. Otherwise the app's current Pod if it is online; else
+    the online Pod heard from most recently; else the app's current one (nothing is online)."""
+    if override and override.strip():
+        return override.strip(), "set by EIGHT_DEVICE_ID"
+    def online(did):
+        return bool((statuses.get(did) or {}).get("online"))
+    if online(current):
+        return current, "the app's current Pod (online)"
+    live = [d for d in ids if online(d)]
+    if live:
+        live.sort(key=lambda d: str((statuses.get(d) or {}).get("lastHeard") or ""), reverse=True)
+        return live[0], "online (the app's current Pod is offline)"
+    return current, "the app's current Pod (no Pod online)"
+
+
 class EightSleepAuthError(Exception):
     """Authentication (password or refresh grant) failed."""
 
@@ -330,6 +349,26 @@ class EightSleepDirectClient:
                 "Finish setup in the Eight Sleep app first, then retry."
             )
         self._device_id = str(device_id)
+        # More than one Pod on the account (an upgrade: the new Pod added beside the old one).
+        # ``currentDevice`` can stay on the old, unplugged Pod, which reads as "online: false"
+        # forever -- so look at each and drive the one that is actually there.
+        ids = [str(d) for d in (user_obj.get("devices") or []) if d]
+        self.sensor_inventory["devices_on_account"] = max(len(ids), 1)
+        if len(ids) > 1 or os.environ.get("EIGHT_DEVICE_ID"):
+            statuses = {}
+            for did in ids:
+                try:
+                    got = await self._request("GET", f"{CLIENT_API_URL}/devices/{did}")
+                    statuses[did] = got.get("result", got) if isinstance(got, dict) else {}
+                except Exception:
+                    statuses[did] = {}
+            chosen, why = choose_device(self._device_id, ids, statuses,
+                                        os.environ.get("EIGHT_DEVICE_ID"))
+            if chosen != self._device_id:
+                _LOGGER.warning("Eight Sleep: %d Pods on the account; driving the one that is "
+                                "%s, not the app's current one", len(ids), why)
+            self._device_id = chosen
+            self.sensor_inventory["device_choice"] = why
         # Only adopt the API's side when it is a real physical side. It also
         # returns ``solo``/``away`` (away mode), which must NOT overwrite the
         # configured physical side -- otherwise device reads target keys that do
