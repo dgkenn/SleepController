@@ -1017,6 +1017,12 @@ def main() -> None:
     from live_daemon import LiveDashboardDaemon
 
     creds = load_credentials(os.environ.get("EIGHTSLEEP_CREDENTIALS") or None)
+    # A free-sleep Pod (Pod 3+ run locally): FREESLEEP_URL=http://<pod>:3000 drives it on the
+    # LAN instead of Eight Sleep's cloud -- no Eight Sleep login needed.
+    _freesleep_url = (os.environ.get("FREESLEEP_URL") or "").strip()
+    if _freesleep_url and not creds.is_complete():
+        creds.email = creds.email or "free-sleep"
+        creds.password = creds.password or "free-sleep"
     if not creds.is_complete():
         print("[daemon] live mode requires Eight Sleep credentials "
               "(EIGHTSLEEP_EMAIL / EIGHTSLEEP_PASSWORD). Falling back to simulator.",
@@ -1042,6 +1048,18 @@ def main() -> None:
         # build_eightsleep_client already does the direct->pyEight fallback internally; the outer
         # except here only covers a hard import failure of the direct client.
         async def _build():
+            if _freesleep_url:
+                from sleepctl.adapters.freesleep import FreeSleepClient
+                from app import services as _svc
+                _raw_repo = get_repo()
+                c = FreeSleepClient(
+                    _freesleep_url, side=(_eight_side or "right"),
+                    timezone_name=creds.timezone,
+                    raw_reader=lambda: _svc.read_pod_raw_state(_raw_repo.conn))
+                await c.connect()
+                print(f"[daemon] driving the Pod locally through free-sleep at {_freesleep_url}",
+                      flush=True)
+                return c
             try:
                 from sleepctl.adapters.eightsleep_direct import build_eightsleep_client
             except Exception as exc:  # hard import failure of the direct client only

@@ -377,6 +377,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "wake_light": _wake_light_block(repo),
         "phone_alarm": _phone_alarm_block(repo),
         "apple_health": _apple_health_block(repo),
+        "pod_raw": _pod_raw_block(repo),
         "sleep_automation": _automation_block(repo),
         "staging_consensus": _consensus_block(repo),
         "learning_program": _learning_block(repo),
@@ -384,6 +385,22 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }
     return scrub(snapshot)
+
+
+def _pod_raw_block(repo) -> dict:
+    """The Pod's raw sensor stream (free-sleep): how fresh and which signals arrive. Field names
+    and counts only -- no readings (movement and heart rate are biometrics)."""
+    try:
+        from app import services
+        st = services.read_pod_raw_state(repo.conn, max_age_s=10 ** 9)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+    if not st:
+        return {"streaming": False}
+    return {"streaming": (st.get("age_s") or 1e9) <= 30, "age_s": st.get("age_s"),
+            "side": st.get("side"),
+            "signals": sorted(k for k, v in st.items()
+                              if v is not None and k not in ("age_s", "ts", "side"))}
 
 
 def _resolve_run_dir(run_dir: str | None) -> str | None:

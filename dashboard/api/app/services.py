@@ -3856,3 +3856,70 @@ def deliver_wake_push(repo, *, stage: str | None = None, minutes_early: float | 
         _kv_set_json(repo, _WAKE_PUSH_SENT_KEY, night_date)
     return {"sent": bool(result.ok and result.sent), "reason": result.reason or "ok",
             "delivered": result.sent, "failed": result.failed}
+
+
+# ================================================================================
+# The Pod's own raw sensor stream (a free-sleep Pod 3+, scripts/pod_raw_forwarder.py)
+# ================================================================================
+POD_RAW_STATE_KEY = "pod_raw_state"
+POD_RAW_MAX_RECORDS = 400            # a forwarder batch is ~1 s: a few records per sensor
+_POD_RAW = {"proc": None, "side": None, "last_hist": 0.0}
+_POD_RAW_LOCK = __import__("threading").Lock()
+_POD_RAW_HISTORY_EVERY_S = 10.0
+
+
+def ingest_pod_raw(repo, payload: dict) -> dict:
+    """One batch of the Pod's raw records -> movement every second (fused like the phone's),
+    bed-surface / water / room temperatures, and an experimental beat-to-beat HR/HRV. The latest
+    summary is kept in ``settings_kv[pod_raw_state]`` for the free-sleep client's frame; a
+    sample every 10 s goes to ``sensor_samples`` (source ``pod_piezo``) for the learners."""
+    import time as _time
+    from sleepctl.adapters.pod_raw import PodRawProcessor
+
+    records = payload.get("records") or []
+    if not isinstance(records, list):
+        return {"ok": False, "error": "records must be a list", "ingested": 0}
+    if len(records) > POD_RAW_MAX_RECORDS:
+        return {"ok": False, "error": f"too many records ({len(records)})", "ingested": 0}
+    side = payload.get("side") if payload.get("side") in ("left", "right") else "right"
+    now = _time.time()
+    with _POD_RAW_LOCK:
+        if _POD_RAW["proc"] is None or _POD_RAW["side"] != side:
+            _POD_RAW["proc"] = PodRawProcessor(side)
+            _POD_RAW["side"] = side
+        state = _POD_RAW["proc"].ingest(records, now)
+        hist_due = now - _POD_RAW["last_hist"] >= _POD_RAW_HISTORY_EVERY_S
+        if hist_due:
+            _POD_RAW["last_hist"] = now
+    state = {k: (v if not isinstance(v, float) or math.isfinite(v) else None)
+             for k, v in state.items()}
+    state["ts"] = now
+    _kv_set_json(repo, POD_RAW_STATE_KEY, state)
+    mv = _finite_or_none(state.get("movement"))
+    if mv is not None:
+        # movement only: the cardiac source of record stays free-sleep's validated vitals
+        bridge.write_sensor_sample(repo.conn, {"hr": None, "hrv": None, "movement": mv,
+                                               "source": "pod_piezo"})
+    if hist_due:
+        bridge.append_sensor_sample(repo.conn, {
+            "hr": _finite_or_none(state.get("hr_bcg")), "hrv": _finite_or_none(state.get("hrv_bcg")),
+            "movement": mv, "source": "pod_piezo", "n_samples": len(records)})
+    return {"ok": True, "ingested": len(records), "state": state}
+
+
+def read_pod_raw_state(conn, max_age_s: float = 30.0) -> dict:
+    """The latest processed raw state with its age, for the daemon (empty when stale/absent)."""
+    import json as _json
+    import time as _time
+    try:
+        row = conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                           (POD_RAW_STATE_KEY,)).fetchone()
+        st = _json.loads(row[0]) if row and row[0] else None
+    except Exception:
+        return {}
+    if not isinstance(st, dict) or not isinstance(st.get("ts"), (int, float)):
+        return {}
+    age = _time.time() - float(st["ts"])
+    if age > max_age_s:
+        return {}
+    return {**st, "age_s": round(age, 1)}

@@ -33,11 +33,70 @@ Open questions, answered by the first nights: does Eight Sleep's feed carry hear
 breathing, stages and presence without a membership (`trends_keys`, `stages`, `presence` in
 the report), and how late does it arrive.
 
-## Phase 2 (optional): local control with free-sleep
+## Phase 2: local control with free-sleep (real-time everything)
 
-Decide after 1-2 weeks on stock. Gains: no cloud, sub-second temperature changes, local
-per-minute heart rate (validated against Apple Watches), and the raw piezo signal for
-`adapters/bcg.py` (beat-to-beat HRV, second-by-second movement). Costs: opening the hub,
-warranty, an unauthenticated web UI on the LAN, blocking Eight Sleep updates. The gates in
-`recon/pod2_teardown.md` (necessity, reversibility, minimality) apply; `adapters/local_frank.py`
-is the stub to fill.
+The controller is ready for it; only the Pod side needs doing at home.
+
+### What each data flow becomes
+
+| signal | stock (Eight Sleep cloud) | free-sleep + this project |
+|---|---|---|
+| temperature command | cloud, seconds, rate-limited | LAN, under a second, exact level (`/api/execute`) |
+| water temperature per side | device GET | every tick (`/api/deviceStatus`) + raw `frzTemp` |
+| bed SURFACE temperature (feedback) | only inside a cloud session, minutes late | every second, always (raw `bedTemp`) |
+| room temperature | estimated from idle water | measured (raw `amb`) |
+| heart rate / HRV / breathing | per minute, minutes late, may need a membership | per minute from the Pod (`/api/metrics/vitals`); heart rate validated by free-sleep vs Apple Watch |
+| in bed | session-gated | `/api/metrics/presence` (capacitance + piezo) |
+| movement | per-minute bins | every second from the 500 Hz piezo (`adapters/pod_raw.py`) |
+| beat-to-beat HR/HRV | not available | experimental, from the raw piezo; logged as `pod_piezo` until validated against Apple |
+| vibration alarm | subscription-gated in the app | local, intensity 1-100, held and fired by the controller |
+| cover taps | - | quad tap = "I'm awake"; double/triple = cooler/warmer via free-sleep's tap settings |
+
+### Code
+
+- `sleepctl/adapters/freesleep.py`: `FreeSleepClient`, the same interface as the cloud client.
+  Selected by `FREESLEEP_URL=http://<pod-ip>:3000` in `deploy/.env` (no Eight Sleep login used).
+- `scripts/pod_raw_forwarder.py`: runs on the Pod; posts the raw records once a second to
+  `POST /api/pod/raw` (`services.ingest_pod_raw` -> `adapters/pod_raw.PodRawProcessor`).
+- Status report: `pod_raw` (streaming, age, which signals; no readings).
+
+### Steps at home (about an hour plus the hub opening)
+
+1. Parts: TC2070-IDC tag-connect cable, FT232RL USB-serial adapter, Dupont wires (~$70).
+2. Follow free-sleep's INSTALLATION.md for the Pod 3 without SD card (UART at 921600 baud).
+   Disable the Eight Sleep update services in step 11 right away. Run its step 19 to block the
+   Pod's internet (the LAN stays reachable), and enable biometrics
+   (`sh /home/dac/free-sleep/scripts/enable_biometrics.sh`).
+3. In free-sleep's web page (`http://<pod-ip>:3000`): set the time zone; turn OFF its
+   temperature schedules, power schedule and alarms for the right side (the controller owns
+   those); set double tap = cooler, triple tap = warmer, quad tap = nothing.
+4. Give the Pod a fixed address in the router (DHCP reservation).
+5. On the Pod (SSH), install the forwarder:
+
+   ```sh
+   cp pod_raw_forwarder.py /home/dac/pod_raw_forwarder.py
+   cat > /etc/systemd/system/sleepctl-raw.service <<'UNIT'
+   [Unit]
+   Description=sleepctl raw sensor forwarder
+   After=network-online.target
+   [Service]
+   Environment=SLEEPCTL_URL=http://192.168.1.163:3000/api
+   Environment=SLEEPCTL_SIDE=right
+   ExecStart=/home/dac/venv/bin/python /home/dac/pod_raw_forwarder.py
+   Restart=always
+   RestartSec=10
+   [Install]
+   WantedBy=multi-user.target
+   UNIT
+   systemctl daemon-reload && systemctl enable --now sleepctl-raw
+   ```
+6. On the controller computer, add `FREESLEEP_URL=http://<pod-ip>:3000` to `deploy\.env` and
+   restart the computer. Remove the line (and restart) to go back to the Eight Sleep cloud.
+
+Notes: free-sleep's web page has no login (anyone on the Wi-Fi can reach it). It reports
+errors to Sentry, and its internet block keeps a short list of outside addresses open; check
+what those are before relying on the Pod being fully offline. Return to stock:
+remove the Pod from the Eight Sleep app, firmware-reset it (small button held at power-on),
+set it up again. The gates in `recon/pod2_teardown.md` (necessity, reversibility, minimality)
+were written for exactly this step: necessity is the real-time data above; reversibility is
+free-sleep's documented reset for this no-SD Pod.

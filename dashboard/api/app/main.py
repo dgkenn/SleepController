@@ -619,6 +619,22 @@ def automation_sleep(request: Request, payload: dict = Body(...), token: str | N
     return automation.handle(repo.conn, payload)
 
 
+class PodRawBody(BaseModel):
+    side: str | None = None
+    records: list[dict] = Field(default_factory=list, max_length=services.POD_RAW_MAX_RECORDS)
+
+
+@app.post("/pod/raw")
+def pod_raw_ingest(body: PodRawBody, request: Request, token: str | None = None,
+                   repo=Depends(repo_dep)):
+    """The Pod's raw sensor records (a free-sleep Pod, ``scripts/pod_raw_forwarder.py``), one
+    batch a second: second-by-second movement, bed-surface/water/room temperature."""
+    _bcg_auth(request, token)
+    out = services.ingest_pod_raw(repo, body.model_dump())
+    out.pop("state", None)
+    return out
+
+
 @app.post("/apple/health")
 def apple_health_ingest(request: Request, payload: dict = Body(...), token: str | None = None,
                         repo=Depends(repo_dep)):

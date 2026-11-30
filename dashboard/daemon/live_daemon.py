@@ -1621,6 +1621,24 @@ class LiveDashboardDaemon:
         self._log(f"no alarm set: arming your usual {hhmm} wake for {morning} "
                   "(warm-up only, no vibration)")
 
+    def _handle_pod_gestures(self) -> None:
+        """Taps on the cover (a free-sleep Pod reports them). Double/triple taps are left to
+        free-sleep's own tap settings (cooler/warmer): the pod guard sees that change as a hand
+        on the bed and moves tonight's bounds, like a change in the app. A QUAD tap during a
+        session means "I'm up": it ends the night and starts the morning, phone-free."""
+        take = getattr(self.client, "take_gestures", None)
+        if take is None:
+            return
+        try:
+            events = take() or []
+        except Exception:
+            return
+        for gesture, _at in events:
+            self._log(f"cover tap: {gesture}")
+            if gesture == "quadTap" and self._session_running():
+                bridge.enqueue_command(self.repo.conn, "woke_up", {"source": "cover_tap"})
+                self._log("quad tap during the night: treating it as 'I'm awake'")
+
     _DIP_LEVELS = 8          # device level this far below the bed's own target = a dip
 
     def _watch_level_dips(self, frame, now) -> None:
@@ -2800,6 +2818,7 @@ class LiveDashboardDaemon:
         now = self.client.now()
         self._record_thermal(frame, now)
         self._watch_level_dips(frame, now)
+        self._handle_pod_gestures()
         self._log_sensor_inventory()
         # Bedroom temperature from the Pod's settled water: recorded on tonight's context (the
         # learners' ambient covariate), never fed to the control law.
