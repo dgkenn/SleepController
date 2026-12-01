@@ -165,3 +165,65 @@ def test_http_backend_uses_the_right_url(monkeypatch):
 def test_http_backend_with_no_url_configured_is_a_no_op():
     assert smart_plug._http_switch("") is False
     assert smart_plug._http_switch(None) is False
+
+
+# ------------------------------------------------------------------ WiZ (Philips "Connected by WiZ")
+def _fake_wiz(replies):
+    """A UDP server on localhost answering like a WiZ plug; records what it was sent."""
+    import json as _json
+    import socket as _socket
+    import threading as _threading
+    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(3.0)
+    got = []
+
+    def serve():
+        try:
+            while True:
+                data, addr = sock.recvfrom(4096)
+                msg = _json.loads(data)
+                got.append(msg)
+                reply = replies(msg)
+                if reply is not None:
+                    sock.sendto(_json.dumps(reply).encode(), addr)
+        except Exception:
+            pass
+
+    _threading.Thread(target=serve, daemon=True).start()
+    return sock, got
+
+
+def test_wiz_plug_is_switched_over_the_lan(monkeypatch):
+    import sleepctl.adapters.smart_plug as sp
+    sock, got = _fake_wiz(lambda m: {"method": m["method"], "id": 1, "result": {"success": True}})
+    monkeypatch.setattr(sp, "WIZ_PORT", sock.getsockname()[1])
+    assert sp.switch("wiz", {"ip": "127.0.0.1"}, True)
+    assert sp.switch("wiz", {"ip": "127.0.0.1"}, False)
+    assert [(m["method"], m["params"]["state"]) for m in got] == [("setPilot", True),
+                                                                   ("setPilot", False)]
+    sock.close()
+
+
+def test_wiz_plug_that_refuses_or_is_silent_is_a_failure(monkeypatch):
+    import sleepctl.adapters.smart_plug as sp
+    sock, _ = _fake_wiz(lambda m: {"method": m["method"], "id": 1, "error": {"code": -32600}})
+    monkeypatch.setattr(sp, "WIZ_PORT", sock.getsockname()[1])
+    assert not sp.switch("wiz", {"ip": "127.0.0.1"}, True)
+    sock.close()
+    silent, _ = _fake_wiz(lambda m: None)
+    monkeypatch.setattr(sp, "WIZ_PORT", silent.getsockname()[1])
+    assert sp._wiz_call("127.0.0.1", "setPilot", {"state": True}, tries=2, timeout_s=0.2) is None
+    assert not sp.switch("wiz", {}, True)                    # no address: nothing to switch
+    silent.close()
+
+
+def test_wiz_discovery_lists_plugs_and_bulbs(monkeypatch):
+    import sleepctl.adapters.smart_plug as sp
+    sock, _ = _fake_wiz(lambda m: {"method": "getSystemConfig", "id": 1, "result": {
+        "mac": "a8bb50aabbcc", "moduleName": "ESP25_SOCKET_01", "fwVersion": "1.31.0"}})
+    monkeypatch.setattr(sp, "WIZ_PORT", sock.getsockname()[1])
+    found = sp.wiz_discover(timeout_s=1.0, broadcast="127.0.0.1")
+    assert found == [{"ip": "127.0.0.1", "mac": "a8bb50aabbcc", "module": "ESP25_SOCKET_01",
+                      "is_plug": True}]
+    sock.close()

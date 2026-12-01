@@ -2008,7 +2008,8 @@ def _check_wake_cue(repo) -> dict:
         hue_ok = bool(hue.get("enabled") and hue.get("bridge_ip") and hue.get("token"))
         pcfg = plug.get("config") or {}
         plug_ok = bool(plug.get("enabled") and (
-            (pcfg.get("ip") and pcfg.get("local_key")) or pcfg.get("on_url")))
+            (pcfg.get("ip") and pcfg.get("local_key")) or pcfg.get("on_url")
+            or (plug.get("backend") == "wiz" and pcfg.get("ip"))))
         if hue_ok and hue.get("target_ids"):
             channels.append(f"dawn light ({len(hue['target_ids'])} Hue lamp(s))")
         elif hue.get("enabled") and hue.get("bridge_ip") and not hue.get("token"):

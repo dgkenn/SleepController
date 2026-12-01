@@ -6,7 +6,11 @@ on a Hue bridge, so it cannot drive an ordinary Wi-Fi plug. This module provides
 ``set_therapy(on)`` interface for one that isn't Hue, so both plug into the identical daemon call
 site and the orchestrator's wake logic stays the single source of truth for WHEN to fire.
 
-Two backends, because the label on a no-name plug does not reliably tell you its protocol:
+Three backends, because the label on a no-name plug does not reliably tell you its protocol:
+
+  * ``wiz``   -- Philips WiZ plugs (e.g. 9290033641, "Connected by WiZ"). Local LAN control with
+    WiZ's own UDP protocol on port 38899: no key, no library, no cloud. Found by broadcast
+    (:func:`wiz_discover`) and re-found by its MAC if the router moves it.
 
   * ``tuya``  -- local LAN control via ``tinytuya``. Most generic plugs (SmartLife / Tuya app)
     speak this. Local, so it keeps working when the internet or the vendor cloud is down --
@@ -34,9 +38,11 @@ that could take the control loop down.
 
 from __future__ import annotations
 
+import json
+import socket
 import time
 import urllib.request
-from typing import Optional
+from typing import List, Optional
 
 #: Default ceiling on how long the lamp may stay energised in one go. Comfortably longer than the
 #: orchestrator's post-wake bright-light dose (``post_wake_light_min``, 20 min) so it never cuts a
@@ -58,6 +64,71 @@ def _http_switch(url: str) -> bool:
             return 200 <= int(getattr(resp, "status", 200)) < 300
     except Exception:
         return False
+
+
+#: WiZ devices listen for JSON commands over UDP on this port (local control on by default; the
+#: WiZ app can turn it off under Settings -> Security -> "Allow local communication").
+WIZ_PORT = 38899
+
+
+def _wiz_call(ip: str, method: str, params: Optional[dict] = None,
+              tries: int = 3, timeout_s: float = 1.3) -> Optional[dict]:
+    """One request/reply to a WiZ device. UDP can drop a packet, so it is retried."""
+    msg = json.dumps({"id": 1, "method": method, "params": params or {}}).encode()
+    for _ in range(max(1, tries)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout_s)
+                sock.sendto(msg, (ip, WIZ_PORT))
+                data, _addr = sock.recvfrom(4096)
+            reply = json.loads(data.decode(errors="replace"))
+            if isinstance(reply, dict):
+                return reply
+        except Exception:
+            continue
+    return None
+
+
+def _wiz_switch(cfg: dict, on: bool) -> bool:
+    """Switch a WiZ plug over the LAN. True only when the plug answered ``success``."""
+    ip = (cfg or {}).get("ip")
+    if not ip:
+        return False
+    reply = _wiz_call(str(ip), "setPilot", {"state": bool(on)})
+    return bool(reply and (reply.get("result") or {}).get("success"))
+
+
+def wiz_discover(timeout_s: float = 3.0, broadcast: str = "255.255.255.255") -> List[dict]:
+    """Ask every WiZ device on the LAN to identify itself. Returns ``[{ip, mac, module,
+    is_plug}]``; plugs report a module name containing ``SOCKET``. Never raises."""
+    found: dict = {}
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(0.5)
+            msg = json.dumps({"method": "getSystemConfig", "params": {}}).encode()
+            end = time.monotonic() + timeout_s
+            next_send = 0.0
+            while time.monotonic() < end:
+                if time.monotonic() >= next_send:
+                    sock.sendto(msg, (broadcast, WIZ_PORT))
+                    next_send = time.monotonic() + 1.0
+                try:
+                    data, (ip, _port) = sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                try:
+                    res = (json.loads(data.decode(errors="replace")) or {}).get("result") or {}
+                except Exception:
+                    continue
+                if not isinstance(res, dict) or not res.get("mac"):
+                    continue
+                module = str(res.get("moduleName") or "")
+                found[ip] = {"ip": ip, "mac": str(res["mac"]), "module": module,
+                             "is_plug": "SOCKET" in module.upper()}
+    except Exception:
+        pass
+    return list(found.values())
 
 
 def _tuya_switch(cfg: dict, on: bool) -> bool:
@@ -88,6 +159,8 @@ def switch(backend: str, cfg: dict, on: bool) -> bool:
     backend = (backend or "").strip().lower()
     if backend == "tuya":
         return _tuya_switch(cfg or {}, on)
+    if backend == "wiz":
+        return _wiz_switch(cfg or {}, on)
     if backend == "http":
         c = cfg or {}
         return _http_switch(c.get("on_url") if on else c.get("off_url"))

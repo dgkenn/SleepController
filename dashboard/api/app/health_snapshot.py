@@ -480,7 +480,9 @@ def _wake_light_block(repo) -> dict:
             scanned_at = (json.loads(row[0]) or {}).get("ts") if row else None
         except Exception:
             scanned_at = None
-        out["lan_scan"] = {"scanned_at": scanned_at, "n_tuya_devices": len(scan),
+        out["lan_scan"] = {"scanned_at": scanned_at,
+                           "n_tuya_devices": sum(1 for d in scan if d.get("kind", "tuya") == "tuya"),
+                           "n_wiz_plugs": sum(1 for d in scan if d.get("kind") == "wiz"),
                            "versions": sorted({str(d.get("version")) for d in scan
                                                if d.get("version")})}
     except Exception as exc:

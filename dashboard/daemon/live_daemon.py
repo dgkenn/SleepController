@@ -2378,7 +2378,9 @@ class LiveDashboardDaemon:
         """Re-find a Tuya plug by its id in a background thread (the LAN listen takes ~20 s and
         must never stall the control tick), and store its new address if it moved."""
         cfg = c.get("config") or {}
-        if not (c.get("enabled") and c.get("backend") == "tuya" and cfg.get("device_id")):
+        is_wiz = c.get("backend") == "wiz" and bool(cfg.get("mac"))
+        if not (c.get("enabled") and (is_wiz or (c.get("backend") == "tuya"
+                                                 and cfg.get("device_id")))):
             return
         mono = time.monotonic()
         last = getattr(self, "_plug_relocate_mono", None)
@@ -2390,6 +2392,22 @@ class LiveDashboardDaemon:
             return                                   # no address yet: retry every 10 min
         self._plug_relocate_mono = mono
         self._plug_relocating = True
+
+        if is_wiz:
+            def _run_wiz():
+                try:
+                    from app import services as _svc
+                    ip = _svc.wiz_relocate(self.repo)
+                    if ip:
+                        self._log(f"wake plug (WiZ) found at a new address ({ip})")
+                except Exception as exc:
+                    self._log(f"wake plug relocate skipped: {exc!r}")
+                finally:
+                    self._plug_relocating = False
+
+            import threading
+            threading.Thread(target=_run_wiz, name="wake-plug-relocate", daemon=True).start()
+            return
 
         def _run(device_id=cfg["device_id"], old_ip=cfg.get("ip"), old_ver=cfg.get("version")):
             try:
@@ -2421,11 +2439,13 @@ class LiveDashboardDaemon:
             return
         mono = time.monotonic()
         last = getattr(self, "_plug_scan_mono", None)
-        if last is not None and mono - last < 24 * 3600.0:
-            return
-        try:
-            import tinytuya  # noqa: F401  (installed by the watchdog; skip quietly until then)
-        except Exception:
+        # Daily -- but every 10 min for the first day, so a plug set up in its app this evening
+        # is found (and a WiZ plug configured) before tomorrow's alarm, not after.
+        first_day = getattr(self, "_plug_scan_first", None)
+        if first_day is None:
+            first_day = self._plug_scan_first = mono
+        every = 600.0 if mono - first_day < 24 * 3600.0 else 24 * 3600.0
+        if last is not None and mono - last < every:
             return
         self._plug_scan_mono = mono
         self._plug_scanning = True
@@ -2434,7 +2454,14 @@ class LiveDashboardDaemon:
             try:
                 from app import services as _svc
                 out = _svc.plug_scan(self.repo)
-                self._log(f"wake plug scan: {len(out.get('devices') or [])} Tuya device(s) on the LAN")
+                devs = out.get("devices") or []
+                n_wiz = sum(1 for x in devs if x.get("kind") == "wiz")
+                if out.get("configured"):
+                    self._log("wake plug: found a WiZ plug on the LAN and set it up as the wake lamp")
+                elif devs or not getattr(self, "_plug_scan_logged", False):
+                    self._log(f"wake plug scan: {n_wiz} WiZ plug(s), {len(devs) - n_wiz} Tuya "
+                              f"device(s) on the LAN")
+                    self._plug_scan_logged = True
             except Exception as exc:
                 self._log(f"wake plug scan skipped: {exc!r}")
             finally:

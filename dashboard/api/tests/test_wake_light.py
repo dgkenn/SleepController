@@ -21,6 +21,12 @@ def repo(tmp_path):
     return r
 
 
+@pytest.fixture(autouse=True)
+def _no_wiz_on_this_lan(monkeypatch):
+    import sleepctl.adapters.smart_plug as sp
+    monkeypatch.setattr(sp, "wiz_discover", lambda *a, **k: [])
+
+
 class _FakeTuya:
     def __init__(self, scan=None, devices=None, find=None):
         self._scan, self._devices, self._find = scan or {}, devices, find or {}
@@ -37,10 +43,32 @@ class _FakeTuya:
         return SimpleNamespace(getdevices=lambda *a: self._devices)
 
 
-def test_without_the_library_setup_says_so_instead_of_failing(repo, monkeypatch):
+def test_without_the_tuya_library_a_scan_still_looks_for_wiz(repo, monkeypatch):
     monkeypatch.setattr(services, "_tinytuya", lambda: None)
     out = services.plug_scan(repo)
-    assert out["ok"] is False and "tinytuya" in out["error"]
+    assert out["ok"] and out["devices"] == [] and "WiZ" in out["hint"]
+
+
+def test_a_single_wiz_plug_is_found_and_set_up_by_itself(repo, monkeypatch):
+    import sleepctl.adapters.smart_plug as sp
+    monkeypatch.setattr(services, "_tinytuya", lambda: None)
+    monkeypatch.setattr(sp, "wiz_discover", lambda *a, **k: [
+        {"ip": "192.168.1.77", "mac": "aabbccddeeff", "module": "ESP25_SOCKET_01", "is_plug": True},
+        {"ip": "192.168.1.78", "mac": "112233445566", "module": "ESP03_SHRGB_01", "is_plug": False}])
+    out = services.plug_scan(repo)
+    assert out["configured"] and [d["kind"] for d in out["devices"]] == ["wiz"]
+    cfg = services._get_plug_config(repo)
+    assert cfg["enabled"] and cfg["backend"] == "wiz" and cfg["config"]["ip"] == "192.168.1.77"
+    # a second scan never overwrites a plug that is already set up
+    monkeypatch.setattr(sp, "wiz_discover", lambda *a, **k: [
+        {"ip": "192.168.1.90", "mac": "999999999999", "module": "ESP25_SOCKET_01", "is_plug": True}])
+    assert not services.plug_scan(repo)["configured"]
+    assert services._get_plug_config(repo)["config"]["mac"] == "aabbccddeeff"
+    # ...but the same plug at a new address is followed by its MAC
+    monkeypatch.setattr(sp, "wiz_discover", lambda *a, **k: [
+        {"ip": "192.168.1.91", "mac": "AABBCCDDEEFF", "module": "ESP25_SOCKET_01", "is_plug": True}])
+    assert services.wiz_relocate(repo) == "192.168.1.91"
+    assert services._get_plug_config(repo)["config"]["ip"] == "192.168.1.91"
 
 
 def test_a_scan_remembers_what_answered(repo, monkeypatch):
@@ -54,7 +82,7 @@ def test_a_scan_remembers_what_answered(repo, monkeypatch):
 def test_an_empty_scan_explains_what_it_means(repo, monkeypatch):
     monkeypatch.setattr(services, "_tinytuya", lambda: _FakeTuya(scan={}))
     out = services.plug_scan(repo)
-    assert out["ok"] and out["devices"] == [] and "Matter" in out["hint"]
+    assert out["ok"] and out["devices"] == [] and "WiZ" in out["hint"]
 
 
 def test_the_cloud_key_configures_the_plug_found_on_the_lan(repo, monkeypatch):

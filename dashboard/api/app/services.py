@@ -1167,32 +1167,68 @@ _TUYA_MISSING = ("the plug library (tinytuya) is not installed on the computer y
 
 
 def plug_scan(repo) -> dict:
-    """Listen on the LAN for Tuya-protocol devices (~18 s) and remember what answered.
+    """Look for the plug on the LAN and remember what answered: WiZ plugs first (a 3 s broadcast,
+    nothing to install), then Tuya-protocol devices (~18 s, when tinytuya is installed).
 
-    Settles which build of the plug this is. The YX-WS01 label has shipped as ESP- and
-    BL602-based Tuya plugs and, later, as Matter devices; only a Tuya one answers here. No key
-    is needed to be found -- only to be switched."""
+    A WiZ plug needs no key, so when nothing is configured yet and exactly ONE WiZ plug answers,
+    it is set up and switched on as the wake lamp right here -- the only setup left is the WiZ
+    app itself. (A Tuya plug still needs its local key; the YX-WS01 label has shipped as ESP- and
+    BL602-based Tuya plugs and later as Matter devices, and only a Tuya one answers that scan.)"""
     import json as _json
+    from sleepctl.adapters.smart_plug import wiz_discover
+    devices: list = []
+    errors: list = []
+    wiz = [d for d in wiz_discover() if d.get("is_plug")]
+    devices += [{"kind": "wiz", "ip": d["ip"], "mac": d["mac"], "module": d.get("module")}
+                for d in wiz]
     tt = _tinytuya()
-    if tt is None:
-        return {"ok": False, "error": _TUYA_MISSING, "devices": []}
-    try:
-        found = tt.deviceScan(False, 20) or {}
-    except Exception as exc:
-        return {"ok": False, "error": f"scan failed: {exc!r}", "devices": []}
-    devices = [{"ip": ip, "device_id": d.get("gwId") or d.get("id"),
-                "version": d.get("version"), "product_key": d.get("productKey")}
-               for ip, d in found.items()]
+    if tt is not None:
+        try:
+            found = tt.deviceScan(False, 20) or {}
+            devices += [{"kind": "tuya", "ip": ip, "device_id": d.get("gwId") or d.get("id"),
+                         "version": d.get("version"), "product_key": d.get("productKey")}
+                        for ip, d in found.items()]
+        except Exception as exc:
+            errors.append(f"Tuya scan failed: {exc!r}")
     record = {"ts": datetime.now(timezone.utc).isoformat(), "devices": devices}
     repo.conn.execute(
         "INSERT INTO settings_kv (key, value) VALUES ('wake_plug_scan', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_json.dumps(record),))
     repo.conn.commit()
-    return {"ok": True, "devices": devices,
-            "hint": (None if devices else
-                     "Nothing answered as a Tuya device. Check the plug is set up in the Smart "
-                     "Life app on the same Wi-Fi as the computer; if it is and still nothing "
-                     "answers, it is a newer Matter build -- use the on/off URL option.")}
+    configured = False
+    cur = _get_plug_config(repo)
+    if len(wiz) == 1 and not cur["config"]:
+        plug_config_update(repo, {"enabled": True, "backend": "wiz",
+                                  "config": {"ip": wiz[0]["ip"], "mac": wiz[0]["mac"],
+                                             "module": wiz[0].get("module")}})
+        configured = True
+    if configured:
+        hint = "Found your WiZ plug and set it up as the wake lamp. Tap “Test: turn on”."
+    elif devices:
+        hint = None
+    else:
+        hint = ("Nothing answered. Set the plug up in its app (WiZ or Smart Life) on the same "
+                "Wi-Fi as the computer, then try again. A WiZ plug also needs “Allow local "
+                "communication” left on in the WiZ app (Settings → Security).")
+    return {"ok": True, "devices": devices, "configured": configured, "hint": hint,
+            "errors": errors or None}
+
+
+def wiz_relocate(repo) -> "str | None":
+    """Re-find the configured WiZ plug by its MAC; store and return its new address if it
+    moved (home routers re-assign addresses), else None."""
+    from sleepctl.adapters.smart_plug import wiz_discover
+    c = _get_plug_config(repo)
+    cfg = dict(c.get("config") or {})
+    mac = (cfg.get("mac") or "").lower()
+    if c.get("backend") != "wiz" or not mac:
+        return None
+    for d in wiz_discover():
+        if d["mac"].lower() == mac and d["ip"] != cfg.get("ip"):
+            cfg["ip"] = d["ip"]
+            plug_config_update(repo, {"config": cfg})
+            return d["ip"]
+    return None
 
 
 def _last_scan(repo) -> list:

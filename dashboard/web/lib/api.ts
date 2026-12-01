@@ -861,7 +861,8 @@ export interface PlugConfig {
 
 export interface PlugScan {
   ok: boolean;
-  devices: { ip: string; device_id: string; version?: string }[];
+  devices: { kind?: 'wiz' | 'tuya'; ip: string; device_id?: string; version?: string; module?: string }[];
+  configured?: boolean;
   error?: string;
   hint?: string | null;
 }

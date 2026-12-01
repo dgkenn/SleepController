@@ -41,9 +41,11 @@ export default function WakeLightCard() {
     run('Listening for the plug on your Wi-Fi (about 20 seconds)…', async () => {
       const r = await api.plugScan();
       setScan(r);
+      if (r.configured) mutate();
       if (!r.ok) setMsg(r.error ?? 'Scan failed');
+      else if (r.hint) setMsg(r.hint);
       else if (r.devices.length) setMsg(`Found ${r.devices.length} plug-type device(s) on your Wi-Fi.`);
-      else setMsg(r.hint ?? 'Nothing answered.');
+      else setMsg('Nothing answered.');
     });
 
   const connect = (device_id?: string) =>
@@ -145,12 +147,13 @@ export default function WakeLightCard() {
       {!cfg.configured && !urlMode && (
         <div className="space-y-2">
           <p className="text-[11px] text-gray-400 leading-relaxed">
-            1. Add the plug in the <b>Smart Life</b> app on your home Wi-Fi.
+            1. Add the plug in its app (<b>WiZ</b> or <b>Smart Life</b>) on your home Wi-Fi.
           </p>
           <button onClick={find} disabled={busy} className={`${btn} bg-brand text-white`}>
             2. Find it on my Wi-Fi
           </button>
           <p className="text-[11px] text-gray-400 leading-relaxed">
+            A WiZ plug is set up as soon as it is found — nothing else to do. For a Smart Life plug:
             3. Paste the Access ID and Secret from your free Tuya developer project (iot.tuya.com → Cloud →
             your project, with the Smart Life app linked under Devices). They are used once to fetch the
             plug’s key and are not stored.
@@ -225,7 +228,10 @@ export default function WakeLightCard() {
       )}
       {scan && scan.devices.length > 0 && !cfg.configured && (
         <p className="text-[10px] text-gray-500">
-          On your Wi-Fi: {scan.devices.map((d) => `${d.ip}${d.version ? ` (v${d.version})` : ''}`).join(', ')}
+          On your Wi-Fi:{' '}
+          {scan.devices
+            .map((d) => `${d.kind === 'wiz' ? 'WiZ ' : ''}${d.ip}${d.version ? ` (v${d.version})` : ''}`)
+            .join(', ')}
         </p>
       )}
       {msg && <p className="text-[11px] text-gray-400">{msg}</p>}
