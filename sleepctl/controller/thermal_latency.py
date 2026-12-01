@@ -39,6 +39,20 @@ _LEVEL_EPS = 0.5
 _MIN_SAMPLES = 20            # need at least this many rows before trusting the live dataset
 _MIN_PAIRS_PER_DIR = 4       # per-direction consecutive pairs required to derive a rate
 _MAX_PAIR_GAP_MIN = 10.0     # ignore pairs spanning more than this (stale/discontinuous)
+#: Faster than any water loop can move (the Pod 3 heated ~3-10 levels/min flat out, 2026-11-30):
+#: such a "rate" is a reading glitch, not the bed.
+_MAX_PLAUSIBLE_RATE = 25.0
+POD_EPOCH_KEY = "pod_epoch"
+
+
+def pod_epoch(conn) -> Optional[str]:
+    """When the current Pod was first seen (ISO), if a Pod swap was recorded; else None."""
+    try:
+        row = conn.execute("SELECT value FROM settings_kv WHERE key=?", (POD_EPOCH_KEY,)).fetchone()
+    except Exception:
+        return None
+    v = (row[0] if row else None) or None
+    return str(v) if v else None
 
 
 def _clamp(v: Optional[float], lo: float, hi: float) -> Optional[float]:
@@ -142,10 +156,13 @@ class ThermalLatencyModel:
         conn = getattr(repo, "conn", None)
         if conn is None:
             return None, None
+        # Only this Pod's samples: a replaced Pod (Pod 2 -> Pod 3) heats and cools at its own
+        # rates, so samples from before the swap (``pod_epoch``, set by the daemon) are ignored.
+        since = pod_epoch(conn) or ""
         try:
             rows = conn.execute(
                 "SELECT ts, device_level FROM thermal_samples "
-                "WHERE device_level IS NOT NULL ORDER BY ts ASC"
+                "WHERE device_level IS NOT NULL AND ts >= ? ORDER BY ts ASC", (since,)
             ).fetchall()
         except Exception:
             return None, None
@@ -171,10 +188,16 @@ class ThermalLatencyModel:
                 prev_t, prev_lvl = None, None
                 continue
             lvl = float(lvl)
+            if lvl <= -100.0:
+                # -100 is the Pod's "no reading" placeholder (seen for a minute at a time when a
+                # side switches off), not water at the coldest level: a jump to it is no rate.
+                prev_t, prev_lvl = None, None
+                continue
             if prev_t is not None and prev_lvl is not None:
                 dt_min = (t - prev_t).total_seconds() / 60.0
                 dlvl = lvl - prev_lvl
-                if 0.0 < dt_min <= _MAX_PAIR_GAP_MIN and abs(dlvl) >= 1.0:
+                if (0.0 < dt_min <= _MAX_PAIR_GAP_MIN and abs(dlvl) >= 1.0
+                        and abs(dlvl) / dt_min <= _MAX_PLAUSIBLE_RATE):
                     rate = abs(dlvl) / dt_min
                     if dlvl > 0:
                         heat_rates.append(rate)

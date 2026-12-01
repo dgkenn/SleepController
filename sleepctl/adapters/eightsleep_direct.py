@@ -661,6 +661,9 @@ class EightSleepDirectClient:
             return
         self._device = result
         self._device_ts = datetime.now()
+        model = device_model(result)
+        if model:
+            self.sensor_inventory["device_model"] = model
         # A newly plugged-in Pod comes online after start-up: switch to it without a restart.
         if (result.get("online") is False and len(getattr(self, "_device_ids", None) or []) > 1
                 and time.monotonic() - getattr(self, "_device_recheck_at", 0.0)

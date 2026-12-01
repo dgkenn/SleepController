@@ -1715,6 +1715,49 @@ class LiveDashboardDaemon:
                      "tempBedC": "bed temperature", "tempRoomC": "room temperature",
                      "tnt": "tosses and turns"}
 
+    _POD_MODEL_KEY = "pod_model"
+
+    def _note_pod_model(self, model) -> None:
+        """A different Pod model than last time (Pod 2 -> Pod 3) is a different water loop:
+        start this Pod's thermal history (``pod_epoch``) so the learned heat/cool rates come
+        from it alone, and drop the old Pod's one-shot calibration (the next self-test or the
+        new Pod's own nights replace it; until then the evidence defaults apply)."""
+        if not model or model == getattr(self, "_pod_model_seen", None):
+            return
+        self._pod_model_seen = model
+        try:
+            from sleepctl.controller.thermal_latency import POD_EPOCH_KEY
+            conn = self.repo.conn
+            row = conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                               (self._POD_MODEL_KEY,)).fetchone()
+            prev = row[0] if row else None
+            if prev == model:
+                return
+            now = datetime.now().isoformat()
+            conn.execute("INSERT INTO settings_kv (key, value) VALUES (?,?) ON CONFLICT(key) "
+                         "DO UPDATE SET value=excluded.value", (self._POD_MODEL_KEY, model))
+            history = False
+            if not prev:
+                # The model was never recorded before (older code), so the existing thermal
+                # history cannot be attributed: it may well be another Pod's. Start fresh.
+                try:
+                    history = conn.execute("SELECT 1 FROM thermal_samples LIMIT 1").fetchone() \
+                        is not None
+                except Exception:
+                    history = False
+            if prev or history:
+                conn.execute("INSERT INTO settings_kv (key, value) VALUES (?,?) ON CONFLICT(key) "
+                             "DO UPDATE SET value=excluded.value", (POD_EPOCH_KEY, now))
+                try:
+                    conn.execute("DELETE FROM thermal_calibration")
+                except Exception:
+                    pass
+                self._log(f"new Pod: {prev or 'unrecorded'} -> {model}. Heat/cool rates are relearned from this "
+                          f"Pod only; the old Pod's calibration was set aside.")
+            conn.commit()
+        except Exception as exc:
+            self._skip("pod model", exc)
+
     def _store_pod_hypnogram(self) -> None:
         """The Pod's own staging of recorded nights -> ``pod_sleep``, a rater in the morning
         comparison (``wearable_consensus``). Only when the trends history was re-read."""
@@ -1738,6 +1781,7 @@ class LiveDashboardDaemon:
         if not isinstance(inv, dict) or not inv.get("checked"):
             return
         self._store_pod_hypnogram()
+        self._note_pod_model(inv.get("device_model"))
         choice = (inv.get("device_choice"), inv.get("device_model"))
         if inv.get("device_choice") and choice != getattr(self, "_device_choice_sig", None):
             self._device_choice_sig = choice
