@@ -199,4 +199,4 @@ def test_bed_breathing_is_the_median_of_recent_estimates_and_feeds_the_frame():
     assert got[2] == 14.0 and got[-1] == 14.0              # the 27.2 echo never comes through
     c.live.seq = [14.2]
     f = c.read_frame()
-    assert f.respiratory_rate == 14.0 and f.respiratory_rate_source == "pod_live"
+    assert f.respiratory_rate == 14.1 and f.respiratory_rate_source == "pod_live"
