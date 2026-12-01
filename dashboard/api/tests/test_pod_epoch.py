@@ -15,6 +15,12 @@ class _Repo:
     def __init__(self, conn):
         self.conn = conn
 
+    def save_thermal_calibration(self, cal):
+        self.conn.execute("DELETE FROM thermal_calibration")
+        self.conn.execute("INSERT INTO thermal_calibration VALUES (1,?,?,?,?)",
+                          (cal["cool_levels_per_min"], cal["heat_levels_per_min"],
+                           cal["cool_lag_min"], cal["heat_lag_min"]))
+
     def get_thermal_calibration(self):
         r = self.conn.execute("SELECT * FROM thermal_calibration WHERE id=1").fetchone()
         return dict(zip([d[0] for d in self.conn.execute("SELECT * FROM thermal_calibration").description], r)) if r else None
@@ -48,13 +54,20 @@ def test_first_known_model_with_history_starts_a_fresh_epoch():
     d = _daemon(conn)
     d._note_pod_model("Pod 3")
     assert pod_epoch(conn) is not None
-    assert conn.execute("SELECT COUNT(*) FROM thermal_calibration").fetchone()[0] == 0
     m = ThermalLatencyModel.from_repo(d.repo)
-    assert m.heat_rate == 4.0                    # evidence default, not the old Pod's 0.5
+    assert (m.heat_rate, m.cool_rate) == (3.5, 2.0)   # the Pod 3's measured rates, not the old 0.5
     assert any("new Pod" in l for l in d.logs)
     d._pod_model_seen = None
     d._note_pod_model("Pod 3")                   # same model again: nothing changes
     assert sum("new Pod" in l for l in d.logs) == 1
+
+
+def test_another_model_falls_back_to_the_defaults():
+    conn = _db()
+    d = _daemon(conn)
+    d._note_pod_model("Pod 4")
+    assert conn.execute("SELECT COUNT(*) FROM thermal_calibration").fetchone()[0] == 0
+    assert ThermalLatencyModel.from_repo(d.repo).heat_rate == 4.0
 
 
 def test_glitch_readings_are_not_rates():

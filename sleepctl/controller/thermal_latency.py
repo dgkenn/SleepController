@@ -43,6 +43,16 @@ _MAX_PAIR_GAP_MIN = 10.0     # ignore pairs spanning more than this (stale/disco
 #: such a "rate" is a reading glitch, not the bed.
 _MAX_PLAUSIBLE_RATE = 25.0
 POD_EPOCH_KEY = "pod_epoch"
+#: The Pod 3's measured starting point, seeded when it replaces another Pod (``pod_epoch``).
+#: Measured 2026-11-30, both sides, +100 -> -100: cooling ran 8-9 levels/min from the top,
+#: 2.2-4.6 between 0 and -50, and slowed to 0.75-1.0 below -50 as the water passed room
+#: temperature. Around the sleep range (-60..-40, about 67-72 F) it moved ~1.5 (left) to ~2.5
+#: (right) levels/min, so 2.0; heating ran ~3.5. Cooling took ~2 min to start moving, heating
+#: ~1. The rate is per level in the sleep range, which is where the controller works; the self-test
+#: and the Pod's own nights refine it.
+POD3_MEASURED_CALIBRATION = {
+    "heat_levels_per_min": 3.5, "cool_levels_per_min": 2.0,
+    "heat_lag_min": 1.0, "cool_lag_min": 2.0, "source": "pod3-measured-2026-11-30"}
 
 
 def pod_epoch(conn) -> Optional[str]:

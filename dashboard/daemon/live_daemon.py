@@ -1776,6 +1776,9 @@ class LiveDashboardDaemon:
                              "DO UPDATE SET value=excluded.value", (POD_EPOCH_KEY, now))
                 try:
                     conn.execute("DELETE FROM thermal_calibration")
+                    if "pod 3" in str(model).lower() or "pod3" in str(model).lower():
+                        from sleepctl.controller.thermal_latency import POD3_MEASURED_CALIBRATION
+                        self.repo.save_thermal_calibration(dict(POD3_MEASURED_CALIBRATION))
                 except Exception:
                     pass
                 self._log(f"new Pod: {prev or 'unrecorded'} -> {model}. Heat/cool rates are relearned from this "
