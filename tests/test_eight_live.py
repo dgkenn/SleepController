@@ -200,3 +200,36 @@ def test_bed_breathing_is_the_median_of_recent_estimates_and_feeds_the_frame():
     c.live.seq = [14.2]
     f = c.read_frame()
     assert f.respiratory_rate == 14.1 and f.respiratory_rate_source == "pod_live"
+
+
+def test_eight_sleep_heart_rate_and_hrv_are_cleaned_and_rmssd_is_the_hrv():
+    """Shape of the Pod 3's first night (synthetic values): an ``hrv`` series that opens with
+    implausible hundreds of ms while the sleeper is still moving, an ``rmssd`` series (what Eight Sleep's own HRV score uses), a
+    literal "None", and 5-minute heart rate."""
+    c = _client()
+    day = {"incomplete": True, "presenceStart": "2026-12-01T04:01:00.000Z", "sessions": [{
+        "presenceEnd": None, "stages": [{"stage": "light", "duration": 600}],
+        "timeseries": {
+            "heartRate": [["2026-12-01T04:30:00.000Z", 70.0], ["2026-12-01T04:35:00.000Z", "None"],
+                          ["2026-12-01T04:40:00.000Z", 69.0], ["2026-12-01T04:45:00.000Z", 400.0]],
+            "hrv": [["2026-12-01T04:30:00.000Z", 480.0], ["2026-12-01T04:40:00.000Z", 25.0]],
+            "rmssd": [["2026-12-01T04:35:00.000Z", 20.0], ["2026-12-01T04:40:00.000Z", 15.0]]}}]}
+    p = c._extract_latest_physiology([day])
+    assert p["heart_rate"] == 69.0 and p["hrv"] == 15.0 and p["hrv_metric"] == "rmssd"
+    assert [v for _, v in p["hr_history"]] == [70.0, 69.0]
+    assert p["sample_time"] == "2026-12-01T04:40:00.000Z" and p["session_open"] is True
+    del day["sessions"][0]["timeseries"]["rmssd"]
+    p = c._extract_latest_physiology([day])
+    assert p["hrv"] == 25.0 and p["hrv_metric"] == "hrv"      # the 480 never gets through
+
+
+def test_a_fifteen_minute_old_point_is_still_current():
+    from datetime import timedelta, timezone
+    from sleepctl.adapters.eightsleep_direct import PHYSIOLOGY_STALE_S
+    c = _client()
+    t = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    c._physiology = {"heart_rate": 70.0, "hrv": 15.0, "sample_time": t,
+                     "hr_history": [(1.0, 70.0), (2.0, 71.0)]}
+    f = c.read_frame()
+    assert PHYSIOLOGY_STALE_S >= 15 * 60 and f.heart_rate == 70.0 and f.hrv == 15.0
+    assert f.hr_history == [(1.0, 70.0), (2.0, 71.0)]

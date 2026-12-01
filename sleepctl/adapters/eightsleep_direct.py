@@ -74,6 +74,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -105,7 +106,30 @@ DEFAULT_PHYSIOLOGY_INTERVAL_S = 60.0
 # Sensed physiology (trends timeseries) is per-minute + laggy. Beyond this age we treat a sensed
 # sample as too old to close the thermal loop on -> null it so control falls to safe open-loop.
 # Matches the pyEight bed-presence 10-min window: a sample older than this is not "now".
-PHYSIOLOGY_STALE_S = 600.0
+PHYSIOLOGY_STALE_S = 1200.0
+# Measured on the Pod 3 (2026-12-01): heart rate / HRV come as 5-minute points that become
+# visible 5-10 min after their timestamp, so the newest one is 5-19 min old when read. At the
+# old 10-minute limit most reads were thrown away as stale; 20 min keeps every point once.
+
+#: plausible ranges for Eight Sleep's per-5-min values (it also sends the string "None", and its
+#: ``hrv`` field read implausible hundreds of ms while the sleeper was still awake and moving)
+_PLAUSIBLE = {"heartRate": (30.0, 150.0), "rmssd": (3.0, 250.0), "hrv": (3.0, 250.0),
+              "respiratoryRate": (4.0, 40.0), "tempBedC": (5.0, 45.0), "tempRoomC": (0.0, 45.0)}
+
+
+def clean_series(series, key: str) -> list:
+    """``[[iso, value], ...]`` from a trends timeseries, minus non-numbers and values outside
+    :data:`_PLAUSIBLE` for that key."""
+    lo, hi = _PLAUSIBLE.get(key, (float("-inf"), float("inf")))
+    out = []
+    for pt in series or []:
+        try:
+            t, v = pt[0], float(pt[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if math.isfinite(v) and lo <= v <= hi:
+            out.append((t, v))
+    return out
 DEFAULT_MIN_REQUEST_INTERVAL_S = 0.15
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_TIMEOUT_S = 20.0
@@ -709,20 +733,31 @@ class EightSleepDirectClient:
         ts = session.get("timeseries") or {}
 
         def _last(key: str):
-            arr = ts.get(key)
+            arr = clean_series(ts.get(key), key)
             return arr[-1][1] if arr else None
 
         def _last_ts(key: str):
-            arr = ts.get(key)
+            arr = clean_series(ts.get(key), key)
             return arr[-1][0] if arr else None
+
+        # HRV: RMSSD, the series Eight Sleep's own nightly HRV score is built from and the measure
+        # every other HRV source here reports; its ``hrv`` series only when RMSSD is absent.
+        hrv_key = "rmssd" if clean_series(ts.get("rmssd"), "rmssd") else "hrv"
+        hr_hist = []
+        for t, v in clean_series(ts.get("heartRate"), "heartRate")[-24:]:     # last 2 hours
+            d = _parse_iso(t)
+            if d is not None:
+                hr_hist.append((d.timestamp(), v))
 
         stages = session.get("stages") or []
         stage = stages[-1].get("stage") if stages else None
-        sample_ts = _last_ts("heartRate") or _last_ts("hrv") or _last_ts("respiratoryRate")
+        sample_ts = _last_ts("heartRate") or _last_ts(hrv_key) or _last_ts("respiratoryRate")
 
         return {
             "heart_rate": _last("heartRate"),
-            "hrv": _last("hrv"),
+            "hrv": _last(hrv_key),
+            "hrv_metric": hrv_key,
+            "hr_history": hr_hist,
             "respiratory_rate": _last("respiratoryRate"),
             "bed_temp_c": _last("tempBedC"),
             "room_temp_c": _last("tempRoomC"),
@@ -1005,6 +1040,10 @@ class EightSleepDirectClient:
         )
         # which estimator supplied the breathing rate (sleep_onset compares like with like)
         frame.respiratory_rate_source = resp_src
+        # Eight Sleep's 5-min heart rate as the stager's trailing history (a streaming wearable's
+        # dense series replaces it in the daemon). Only while the newest point is current.
+        if phys_fresh and phys.get("hr_history"):
+            frame.hr_history = list(phys["hr_history"])
         return frame
 
     def device_status(self) -> dict:
