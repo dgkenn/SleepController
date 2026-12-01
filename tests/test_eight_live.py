@@ -81,3 +81,47 @@ def test_presence_starts_a_night_only_in_the_evening():
     night = datetime(2026, 12, 1, 22, 30)
     assert sm.transition(SensorFrame(timestamp=night, presence=True), night, False,
                          None) is ControllerState.INDUCTION
+
+
+def _client():
+    from sleepctl.adapters.eightsleep_direct import EightSleepDirectClient
+    return EightSleepDirectClient("u@example.com", "pw", timezone="America/New_York", side="right")
+
+
+def test_a_closed_eight_session_under_an_occupied_bed_is_flagged():
+    from datetime import timezone
+    c = _client()
+    now = datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc)
+    c._physiology = {"session_open": False, "presence_end": "2026-12-01T05:08:30.000Z"}
+    assert c.eight_session_gap_min(now, True) == 51.5          # occupied, session closed
+    assert c.eight_session_gap_min(now, False) is None         # the bed is empty: no gap
+    assert c.eight_session_gap_min(now, None) is None          # no live feed: cannot tell
+    c._physiology["session_open"] = True
+    assert c.eight_session_gap_min(now, True) is None          # Eight Sleep still recording
+    c._physiology = {}
+    assert c.eight_session_gap_min(now, True) is None          # before the first session
+    c._physiology = {"session_open": False, "presence_end": "2026-12-01T05:55:00.000Z"}
+    assert c.eight_session_gap_min(now, True) is None          # under 15 min: processing lag
+
+
+def test_watch_records_are_paged_and_parsed():
+    import asyncio
+    c = _client()
+    c._user_id = "u"
+    pages = [{"records": [{"data": {"startTime": "2026-12-01T05:00:00Z", "value": 61},
+                           "source": {"app": "Someone's Apple Watch"}}], "nextToken": "t2"},
+             {"records": [{"data": {"startTime": "2026-12-01T05:05:00Z", "value": "bad"}},
+                          {"data": {"startTime": "2026-12-01T05:10:00Z", "value": 59.5},
+                           "source": {"app": "Polar Flow"}}]}]
+    seen = []
+
+    async def fake(method, url, params=None, **kw):
+        seen.append(params.get("nextToken"))
+        return pages[len(seen) - 1]
+
+    c._request = fake
+    s, e = datetime(2026, 12, 1, 0, 0), datetime(2026, 12, 1, 12, 0)
+    out = asyncio.run(c.fetch_watch_records("heart_rate", s, e))
+    assert seen == [None, "t2"]
+    assert out == [("2026-12-01T05:00:00Z", 61.0, "Someone's Apple Watch"),
+                   ("2026-12-01T05:10:00Z", 59.5, "Polar Flow")]

@@ -278,6 +278,37 @@ def summary(conn: sqlite3.Connection, days: int = 7) -> dict:
             "drop_folders_found": len(drop_folders())}
 
 
+# ------------------------------------------- Watch samples relayed by Eight Sleep's Health sync
+#: Eight Sleep record type -> our metric name
+SYNC_METRICS = {"heart_rate": "heart_rate", "hrv": "heart_rate_variability"}
+
+
+def ingest_synced(conn: sqlite3.Connection, kind: str, records: list) -> int:
+    """Store ``(time, value, source_app)`` samples that Eight Sleep synced from Apple Health.
+    Only the Watch's (a Polar strap or the phone can also write heart rate). Same table and
+    upsert as a Health Auto Export POST, so either route fills the night and neither
+    duplicates the other."""
+    metric = SYNC_METRICS.get(kind)
+    if not metric:
+        return 0
+    received, n = _now(), 0
+    for t, v, app in records or []:
+        if "watch" not in str(app).lower():
+            continue
+        ts = parse_ts(t)
+        val = _num(v)
+        if ts is None or val is None:
+            continue
+        conn.execute(
+            "INSERT INTO apple_health (ts, metric, value, extra, received) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(ts, metric) DO NOTHING",
+            (ts, metric, val, json.dumps({"source": "apple_watch", "via": "eightsleep_sync"}),
+             received))
+        n += 1
+    conn.commit()
+    return n
+
+
 # ------------------------------------------------------------ cloud-folder drop (no network path)
 # Health Auto Export can write its automatic export to Google Drive or iCloud Drive instead of (or
 # as well as) POSTing it here. With Google Drive for desktop / iCloud for Windows on this computer

@@ -443,6 +443,14 @@ class Tunables:
     # 04:25, working out at 130-150 bpm from 05:28, session open until 05:45. Evidence that
     # has held this long in the window is someone who has already woken, and ends it.
     bed_exit_wake_window_persist_min: float = 15.0
+    # A bed exit in the MIDDLE of the night (a bathroom trip, a glass of water) PAUSES the night
+    # instead of ending it: the session, sleep onset, hypnogram and alarm are kept, the bed holds
+    # its temperature, and coming back resumes the same night (the time away is wake after sleep
+    # onset). Ending it ran the morning close-out at 2 am on half a night -- summary, learners,
+    # trial outcomes -- and opened a second "night" on return; Eight Sleep fragments its own
+    # sessions the same way (2026-12-01: dropped at 00:08 while the sleeper never left the bed).
+    # Away longer than this, or a wake window opening, ends the night as before. 0 = old rule.
+    bed_exit_pause_max_min: float = 90.0
     # Entry is a different question: someone who just lay down still has a walked-up heart rate
     # but IS lying still, so stillness is the gate and the ceiling sits far below the 120 bpm
     # that let a morning of walking around open a brand-new "night" every day.

@@ -78,6 +78,10 @@ class SleepController:
         self.last_bed_exit = None
         self.last_bed_entry_block = None
         self.bed_exit_events: list = []
+        #: mid-night bed exits that paused the night: [{"start", "end"?, "min"?}] (see
+        #: AppConfig.bed_exit_pause_max_min); ``_away_since`` is set while one is open
+        self.night_pauses: list = []
+        self._away_since: Optional[datetime] = None
         self._recovered_physio_at = None
         self._preempt_ticks_maint = 0
         self._maint_ticks = 0
@@ -809,7 +813,10 @@ class SleepController:
                     # A Pod that positively reports presence outranks an inference drawn from
                     # a wristband.
                     and (not wake_window_open or held_long)
-                    and frame.presence is not True):
+                    and frame.presence is not True
+                    # a mid-night exit pauses the night instead (below)
+                    and not (self._may_pause_night(now, required_wake, wake_window_open)
+                             and not off_arm)):
                 self._reset_bed_session("bed exit: " + ", ".join(bed_exit.reasons)
                                         if bed_exit.reasons else "bed exit")
                 self.bed_exit_events.append({
@@ -817,6 +824,19 @@ class SleepController:
         except Exception:
             # A detector fault must never take the control loop down with it.
             pass
+
+        # --- MID-NIGHT BED EXIT: pause the night, keep everything, resume on return ----------
+        paused = self._track_night_pause(frame, now, required_wake, wake_window_open)
+        if paused is not None:
+            level = self.thermal.to_level(self._last_target_f)
+            decision = self._build(
+                now, self.sm.state, objective, ThermalIntent.STABILIZE,
+                self._last_target_f, level, CorrectionAction.HOLD,
+                f"out of bed {paused:.0f} min: night paused, bed held", 0.3, frame,
+                wake_signals=[],
+            )
+            self._record_decision(decision)
+            return decision
 
         if frame.is_stale(cfg.tunables.stale_data_seconds) and not wake_window_open:
             level = self.thermal.to_level(self._last_target_f)
@@ -1464,6 +1484,48 @@ class SleepController:
     def _round_opt(value, ndigits: int = 2):
         return round(value, ndigits) if value is not None else None
 
+    def _may_pause_night(self, now: datetime, required_wake, wake_window_open: bool) -> bool:
+        """Is a bed exit right now a mid-night trip (pause) rather than the end of the night?"""
+        max_min = float(getattr(self.cfg.tunables, "bed_exit_pause_max_min", 0.0) or 0.0)
+        if max_min <= 0 or wake_window_open or self.sm.state is ControllerState.IDLE:
+            return False
+        if str(getattr(self, "session_mode", "night") or "night").startswith("nap"):
+            return False                     # a nap ends when you get up
+        if self._away_since is not None and (now - self._away_since).total_seconds() / 60.0 > max_min:
+            return False                     # away too long: that was the end of the night
+        if required_wake is not None:
+            return now < required_wake
+        return self.sm._night_entry_hour(now) or now.hour < 7
+
+    def _track_night_pause(self, frame, now: datetime, required_wake,
+                           wake_window_open: bool) -> Optional[float]:
+        """Open, hold or close a mid-night pause. Returns the minutes away while the night is
+        paused (the caller holds the bed), else None. Away = the bed reads empty, or the
+        wearable's bed-exit evidence without the bed saying someone is there."""
+        be = self.last_bed_exit
+        away = (frame.presence is False) or (
+            bool(getattr(be, "out_of_bed", False)) and frame.presence is not True)
+        if self._away_since is not None and not away:
+            mins = (now - self._away_since).total_seconds() / 60.0
+            if self.night_pauses and "end" not in self.night_pauses[-1]:
+                self.night_pauses[-1].update({"end": now.isoformat(), "min": round(mins, 1)})
+            self._away_since = None
+            return None
+        if not away or self.sm.state is ControllerState.IDLE:
+            return None
+        if not self._may_pause_night(now, required_wake, wake_window_open):
+            if self._away_since is not None:
+                # Paused too long, or the wake window opened: the night is over.
+                start = self._away_since
+                self._reset_bed_session(
+                    f"out of bed since {start:%H:%M}: night ended")
+                self.bed_exit_events.append({"ts": now.isoformat(), "paused_since": start.isoformat()})
+            return None
+        if self._away_since is None:
+            self._away_since = now
+            self.night_pauses.append({"start": now.isoformat()})
+        return (now - self._away_since).total_seconds() / 60.0
+
     def _reset_bed_session(self, reason: str) -> None:
         """IDLE, and forget everything that belonged to the bed session that just ended."""
         self.sm.state = ControllerState.IDLE
@@ -1489,6 +1551,7 @@ class SleepController:
         self._bed_entry_time = None
         self._bed_entry_recovered = False
         self._recovered_bed_entry = None     # the session it described is over
+        self._away_since = None
         self._sleep_onset_time = None
         self._cold_since = None
         self._cold_relief_f = 0.0

@@ -185,3 +185,17 @@ def test_the_drop_folder_is_found_under_a_synced_drive(tmp_path, monkeypatch):
 
 
 import os  # noqa: E402  (used by the drop-folder tests above)
+
+
+def test_watch_samples_synced_by_eight_sleep_are_stored_once(auth_client):
+    from app.db import get_repo
+    conn = get_repo().conn
+    recs = [("2026-12-01T05:00:00Z", 61.0, "Someone's Apple Watch"),
+            ("2026-12-01T05:10:00Z", 59.5, "Polar Flow"),            # not the Watch: skipped
+            ("2026-12-01T05:05:00", 60.0, "Someone's Apple Watch")]  # no offset: unplaceable
+    assert apple_health.ingest_synced(conn, "heart_rate", recs) == 1
+    assert apple_health.ingest_synced(conn, "heart_rate", recs) == 1   # re-sync: upsert
+    n = conn.execute("SELECT COUNT(*) FROM apple_health WHERE metric='heart_rate' AND "
+                     "extra LIKE '%eightsleep_sync%'").fetchone()[0]
+    assert n == 1
+    assert apple_health.ingest_synced(conn, "steps", recs) == 0

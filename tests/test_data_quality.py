@@ -193,8 +193,10 @@ def test_borderline_quality_downweights_confidence_without_forcing_hold():
 def test_confirmed_bed_exit_is_not_gated_even_with_low_score():
     """Bed-exit (presence=False) is high-confidence, actionable info -- the state machine must
     still be allowed to advance to IDLE, not get frozen by the low data-quality score that
-    an empty bed naturally produces (no vitals, no stage confidence)."""
+    an empty bed naturally produces (no vitals, no stage confidence). (With the mid-night
+    pause off: a pause holds the bed by design -- see tests/test_night_pause.py.)"""
     cfg = AppConfig.default()
+    cfg.tunables.bed_exit_pause_max_min = 0.0
     controller = SleepController(cfg)
     now = datetime(2026, 6, 24, 0, 0)
     now, recent, ctx = _advance_to_maintenance(controller, cfg, now)

@@ -2371,6 +2371,47 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._log(f"wake plug refresh skipped: {exc}")
 
+    #: How often the Apple Watch samples Eight Sleep synced from Apple Health are fetched.
+    WATCH_SYNC_EVERY_S = 1800.0
+
+    async def _watch_sync_backfill(self) -> None:
+        """Every 30 min, store the Watch heart rate / HRV that Eight Sleep's app has synced from
+        Apple Health (last 36 h). It arrives whenever the phone syncs, so it is a backfill for
+        the night's record (gaps when Eight Sleep drops its session, the morning comparison),
+        not live data. No-op on a client without the route (free-sleep, the simulator)."""
+        fetch = getattr(self.client, "fetch_watch_records", None)
+        mono = time.monotonic()
+        last = getattr(self, "_watch_sync_mono", None)
+        if fetch is None or (last is not None and mono - last < self.WATCH_SYNC_EVERY_S):
+            return
+        self._watch_sync_mono = mono
+        try:
+            from datetime import timezone as _tz
+            from app import apple_health
+            end = datetime.now(_tz.utc)
+            start = end - timedelta(hours=36)
+            got = {k: apple_health.ingest_synced(self.repo.conn, k, await fetch(k, start, end))
+                   for k in ("heart_rate", "hrv")}
+            if any(got.values()) and not getattr(self, "_watch_sync_logged", False):
+                self._log(f"Watch data via Eight Sleep's Health sync: {got['heart_rate']} heart-rate, "
+                          f"{got['hrv']} HRV sample(s) in the last 36 h")
+                self._watch_sync_logged = True
+        except Exception as exc:
+            self._log(f"Watch sync backfill skipped: {exc!r}")
+
+    def _note_eight_session_gap(self) -> None:
+        """Log once when Eight Sleep has closed its session while the bed still reads occupied."""
+        inv = getattr(self.client, "sensor_inventory", None) or {}
+        gap = inv.get("session_gap_min")
+        if gap is None:
+            self._eight_gap_logged = False
+            return
+        if not getattr(self, "_eight_gap_logged", False):
+            self._log(f"Eight Sleep closed its session {gap:.0f} min ago but the bed still reads "
+                      "occupied: its heart rate/HRV/breathing are paused; using the Watch and the "
+                      "bed's own movement and breathing")
+            self._eight_gap_logged = True
+
     #: How often the Health Auto Export cloud-folder mirror is checked for a new export.
     HEALTH_DROP_EVERY_S = 600.0
 
@@ -2950,6 +2991,8 @@ class LiveDashboardDaemon:
         frame = self._read_frame()
         now = self.client.now()
         self._record_thermal(frame, now)
+        await self._watch_sync_backfill()
+        self._note_eight_session_gap()
         self._watch_level_dips(frame, now)
         self._handle_pod_gestures()
         self._log_sensor_inventory()

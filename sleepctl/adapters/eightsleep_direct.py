@@ -703,6 +703,7 @@ class EightSleepDirectClient:
         if not sessions:
             return {}
         session = sessions[-1] or {}
+        day = days[-1] or {}
         ts = session.get("timeseries") or {}
 
         def _last(key: str):
@@ -725,8 +726,10 @@ class EightSleepDirectClient:
             "room_temp_c": _last("tempRoomC"),
             "tnt": _last("tnt"),
             "stage": stage,
-            "presence_start": session.get("presenceStart"),
-            "presence_end": session.get("presenceEnd"),
+            "presence_start": session.get("presenceStart") or day.get("presenceStart"),
+            "presence_end": session.get("presenceEnd") or day.get("presenceEnd"),
+            # Eight Sleep still adding to this session (False once it has closed it)
+            "session_open": bool(session.get("incomplete") or day.get("incomplete")),
             "sample_time": sample_ts,
         }
 
@@ -855,9 +858,57 @@ class EightSleepDirectClient:
         if live is not None:
             self.sensor_inventory["live"] = live.summary()
             p = live.presence()
+            self.sensor_inventory["session_gap_min"] = self.eight_session_gap_min(now_utc, p)
             if p is not None:
                 return p
         return self._presence(now_utc)
+
+    def eight_session_gap_min(self, now_utc: datetime, live_presence: Optional[bool]) -> Optional[float]:
+        """Minutes since Eight Sleep CLOSED its session while the bed still reads occupied, else
+        None. Its presence call can drop a sleeper who never left (2026-12-01: closed at 00:08,
+        the live feed read a person continuously after it); its heart rate, HRV, breathing and
+        stages then stop until it opens a new session, so the controller must lean on the Watch
+        and the bed's own signals. Nothing to report before the night's first session."""
+        phys = self._physiology or {}
+        if live_presence is not True or phys.get("session_open") or not phys.get("presence_end"):
+            return None
+        end = _parse_iso(phys.get("presence_end"))
+        if end is None:
+            return None
+        gap = (now_utc - end).total_seconds() / 60.0
+        return round(gap, 1) if 15.0 <= gap <= 16 * 60 else None
+
+    async def fetch_watch_records(self, kind: str, start_utc: datetime,
+                                  end_utc: datetime) -> list:
+        """The Apple Watch samples Eight Sleep has synced from Apple Health (its app reads
+        HealthKit on the phone): ``[(utc_iso, value, source_app)]``. ``kind`` is Eight Sleep's
+        record type -- ``heart_rate`` or ``hrv`` (SDNN, ms); sleep stages are synced but NOT
+        served (``sleep_stage`` is always empty). Paginated by ``nextToken``. Never raises."""
+        out, token, pages = [], None, 0
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        while pages < 200:
+            params = {"types": kind, "from": start_utc.strftime(fmt), "to": end_utc.strftime(fmt)}
+            if token:
+                params["nextToken"] = token
+            try:
+                r = await self._request(
+                    "GET", f"{APP_API_URL}/users/{self._user_id}/health-integrations/metrics",
+                    params=params)
+            except Exception as exc:
+                _LOGGER.info("health-sync %s fetch failed: %r", kind, exc)
+                break
+            pages += 1
+            for rec in (r or {}).get("records") or []:
+                d = (rec or {}).get("data") or {}
+                t, v = d.get("startTime") or rec.get("timestamp"), d.get("value")
+                try:
+                    out.append((str(t), float(v), str(((rec or {}).get("source") or {}).get("app") or "")))
+                except (TypeError, ValueError):
+                    continue
+            token = (r or {}).get("nextToken")
+            if not token:
+                break
+        return out
 
     def _presence(self, now_utc: datetime) -> Optional[bool]:
         """Bed presence, or ``None`` when we genuinely cannot tell.

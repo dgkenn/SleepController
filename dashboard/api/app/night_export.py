@@ -792,6 +792,21 @@ def build_night_export(repo, night_date: str) -> dict:
         }
     except Exception as exc:
         out["bed_exit_error"] = repr(exc)
+    # Mid-night bed exits that PAUSED the night (controller._track_night_pause): how many, and
+    # for how long in total -- the time away is wake after sleep onset, not a second night.
+    try:
+        prow = conn.execute(
+            "SELECT ts FROM decisions WHERE night_date = ? AND reason LIKE '%night paused%' "
+            "ORDER BY id ASC", (night_date,)).fetchall()
+        times = [datetime.fromisoformat(str(r["ts"])) for r in prow]
+        pauses, last = 0, None
+        for t in times:
+            if last is None or (t - last).total_seconds() > 180:
+                pauses += 1
+            last = t
+        out["night_pauses"] = {"n": pauses, "paused_ticks": len(times)}
+    except Exception as exc:
+        out["night_pauses_error"] = repr(exc)
 
     # ---- 6. in-night STEERING ------------------------------------------------------------
     # Same reasoning as pre-emption above: the steerer's per-tick verdict was already in the
