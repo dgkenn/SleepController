@@ -29,6 +29,16 @@ class SleepStateMachine:
 
         return frame.stage in (SleepStage.LIGHT, SleepStage.DEEP, SleepStage.REM)
 
+    def _night_entry_hour(self, now) -> bool:
+        """Bed presence starts a NIGHT only in the evening/night hours. The Pod 3's live feed
+        reports presence within seconds at any time of day -- sitting on the bed at 3 pm must
+        not start a night (naps start explicitly). Hours from the tunables, default 19:00-05:00."""
+        t = self.cfg.tunables
+        start = int(getattr(t, "presence_entry_start_h", 19))
+        end = int(getattr(t, "presence_entry_end_h", 5))
+        h = now.hour
+        return (h >= start or h < end) if start > end else (start <= h < end)
+
     def transition(
         self,
         frame: SensorFrame,
@@ -74,7 +84,7 @@ class SleepStateMachine:
             return self.state
 
         if s in (ControllerState.IDLE, ControllerState.CALIBRATION):
-            if frame.presence is True:
+            if frame.presence is True and self._night_entry_hour(now):
                 self.state, self.reason = ControllerState.INDUCTION, "got into bed"
             elif wearable_bed_entry:
                 # Pod presence is unavailable (None forever on an account with no Autopilot

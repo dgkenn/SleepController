@@ -364,6 +364,10 @@ class EightSleepDirectClient:
         self._history_ts: Optional[datetime] = None
         from sleepctl.controller.room_from_water import RoomFromWater
         self._room_est = RoomFromWater()
+        # Eight Sleep's real-time bed-sensor feed (eight_live): seconds-fresh movement + presence.
+        from sleepctl.adapters.eight_live import LiveState
+        self.live = LiveState()
+        self._live_task = None
         self._last_update: Optional[datetime] = None
 
         self._alarm_id: Optional[str] = None
@@ -413,8 +417,26 @@ class EightSleepDirectClient:
         # Warm both caches so the very first read_frame()/device_status() has real data.
         await self.update_device()
         await self.update_physiology(force=True)
+        self.start_live_stream()
+
+    def start_live_stream(self) -> None:
+        """Open the real-time feed in the background (``SLEEPCTL_EIGHT_LIVE=0`` turns it off)."""
+        if os.environ.get("SLEEPCTL_EIGHT_LIVE", "1").strip().lower() in ("0", "false", "off"):
+            return
+        if self._live_task is not None or self._session is None:
+            return
+        try:
+            from sleepctl.adapters.eight_live import run_live_stream
+            self._live_task = asyncio.get_running_loop().create_task(
+                run_live_stream(self._session, self._ensure_token, lambda: self._device_id,
+                                self.live))
+        except RuntimeError:
+            self._live_task = None          # no running loop (sync callers / tests)
 
     async def close(self) -> None:  # pragma: no cover - requires live device
+        task, self._live_task = getattr(self, "_live_task", None), None
+        if task is not None:
+            task.cancel()
         if self._owns_session and self._session is not None:
             await self._session.close()
         self._session = None
@@ -814,6 +836,21 @@ class EightSleepDirectClient:
         self._last_update = datetime.now()
 
     # ------------------------------------------------------------------------- sensing
+    def _live_movement(self) -> Optional[float]:
+        live = getattr(self, "live", None)
+        return live.movement() if live is not None else None
+
+    def _fused_presence(self, now_utc: datetime) -> Optional[bool]:
+        """The live feed decides when it is running (seconds fresh); else the trends heart rate
+        (30-40 minutes behind). See ``eight_live.LiveState.presence``."""
+        live = getattr(self, "live", None)
+        if live is not None:
+            self.sensor_inventory["live"] = live.summary()
+            p = live.presence()
+            if p is not None:
+                return p
+        return self._presence(now_utc)
+
     def _presence(self, now_utc: datetime) -> Optional[bool]:
         """Bed presence, or ``None`` when we genuinely cannot tell.
 
@@ -868,8 +905,8 @@ class EightSleepDirectClient:
             heart_rate=phys.get("heart_rate") if phys_fresh else None,
             hrv=phys.get("hrv") if phys_fresh else None,
             respiratory_rate=phys.get("respiratory_rate") if phys_fresh else None,
-            movement=None,
-            presence=self._presence(now_utc),
+            movement=self._live_movement(),
+            presence=self._fused_presence(now_utc),
             # SENSED tempBedC/tempRoomC only when fresh; else None -> open-loop (never circular).
             bed_temp_f=_c_to_f(phys.get("bed_temp_c")) if phys_fresh else None,
             room_temp_f=_c_to_f(phys.get("room_temp_c")) if phys_fresh else None,
