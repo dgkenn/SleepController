@@ -72,7 +72,7 @@ def test_the_health_snapshot_carries_counts_but_no_values(auth_client):
     # rate 55 is not checked as a substring, since a timestamp can contain it)
     assert "61.5" not in json.dumps(block)
     assert set(block) == {"last_received", "points_7d", "sleep_segments_7d", "sleep_nights_7d",
-                          "sleep_sources_7d", "recent_uploads"}
+                          "sleep_sources_7d", "recent_uploads", "drop_folders_found"}
     assert all(isinstance(v, int) for v in block["points_7d"].values())
 
 
@@ -131,3 +131,57 @@ def test_stages_uploaded_before_the_upgrade_are_carried_over(tmp_path):
     assert [tuple(r) for r in conn.execute("SELECT source FROM health_sleep")] == [("Apple Watch",)]
     db.connect(path)    # idempotent
     assert conn.execute("SELECT COUNT(*) FROM health_sleep").fetchone()[0] == 1
+
+
+# ------------------------------------------- Health Auto Export -> Google Drive / iCloud Drive folder
+def test_a_dropped_export_is_read_once_and_again_when_it_changes(auth_client, tmp_path, monkeypatch):
+    import os
+    import time
+    import zipfile
+    from app.db import get_repo
+    monkeypatch.setattr(apple_health, "kick_consensus", lambda force=False: "skipped")
+    repo = get_repo()
+    folder = tmp_path / "Health Auto Export" / "Sleep automation"
+    folder.mkdir(parents=True)
+    f = folder / "HealthAutoExport-2026-11-21.json"
+    f.write_text(json.dumps(_payload()))
+    old = time.time() - 3600
+    os.utime(f, (old, old))
+    out = apple_health.import_drop_folders(repo.conn, [str(tmp_path)])
+    assert out["read"] == 1 and out["stored"] >= 3 and out["errors"] == 0
+    assert apple_health.import_drop_folders(repo.conn, [str(tmp_path)])["read"] == 0   # unchanged
+    f.write_text(json.dumps(_payload()) + " ")                                          # re-synced
+    os.utime(f, (old + 10, old + 10))
+    assert apple_health.import_drop_folders(repo.conn, [str(tmp_path)])["read"] == 1
+    # a file still syncing down (modified seconds ago) waits; a zip of JSON is read too
+    z = folder / "export.zip"
+    with zipfile.ZipFile(z, "w") as zz:
+        zz.writestr("HealthAutoExport.json", json.dumps(_payload()))
+    assert apple_health.import_drop_folders(repo.conn, [str(tmp_path)])["read"] == 0
+    os.utime(z, (old, old))
+    assert apple_health.import_drop_folders(repo.conn, [str(tmp_path)])["read"] == 1
+    # a broken file is counted as an error and not retried until it changes
+    bad = folder / "broken.json"
+    bad.write_text("{not json")
+    os.utime(bad, (old, old))
+    r = apple_health.import_drop_folders(repo.conn, [str(tmp_path)])
+    assert r["errors"] == 1 and apple_health.import_drop_folders(repo.conn, [str(tmp_path)])["errors"] == 0
+    assert any(a["path"] == "drop-folder" for a in apple_health.recent_attempts(repo.conn, 10))
+
+
+def test_the_drop_folder_is_found_under_a_synced_drive(tmp_path, monkeypatch):
+    drive = tmp_path / "Google Drive" / "My Drive"
+    (drive / "Health Auto Export").mkdir(parents=True)
+    (tmp_path / "iCloudDrive" / "iCloud~com~ifunography~HealthExport").mkdir(parents=True)
+    (tmp_path / "iCloudDrive" / "Photos").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv(apple_health.DROP_ENV, raising=False)
+    found = [os.path.relpath(p, tmp_path) for p in apple_health.drop_folders()]
+    assert sorted(found) == sorted([os.path.join("Google Drive", "My Drive", "Health Auto Export"),
+                                    os.path.join("iCloudDrive", "iCloud~com~ifunography~HealthExport")])
+    monkeypatch.setenv(apple_health.DROP_ENV, str(drive))
+    assert apple_health.drop_folders() == [str(drive)]
+
+
+import os  # noqa: E402  (used by the drop-folder tests above)

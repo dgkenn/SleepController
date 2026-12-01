@@ -63,6 +63,34 @@ Health Auto Export (iOS) has a REST API automation that POSTs its JSON export to
   what the stager can be scored against, so leave "aggregate sleep" off if offered.
 - Interval: hourly is enough. Overlapping windows are de-duplicated.
 
+#### Fully automatic setup (recommended): two automations, no tapping
+
+Apple has no cloud API, so the phone has to send the data; Health Auto Export (Premium) does it
+in the background. iOS lets it read Health only while the phone is **unlocked**, and it cannot
+run at an exact time: an export goes out shortly after you first pick the phone up in the
+morning. Add its **Automations widget** to the Home Screen so iOS gives it background time.
+
+Set up both; the box de-duplicates, so overlap is harmless.
+
+1. **REST API -> the box** (fastest when the phone is home):
+   URL `http://192.168.1.163:3000/api/apple/health`, Format JSON, Health Metrics: Sleep Analysis
+   (per-stage, "aggregate sleep" OFF), Heart Rate, Heart Rate Variability, Respiratory Rate,
+   Blood Oxygen, Resting Heart Rate, Sleeping Wrist Temperature. Range "since last sync"
+   (or the last 7 days), sync hourly.
+2. **Google Drive** (arrives even when the phone was away, the funnel is down or the box was
+   off): same metrics and format, export daily. It writes into a "Health Auto Export" folder in
+   My Drive. On the box, install **Google Drive for desktop**, sign in, and set My Drive to
+   **Mirror files** (default `G:\My Drive`). The daemon checks every 10 minutes
+   (`apple_health.import_drop_folders`) for new or changed `.json`/`.zip` exports in any
+   "Health Auto Export" folder under Google Drive or iCloud Drive (`iCloudDrive\`, including
+   the app's `iCloud~...HealthExport` container) and ingests them exactly like a POST. Set
+   `APPLE_HEALTH_DIR` in `deploy\.env` to point at a different folder. iCloud Drive with
+   iCloud for Windows works the same way if you prefer it to Google Drive.
+
+AutoSleep writes its stages into Apple Health (Sleep Analysis) under its own source name, so
+both automations carry Apple's and AutoSleep's stages; they are kept apart by source and
+AutoSleep becomes a rater in the morning comparison once it has earned a vote.
+
 Stored on the box only (`apple_health`, `health_sleep` tables; sleep segments keep the app that
 wrote them, so Apple's and Bevel's stay apart). The public health snapshot carries
 counts and times (`apple_health` block), never values. `GET /api/apple/health/summary` shows the same.

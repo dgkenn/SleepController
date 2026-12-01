@@ -273,7 +273,136 @@ def summary(conn: sqlite3.Connection, days: int = 7) -> dict:
             # which apps' stages are arriving, by kind only (the raw name carries a device name)
             "sleep_sources_7d": _source_kinds(srcs),
             # every upload that reached the box, including rejected ones (counts only)
-            "recent_uploads": recent_attempts(conn)}
+            "recent_uploads": recent_attempts(conn),
+            # cloud-folder drop (Google Drive / iCloud Drive mirror): found or not, never a path
+            "drop_folders_found": len(drop_folders())}
+
+
+# ------------------------------------------------------------ cloud-folder drop (no network path)
+# Health Auto Export can write its automatic export to Google Drive or iCloud Drive instead of (or
+# as well as) POSTing it here. With Google Drive for desktop / iCloud for Windows on this computer
+# that folder is mirrored locally, so the export arrives even when the phone was away from home,
+# the funnel is down, or this computer was off when the phone ran it. Same JSON, same ingest.
+DROP_ENV = "APPLE_HEALTH_DIR"
+_DROP_NAMES = ("health auto export", "healthautoexport", "healthexport")
+_DROP_STATE_KEY = "apple_drop_state"
+#: a file this recently modified may still be syncing down: leave it for the next pass
+DROP_SETTLE_S = 60.0
+DROP_MAX_BYTES = 200 * 1024 * 1024
+
+
+def _drop_roots() -> list:
+    import os
+    home = os.path.expanduser("~")
+    roots = [os.path.join(home, "iCloudDrive"), os.path.join(home, "Google Drive"),
+             os.path.join(home, "My Drive"), os.path.join(home, "Google Drive", "My Drive"),
+             os.path.join(home, "Library", "Mobile Documents"),
+             os.path.join(home, "Library", "CloudStorage")]
+    roots += [f"{d}:\\My Drive" for d in "GHIJK"]
+    return [r for r in roots if os.path.isdir(r)]
+
+
+def drop_folders() -> list:
+    """Where the export lands: ``APPLE_HEALTH_DIR`` (os.pathsep-separated) when set, else any folder
+    named like the app's ("Health Auto Export", "iCloud~...HealthExport") up to two levels under the
+    usual Google Drive / iCloud Drive locations."""
+    import os
+    env = os.environ.get(DROP_ENV, "").strip()
+    if env:
+        return [d for d in env.split(os.pathsep) if d and os.path.isdir(d)]
+    out = []
+    for root in _drop_roots():
+        try:
+            level1 = [os.path.join(root, n) for n in os.listdir(root)]
+        except OSError:
+            continue
+        for d in level1:
+            if not os.path.isdir(d):
+                continue
+            if any(k in os.path.basename(d).lower().replace("~", " ") for k in _DROP_NAMES):
+                out.append(d)
+                continue
+            try:
+                for n in os.listdir(d):
+                    if any(k in n.lower() for k in _DROP_NAMES) and os.path.isdir(os.path.join(d, n)):
+                        out.append(os.path.join(d, n))
+            except OSError:
+                pass
+    return sorted(set(out))
+
+
+def _drop_files(folder: str) -> list:
+    import os
+    found = []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        if dirpath[len(folder):].count(os.sep) >= 3:
+            dirnames[:] = []
+        for n in filenames:
+            if n.lower().endswith((".json", ".zip")):
+                found.append(os.path.join(dirpath, n))
+    return found
+
+
+def _load_drop(path: str):
+    if path.lower().endswith(".zip"):
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            for n in z.namelist():
+                if n.lower().endswith(".json"):
+                    yield json.loads(z.read(n).decode("utf-8", errors="replace"))
+        return
+    with open(path, "rb") as f:
+        yield json.loads(f.read().decode("utf-8", errors="replace"))
+
+
+def import_drop_folders(conn: sqlite3.Connection, folders: Optional[list] = None,
+                        now: Optional[float] = None) -> dict:
+    """Ingest every new or changed export file in the drop folders. A file is remembered by its
+    modification time and size, so a re-synced copy is read again and an unchanged one is not.
+    Returns counts only (the health snapshot is public)."""
+    import os
+    now = time.time() if now is None else now
+    folders = drop_folders() if folders is None else folders
+    try:
+        row = conn.execute("SELECT value FROM settings_kv WHERE key=?", (_DROP_STATE_KEY,)).fetchone()
+        state = json.loads(row[0]) if row else {}
+    except Exception:
+        state = {}
+    files = read = stored = errors = 0
+    for folder in folders:
+        for path in _drop_files(folder):
+            files += 1
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            sig = f"{int(st.st_mtime)}:{st.st_size}"
+            if state.get(path) == sig or now - st.st_mtime < DROP_SETTLE_S \
+                    or st.st_size > DROP_MAX_BYTES:
+                continue
+            try:
+                for payload in _load_drop(path):
+                    out = ingest(conn, payload)
+                    record_attempt(conn, "drop-folder", out)
+                    if out.get("ok"):
+                        stored += sum(v for v in (out.get("stored") or {}).values()
+                                      if isinstance(v, int)) + int(out.get("sleep_segments") or 0)
+                read += 1
+            except Exception as exc:
+                errors += 1
+                record_attempt(conn, "drop-folder", None, type(exc).__name__)
+            state[path] = sig
+    if len(state) > 500:
+        state = dict(list(state.items())[-500:])
+    try:
+        conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (_DROP_STATE_KEY, json.dumps(state)))
+        conn.commit()
+    except Exception:
+        pass
+    return {"folders": len(folders), "files": files, "read": read, "stored": stored,
+            "errors": errors}
 
 
 def _source_kinds(rows) -> dict:

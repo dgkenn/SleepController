@@ -2313,6 +2313,7 @@ class LiveDashboardDaemon:
         signature's early return, so it ran only when the Hue config changed: a plug set up from
         the phone never took effect until a restart, and its LAN scan never ran at all."""
         self._refresh_wake_plug()
+        self._poll_health_drop()
         try:
             from app import services
             c = services._get_hue_config(self.repo)
@@ -2369,6 +2370,38 @@ class LiveDashboardDaemon:
                 self.plug_driver = None
         except Exception as exc:
             self._log(f"wake plug refresh skipped: {exc}")
+
+    #: How often the Health Auto Export cloud-folder mirror is checked for a new export.
+    HEALTH_DROP_EVERY_S = 600.0
+
+    def _poll_health_drop(self) -> None:
+        """Read new Health Auto Export files from the locally mirrored Google Drive / iCloud Drive
+        folder (apple_health.import_drop_folders), in a background thread every 10 minutes."""
+        mono = time.monotonic()
+        last = getattr(self, "_health_drop_mono", None)
+        if getattr(self, "_health_drop_running", False) or (
+                last is not None and mono - last < self.HEALTH_DROP_EVERY_S):
+            return
+        self._health_drop_mono = mono
+        self._health_drop_running = True
+
+        def _run():
+            try:
+                from app import apple_health
+                out = apple_health.import_drop_folders(self.repo.conn)
+                if out.get("read") or out.get("errors"):
+                    self._log(f"Apple Health folder import: {out['read']} file(s), "
+                              f"{out['stored']} point(s)/segment(s), {out['errors']} error(s)")
+                elif not getattr(self, "_health_drop_logged", False):
+                    self._log(f"Apple Health folder import: {out['folders']} folder(s) found")
+                self._health_drop_logged = True
+            except Exception as exc:
+                self._log(f"Apple Health folder import skipped: {exc!r}")
+            finally:
+                self._health_drop_running = False
+
+        import threading
+        threading.Thread(target=_run, name="health-drop", daemon=True).start()
 
     #: How often the Tuya plug's LAN address is re-checked. Home routers hand out addresses by
     #: DHCP, and a plug that moved would otherwise fail silently at the one moment it matters.
