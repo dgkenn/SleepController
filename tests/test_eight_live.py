@@ -3,32 +3,62 @@
 import json
 from datetime import datetime
 
-from sleepctl.adapters.eight_live import EMPTY_AFTER_S, LiveState
+from sleepctl.adapters.eight_live import EMPTY_AFTER_S, ENTER_ACTIVE_S, LiveState
 
 
 def _line(vals):
     return json.dumps({"type": "piezo", "timestamp": "2026-11-30T23:52:17Z", "samples": vals})
 
 
-def test_activity_marks_presence_at_once_and_moves_movement():
+STILL = [0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.1]
+
+
+def test_a_person_is_seen_within_half_a_minute_and_moves_movement():
     s = LiveState()
     assert s.presence(now=0.0) is None                  # no stream: no information
-    s.add_line(_line([0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.1]), now=1.0)
-    assert s.presence(now=1.0) is True                  # a still sleeper is not zero
-    s.add_line(_line([40, 60, 80, 100, 50, 40, 60, 80, 100, 50]), now=2.0)
-    assert s.movement(now=2.0) > 0.5
+    s.add_line(_line(STILL), now=1.0)
+    assert s.presence(now=1.0) is None                  # one reading is not yet a person
+    for t in range(2, ENTER_ACTIVE_S + 1):
+        s.add_line(_line(STILL), now=float(t))
+    assert s.presence(now=float(ENTER_ACTIVE_S)) is True    # a still sleeper is never zero
+    assert s.movement(now=float(ENTER_ACTIVE_S)) < 0.01
+    for t in range(31, 61):                              # half a minute of tossing
+        s.add_line(_line([40, 60, 80, 100, 50, 40, 60, 80, 100, 50]), now=float(t))
+    assert s.movement(now=60.0) > 0.5
 
 
-def test_empty_only_after_minutes_of_exact_zero():
+def test_pump_bursts_on_an_empty_bed_are_not_a_person():
+    """Measured 2026-11-30 on the empty Pod 3 while cooling: bursts of 3-7 s, up to 100, every
+    few minutes (16 s when the bed was shaken by hand). None of it is someone in bed."""
     s = LiveState()
-    s.add_line(_line([0.2] * 10), now=0.0)
-    t = 1.0
-    while t < EMPTY_AFTER_S + 10:
+    seen = set()
+    for t in range(0, 1800):
+        burst = (t % 240) < 7 or 600 <= t < 616
+        s.add_line(_line([100.0] * 10 if burst else [0.0] * 10), now=float(t))
+        seen.add(s.presence(now=float(t)))
+    assert True not in seen and s.presence(now=1799.0) is False
+
+
+def test_empty_only_after_minutes_without_a_person():
+    s = LiveState()
+    for t in range(0, 60):
+        s.add_line(_line([0.2] * 10), now=float(t))
+    t = 60.0
+    while t < 60 + EMPTY_AFTER_S + 120:
         s.add_line(_line([0.0] * 10), now=t)
-        if t < EMPTY_AFTER_S - 1:
-            assert s.presence(now=t) is True            # a minute of stillness is not "gone"
+        if t < 59 + EMPTY_AFTER_S:
+            assert s.presence(now=t) is True            # minutes of stillness are not "gone"
         t += 1.0
     assert s.presence(now=t - 1) is False
+
+
+def test_a_sleeper_with_sparse_activity_stays_in_bed():
+    s = LiveState()
+    for t in range(0, 60):
+        s.add_line(_line(STILL), now=float(t))
+    for t in range(60, 3600):                            # an hour at 12 active seconds a minute
+        s.add_line(_line(STILL if t % 60 < 12 else [0.0] * 10), now=float(t))
+        assert s.presence(now=float(t)) is True
 
 
 def test_stale_stream_says_nothing_and_junk_is_ignored():

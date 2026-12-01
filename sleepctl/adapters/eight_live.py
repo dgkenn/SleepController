@@ -7,18 +7,22 @@ The Eight Sleep app reads ``GET https://app-api.8slp.net/v1/devices/{id}/live`` 
   cover's piezo sensor as a 10 Hz activity level from 0 to 100 (it saturates at 100);
 * it arrives about 3.5 s after the timestamp (5 s at worst);
 * one stream for the whole bed (``?side=`` changes nothing);
-* an EMPTY bed reads exactly 0 -- also with the pump cooling flat out, and with a heavy backpack
-  lying on it (a still object has no heartbeat or breathing); a person lying still reads a small,
-  steady 0.1-0.2; moving reads 5-100.
+* an EMPTY bed reads 0 nearly every second -- also with the pump cooling flat out, and with a heavy
+  backpack lying on it (a still object has no heartbeat or breathing) -- except for short bursts of
+  3-7 s (up to 100) every few minutes while the pump works; a person lying still reads a small,
+  steady 0.1-0.2 in practically EVERY second; moving reads 5-100.
 
 So this gives what Eight Sleep's processed data (``trends``, 30-40 minutes behind) cannot:
 movement within seconds, and presence within seconds. It is not a heartbeat waveform (heart
 rate, HRV and breathing still come from ``trends``).
 
 :class:`LiveState` turns the samples into the controller's signals; :func:`run_live_stream` keeps
-the connection open with backoff. Presence is deliberately asymmetric: any activity marks the bed
-occupied at once, while "empty" needs :data:`EMPTY_AFTER_S` of exact zeros -- a sleeper must never
-be declared gone because they lay very still for a minute.
+the connection open with backoff. Presence therefore counts SECONDS with activity, not single
+readings: someone is in bed once :data:`ENTER_ACTIVE_S` of the last minute were active (a person
+gives ~60 of 60; the pump's bursts on an empty bed at most 7, a deliberate shake 16). After that,
+a minute with :data:`STAY_ACTIVE_S` active seconds keeps them there, and "empty" needs
+:data:`EMPTY_AFTER_S` without such a minute -- a sleeper must never be declared gone because
+they lay very still for a minute.
 """
 
 from __future__ import annotations
@@ -38,6 +42,11 @@ LIVE_URL = "https://app-api.8slp.net/v1/devices/{device_id}/live"
 ZERO_EPS = 0.05
 #: this long of nothing but zeros before the bed counts as empty
 EMPTY_AFTER_S = 300.0
+#: active seconds in the last :data:`WINDOW_S` for a person to count as having got into bed
+ENTER_ACTIVE_S = 30
+#: ... and, once in bed, for them to count as still there (the pump's bursts on an empty bed: <= 7)
+STAY_ACTIVE_S = 10
+WINDOW_S = 60.0
 #: the stream counts as live while its newest line is at most this old
 STALE_S = 30.0
 #: a second whose mean activity is this level or more is "moving"; movement maps 0..MOVE_FULL -> 0..1
@@ -52,6 +61,8 @@ class LiveState:
         self.lines = 0
         self.last_rx: Optional[float] = None
         self.last_nonzero_rx: Optional[float] = None
+        self.last_person_rx: Optional[float] = None   # last second the window looked like a person
+        self.occupied = False
         self.connected = False
         self.errors = 0
         self.last_error: Optional[str] = None
@@ -80,7 +91,26 @@ class LiveState:
         self.last_rx = now
         if nz > 0:
             self.last_nonzero_rx = now
+        self._update_occupancy(now)
         return True
+
+    def active_seconds(self, now: Optional[float] = None, window_s: float = WINDOW_S) -> int:
+        now = time.monotonic() if now is None else now
+        n = 0
+        for t, _, _, f in reversed(self._secs):
+            if now - t > window_s:
+                break
+            n += f > 0
+        return n
+
+    def _update_occupancy(self, now: float) -> None:
+        if self.occupied and self.last_person_rx is not None \
+                and now - self.last_person_rx > EMPTY_AFTER_S:
+            self.occupied = False
+        need = STAY_ACTIVE_S if self.occupied else ENTER_ACTIVE_S
+        if self.active_seconds(now) >= need:
+            self.occupied = True
+            self.last_person_rx = now
 
     def fresh(self, now: Optional[float] = None) -> bool:
         now = time.monotonic() if now is None else now
@@ -97,23 +127,26 @@ class LiveState:
         return round(min(1.0, (sum(recent) / len(recent)) / MOVE_FULL), 3)
 
     def presence(self, now: Optional[float] = None) -> Optional[bool]:
-        """True on any activity in the last :data:`EMPTY_AFTER_S`; False only after that long of
-        exact zeros on a live stream; None when the stream is not live (no information)."""
+        """True while a person-like minute was seen in the last :data:`EMPTY_AFTER_S`; False once
+        the live stream has covered that long without one; None when the stream is not live, or
+        too new to tell (no information)."""
         now = time.monotonic() if now is None else now
         if not self.fresh(now):
             return None
-        if self.last_nonzero_rx is not None and now - self.last_nonzero_rx <= EMPTY_AFTER_S:
+        if self.occupied and self.last_person_rx is not None \
+                and now - self.last_person_rx <= EMPTY_AFTER_S:
             return True
         covered = [t for t, *_ in self._secs if now - t <= EMPTY_AFTER_S]
         if covered and now - min(covered) >= EMPTY_AFTER_S - 5:
             return False
-        return None                     # not enough zero history yet to call it empty
+        return None                     # not enough history yet to call it empty
 
     def summary(self, now: Optional[float] = None) -> dict:
         now = time.monotonic() if now is None else now
         return {"connected": self.connected, "fresh": self.fresh(now), "lines": self.lines,
                 "age_s": None if self.last_rx is None else round(now - self.last_rx, 1),
-                "presence": self.presence(now), "errors": self.errors,
+                "presence": self.presence(now),
+                "active_60s": self.active_seconds(now), "errors": self.errors,
                 "last_error": self.last_error}
 
 
