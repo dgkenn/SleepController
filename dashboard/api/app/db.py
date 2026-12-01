@@ -272,6 +272,9 @@ _MIGRATIONS = [
     ("actigraphy", "gy", "REAL"),
     ("actigraphy", "gz", "REAL"),
     ("sensor_samples", "respiratory_rate", "REAL"),
+    # breathing regularity from the bed's live feed (eight_live.LiveState.breathing): high in
+    # deep sleep, low in REM -- a bed-only staging feature
+    ("sensor_samples", "breath_regularity", "REAL"),
 ]
 
 

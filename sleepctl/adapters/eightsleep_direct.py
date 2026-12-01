@@ -426,10 +426,12 @@ class EightSleepDirectClient:
         if self._live_task is not None or self._session is None:
             return
         try:
-            from sleepctl.adapters.eight_live import run_live_stream
+            from sleepctl.adapters.eight_live import LiveRecorder, run_live_stream
+            rec_dir = os.environ.get("SLEEPCTL_EIGHT_LIVE_DIR") or getattr(self, "live_record_dir", None)
+            recorder = LiveRecorder(rec_dir) if rec_dir else None
             self._live_task = asyncio.get_running_loop().create_task(
                 run_live_stream(self._session, self._ensure_token, lambda: self._device_id,
-                                self.live))
+                                self.live, recorder=recorder))
         except RuntimeError:
             self._live_task = None          # no running loop (sync callers / tests)
 
@@ -847,6 +849,24 @@ class EightSleepDirectClient:
         live = getattr(self, "live", None)
         return bool(live is not None and live.fresh())
 
+    def bed_breathing(self) -> Optional[dict]:
+        """Breathing rate/regularity from the live feed (``eight_live.LiveState.breathing``)."""
+        live = getattr(self, "live", None)
+        try:
+            b = live.breathing() if live is not None else None
+        except Exception:
+            return None
+        if not b or not 6.0 <= b["rate"] <= 30.0:
+            return None
+        # median of the last 5 estimates: about one window in 30 still reads the 2x echo
+        hist = getattr(self, "_breath_hist", None)
+        if hist is None:
+            from collections import deque
+            hist = self._breath_hist = deque(maxlen=5)
+        hist.append(b["rate"])
+        rates = sorted(hist)
+        return {"rate": rates[len(rates) // 2], "regularity": b["regularity"]}
+
     def _live_movement(self) -> Optional[float]:
         live = getattr(self, "live", None)
         return live.movement() if live is not None else None
@@ -955,15 +975,23 @@ class EightSleepDirectClient:
         # reports DEVICE freshness (poll recency), which is what should gate a true telemetry-freeze
         # HOLD -- distinct from "no session yet", which is normal and must not freeze induction.
         phys_fresh = sample_dt is not None and (now_utc - sample_dt).total_seconds() <= PHYSIOLOGY_STALE_S
+        # Breathing: the bed's live feed (seconds old) first; Eight Sleep's value is hourly at
+        # best and stops whenever it closes its session.
+        breath = self.bed_breathing()
+        if breath is not None:
+            resp, resp_src = breath["rate"], "pod_live"
+        else:
+            resp = phys.get("respiratory_rate") if phys_fresh else None
+            resp_src = "eightsleep" if resp is not None else None
         device_age = (now - self._last_update).total_seconds() if self._last_update else None
 
-        return SensorFrame(
+        frame = SensorFrame(
             timestamp=self._physiology_ts or now,
             stage=map_stage(phys.get("stage")) if phys_fresh else map_stage(None),
             stage_confidence=None,
             heart_rate=phys.get("heart_rate") if phys_fresh else None,
             hrv=phys.get("hrv") if phys_fresh else None,
-            respiratory_rate=phys.get("respiratory_rate") if phys_fresh else None,
+            respiratory_rate=resp,
             movement=self._live_movement(),
             presence=self._fused_presence(now_utc),
             # SENSED tempBedC/tempRoomC only when fresh; else None -> open-loop (never circular).
@@ -975,6 +1003,9 @@ class EightSleepDirectClient:
             data_age_seconds=device_age,
             room_temp_est_f=self._room_est.estimate(now),
         )
+        # which estimator supplied the breathing rate (sleep_onset compares like with like)
+        frame.respiratory_rate_source = resp_src
+        return frame
 
     def device_status(self) -> dict:
         """Rich live device health for the dashboard -- water/priming/online/schedule state

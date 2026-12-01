@@ -1047,6 +1047,12 @@ def main() -> None:
         # bed went uncontrolled). Building the client in the same loop the daemon runs on fixes it.
         # build_eightsleep_client already does the direct->pyEight fallback internally; the outer
         # except here only covers a hard import failure of the direct client.
+        # Every night's raw Eight Sleep live stream, kept privately next to the database (training
+        # data for the bed-only stager; git-ignored, never published).
+        _db = os.environ.get("SLEEPCTL_DB", "")
+        os.environ.setdefault("SLEEPCTL_EIGHT_LIVE_DIR", os.path.join(
+            os.path.dirname(os.path.abspath(_db)) if _db else os.getcwd(), "pod_live"))
+
         async def _build():
             if _freesleep_url:
                 from sleepctl.adapters.freesleep import FreeSleepClient

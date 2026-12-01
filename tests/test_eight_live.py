@@ -125,3 +125,78 @@ def test_watch_records_are_paged_and_parsed():
     assert seen == [None, "t2"]
     assert out == [("2026-12-01T05:00:00Z", 61.0, "Someone's Apple Watch"),
                    ("2026-12-01T05:10:00Z", 59.5, "Polar Flow")]
+
+
+def _breathing_line(t, rate_per_min, amp=0.3, base=0.2):
+    import math as _m
+    vals = [round(base + amp * (1 + _m.sin(2 * _m.pi * rate_per_min / 60.0 * (t + k / 10.0))), 2)
+            for k in range(10)]
+    return _line(vals)
+
+
+def test_breathing_rate_comes_from_the_still_bed_signal():
+    s = LiveState()
+    for t in range(0, 130):
+        s.add_line(_breathing_line(t, 14.0), now=float(t))
+    b = s.breathing(now=129.0)
+    assert b is not None and abs(b["rate"] - 14.0) <= 0.6 and b["regularity"] > 0.3
+
+
+def test_no_breathing_estimate_while_moving_empty_or_too_soon():
+    s = LiveState()
+    for t in range(0, 60):
+        s.add_line(_breathing_line(t, 14.0), now=float(t))
+    assert s.breathing(now=59.0) is None                       # not two minutes yet
+    for t in range(60, 130):
+        s.add_line(_line([80.0] * 10) if t == 100 else _breathing_line(t, 14.0), now=float(t))
+    assert s.breathing(now=129.0) is None                      # a movement in the window
+    e = LiveState()
+    for t in range(0, 130):
+        e.add_line(_line([0.0] * 10), now=float(t))
+    assert e.breathing(now=129.0) is None                      # empty bed
+
+
+def test_the_recorder_keeps_each_night_in_its_own_file(tmp_path):
+    import gzip as _gz
+    import time as _time
+    from sleepctl.adapters.eight_live import LiveRecorder
+    r = LiveRecorder(str(tmp_path), keep_days=2)
+    base = _time.mktime((2026, 12, 1, 23, 0, 0, 0, 0, -1))      # 23:00 local
+    r.write("a", now=base)
+    r.write("b", now=base + 3 * 3600)                          # 02:00: same night
+    r.write("c", now=base + 14 * 3600)                         # 13:00 next day: next night
+    r.write("d", now=base + 38 * 3600)                         # and the one after
+    r.close()
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert len(files) == 2                                     # oldest pruned (keep_days=2)
+    first = [json.loads(x)["line"] for x in _gz.open(tmp_path / files[0], "rt")]
+    assert first == ["c"]
+
+
+def test_bed_breathing_is_the_median_of_recent_estimates_and_feeds_the_frame():
+    c = _client()
+
+    class _Live:
+        seq = [14.0, 13.8, 27.2, 14.1, 13.9]
+
+        def breathing(self):
+            return {"rate": self.seq.pop(0), "regularity": 0.3} if self.seq else None
+
+        def fresh(self):
+            return True
+
+        def movement(self):
+            return 0.0
+
+        def presence(self):
+            return True
+
+        def summary(self):
+            return {}
+
+    c.live = _Live()
+    got = [c.bed_breathing()["rate"] for _ in range(5)]
+    assert got[2] == 14.0 and got[-1] == 14.0              # the 27.2 echo never comes through
+    c.live.seq = [14.2]
+    f = c.read_frame()
+    assert f.respiratory_rate == 14.0 and f.respiratory_rate_source == "pod_live"

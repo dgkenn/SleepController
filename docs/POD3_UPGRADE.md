@@ -42,12 +42,14 @@ Measured on this Pod 3 on 2026-11-30 (stock firmware, premium membership active)
 | bed presence | live feed `app-api /v1/devices/{id}/live` (~4 s; empty = exact 0) | trends heart-rate recency (30-40 min) | `read_frame.presence` -> night start (19:00-05:00), bed exit, wearable fusion gate |
 | movement | live feed, 10 Hz activity (~4 s) | wearable / phone movement | `read_frame.movement` (bed outranks wrist while live) -> onset, arousal precursor, staging; `sensor_samples` source `pod_live` each tick |
 | heart rate | Apple Watch over HeartBLE / Health Data Server (seconds) | Eight Sleep trends (30-40 min) | wearable fusion -> stager, onset, steering |
-| HRV, breathing | Eight Sleep trends (30-40 min) | Apple Health after waking | frame -> onset, data quality; recovery score |
+| breathing rate + regularity | live feed, autocorrelation of the still signal over 2 min (seconds; agreed with Eight Sleep's own rate in all but one window in thirty on the first night) | Eight Sleep trends (hourly) | `read_frame.respiratory_rate` (source `pod_live`) -> onset, arousal; `sensor_samples.respiratory_rate` / `breath_regularity` each tick -> bed-only stager training |
+| HRV | Eight Sleep trends (5 min, 35-70 min late, stops when it closes its session) | Watch via Eight Sleep's Health sync (backfill), Apple Health after waking | frame -> data quality; recovery score |
 | sleep stage | our live stager on the heart rate | Eight Sleep trends stage | steering; Eight Sleep's hypnogram -> `pod_sleep` -> morning consensus (gated rater) |
 | water temperature | device GET (`{side}HeatingLevel`, each tick) | - | pod guard, thermal health, room estimate, heat/cool rates (`pod_epoch`) |
 | bed surface / room temperature | trends `tempBedC` / `tempRoomC` (in a session) | room estimate from idle water | closed-loop feedback |
 | taps | `app-api /v1/users/{id}/tap-history` (needs `from`) | - | Pod 3: only reported during an alarm |
 | Pod's own night | trends sessions (every 20 min in the morning, else 3 h) | intervals | `pod_sleep` -> consensus |
+| raw live stream | every line, gzip per night in `pod_live/` beside the database (private, 120 nights) | - | retraining the bed-only stager |
 
 Not available from the cloud (all 404): any live heart-rate, HRV, breathing, presence or vitals
 endpoint. The websocket `wss://app-api.8slp.net/v1/users/{id}/events` connects but sent nothing

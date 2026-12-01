@@ -1635,15 +1635,24 @@ class LiveDashboardDaemon:
                   "(warm-up only, no vibration)")
 
     def _record_bed_movement(self, movement) -> None:
-        """Keep the bed's live movement in ``sensor_samples`` (source ``pod_live``), one row a
-        tick, so the morning analysis and the learners have it, not just the live loop."""
+        """Keep the bed's live movement, breathing rate and breathing regularity in
+        ``sensor_samples`` (source ``pod_live``), one row a tick, so the morning analysis and the
+        bed-only stager's training have them, not just the live loop."""
         live = getattr(self.client, "live", None)
         if movement is None or live is None:
             return
+        breath = None
+        try:
+            fn = getattr(self.client, "bed_breathing", None)
+            breath = fn() if fn is not None else None
+        except Exception:
+            breath = None
         try:
             bridge.append_sensor_sample(self.repo.conn, {
                 "hr": None, "hrv": None, "movement": float(movement), "source": "pod_live",
-                "n_samples": getattr(live, "lines", None)})
+                "n_samples": getattr(live, "lines", None),
+                "respiratory_rate": (breath or {}).get("rate"),
+                "breath_regularity": (breath or {}).get("regularity")})
         except Exception as exc:
             self._skip("bed movement history", exc)
 

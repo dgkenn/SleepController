@@ -34,3 +34,6 @@ deploy/.env
 # Downloaded / reduced research datasets (PhysioNet DREAMT, NSRR MESA, BIDSleep) and their
 # training caches. DREAMT and MESA are data-use-agreement data: they must never be committed.
 cache/
+
+# Every night's raw Eight Sleep live stream (private training data on the controller)
+pod_live/
