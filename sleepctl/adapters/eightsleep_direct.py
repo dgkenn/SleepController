@@ -820,7 +820,10 @@ class EightSleepDirectClient:
         self._physiology_ts = now
         self.sensor_inventory.update(self._inventory(days), trends_error=None,
                                      checked=now.isoformat())
-        if self._history_ts is None or (now - self._history_ts).total_seconds() > 3 * 3600:
+        # The night's history (and the Pod's own hypnogram for the morning comparison) every 3 h,
+        # but every 20 min in the morning, when last night's session is being finalised.
+        every_s = 1200 if 5 <= now.hour < 13 else 3 * 3600
+        if self._history_ts is None or (now - self._history_ts).total_seconds() > every_s:
             self._history_ts = now
             await self._refresh_history(now)
 
@@ -836,6 +839,11 @@ class EightSleepDirectClient:
         self._last_update = datetime.now()
 
     # ------------------------------------------------------------------------- sensing
+    def bed_movement_live(self) -> bool:
+        """Is the frame's movement the bed's own real-time signal (the live feed is flowing)?"""
+        live = getattr(self, "live", None)
+        return bool(live is not None and live.fresh())
+
     def _live_movement(self) -> Optional[float]:
         live = getattr(self, "live", None)
         return live.movement() if live is not None else None

@@ -233,6 +233,11 @@ class FreeSleepClient:
             return {}
         return got if isinstance(got, dict) else {}
 
+    def bed_movement_live(self) -> bool:
+        raw = self._raw()
+        return _num(raw.get("age_s")) is not None and raw["age_s"] <= 30.0 \
+            and _num(raw.get("movement")) is not None
+
     def _target_level(self) -> Optional[int]:
         """The side's target as a level. free-sleep reports it only as rounded °F, so when that
         is exactly what our last write rounds to, report our exact level (no false 'someone

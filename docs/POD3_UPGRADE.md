@@ -33,6 +33,27 @@ Open questions, answered by the first nights: does Eight Sleep's feed carry hear
 breathing, stages and presence without a membership (`trends_keys`, `stages`, `presence` in
 the report), and how late does it arrive.
 
+## Data feeds: the fastest source for each signal, and where it goes
+
+Measured on this Pod 3 on 2026-11-30 (stock firmware, premium membership active).
+
+| signal | fastest source (lag) | fallback | used by |
+|---|---|---|---|
+| bed presence | live feed `app-api /v1/devices/{id}/live` (~4 s; empty = exact 0) | trends heart-rate recency (30-40 min) | `read_frame.presence` -> night start (19:00-05:00), bed exit, wearable fusion gate |
+| movement | live feed, 10 Hz activity (~4 s) | wearable / phone movement | `read_frame.movement` (bed outranks wrist while live) -> onset, arousal precursor, staging; `sensor_samples` source `pod_live` each tick |
+| heart rate | Apple Watch over HeartBLE / Health Data Server (seconds) | Eight Sleep trends (30-40 min) | wearable fusion -> stager, onset, steering |
+| HRV, breathing | Eight Sleep trends (30-40 min) | Apple Health after waking | frame -> onset, data quality; recovery score |
+| sleep stage | our live stager on the heart rate | Eight Sleep trends stage | steering; Eight Sleep's hypnogram -> `pod_sleep` -> morning consensus (gated rater) |
+| water temperature | device GET (`{side}HeatingLevel`, each tick) | - | pod guard, thermal health, room estimate, heat/cool rates (`pod_epoch`) |
+| bed surface / room temperature | trends `tempBedC` / `tempRoomC` (in a session) | room estimate from idle water | closed-loop feedback |
+| taps | `app-api /v1/users/{id}/tap-history` (needs `from`) | - | Pod 3: only reported during an alarm |
+| Pod's own night | trends sessions (every 20 min in the morning, else 3 h) | intervals | `pod_sleep` -> consensus |
+
+Not available from the cloud (all 404): any live heart-rate, HRV, breathing, presence or vitals
+endpoint. The websocket `wss://app-api.8slp.net/v1/users/{id}/events` connects but sent nothing
+in 70 s. With free-sleep (Phase 2) the raw piezo at 500 Hz, the bed surface temperature every
+second and per-minute vitals become local.
+
 ## Phase 2: local control with free-sleep (real-time everything)
 
 The controller is ready for it; only the Pod side needs doing at home.

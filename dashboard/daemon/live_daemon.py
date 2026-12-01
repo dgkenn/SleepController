@@ -1491,12 +1491,24 @@ class LiveDashboardDaemon:
             except Exception as exc:
                 self._skip("external bed temperature", exc)
         self._phone_fused = False
+        # The bed's own live movement (Eight Sleep's real-time feed / the free-sleep raw stream):
+        # whole-body, every second, always there when the bed is. It outranks a wearable's
+        # movement, whose scale differs (wrist actigraphy), so the controller sees ONE consistent
+        # movement signal instead of a source that changes from tick to tick.
+        bed_live = getattr(self.client, "bed_movement_live", None)
+        try:
+            bed_live = bool(bed_live()) if bed_live is not None else False
+        except Exception:
+            bed_live = False
+        bed_movement = frame.movement if (frame is not None and bed_live) else None
         if self.wearable is not None and frame.presence is not False:
             try:
                 from sleepctl.adapters.wearable import fuse_sample
                 self._phone_fused = fuse_sample(frame, self.wearable.read_sample())
             except Exception as exc:
                 self._skip("wearable fusion", exc)
+            if bed_movement is not None:
+                frame.movement = bed_movement
             # Attach the DENSE trailing HR/movement series (~1 sample/2 s from the Verity) for the
             # wearable sleep-stager. The frame fields alone are ~1 sample/minute, which washes out
             # the short-timescale HR variability staging relies on. Purely additive and
@@ -1528,6 +1540,7 @@ class LiveDashboardDaemon:
                     frame.wearable_off_arm = True
             except Exception as exc:
                 self._skip("wearable off-arm state", exc)
+        self._record_bed_movement(bed_movement)
         return frame
 
     #: Seconds a charging / off-arm report must have stood before it ends a session -- one
@@ -1620,6 +1633,19 @@ class LiveDashboardDaemon:
                                {"wake_time": hhmm, "vibration_power": 0, "source": "usual"})
         self._log(f"no alarm set: arming your usual {hhmm} wake for {morning} "
                   "(warm-up only, no vibration)")
+
+    def _record_bed_movement(self, movement) -> None:
+        """Keep the bed's live movement in ``sensor_samples`` (source ``pod_live``), one row a
+        tick, so the morning analysis and the learners have it, not just the live loop."""
+        live = getattr(self.client, "live", None)
+        if movement is None or live is None:
+            return
+        try:
+            bridge.append_sensor_sample(self.repo.conn, {
+                "hr": None, "hrv": None, "movement": float(movement), "source": "pod_live",
+                "n_samples": getattr(live, "lines", None)})
+        except Exception as exc:
+            self._skip("bed movement history", exc)
 
     def _handle_pod_gestures(self) -> None:
         """Taps on the cover (a free-sleep Pod reports them). Double/triple taps are left to
