@@ -256,6 +256,12 @@ CREATE INDEX IF NOT EXISTS idx_steer_night ON steer_events(night_date);
 CREATE INDEX IF NOT EXISTS idx_raw_samples_night ON raw_samples(night_date);
 CREATE INDEX IF NOT EXISTS idx_interventions_night ON interventions(night_date);
 CREATE INDEX IF NOT EXISTS idx_decisions_night ON decisions(night_date);
+-- Covering indexes for the two whole-table reads of `decisions` (one row per tick, each with a
+-- ~3 KB payload): _DecisionTargets and the maintenance-acted check. Without them every health
+-- snapshot read most of the DB from disk.
+CREATE INDEX IF NOT EXISTS idx_decisions_target_ts ON decisions(ts, id, target_temp_f)
+    WHERE target_temp_f IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_decisions_state ON decisions(state, night_date);
 
 -- n-of-1 self-experiments: a randomized two-arm trial the user runs on themselves. Each
 -- night is assigned an arm (a config tweak); outcomes are compared across arms with stats.
