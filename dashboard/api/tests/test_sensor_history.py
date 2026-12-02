@@ -128,7 +128,8 @@ def test_the_retention_prune_never_deletes_wearable_rows(tmp_path):
     for src in ("verity", "apple_watch", "phone", "pod_live", "pod_piezo"):
         conn.execute("INSERT INTO sensor_samples (ts, hr, source) VALUES (?,?,?)", (old, 60.0, src))
     conn.commit()
-    bridge._last_sensor_prune_monotonic = 0.0
+    # -inf, not 0: on a freshly booted machine time.monotonic() is below the prune interval
+    bridge._last_sensor_prune_monotonic = float("-inf")
     bridge.append_sensor_sample(conn, {"movement": 0.1, "source": "pod_live"})
     left = sorted(r[0] for r in conn.execute("SELECT source FROM sensor_samples WHERE ts = ?", (old,)))
     assert left == ["apple_watch", "phone", "verity"]

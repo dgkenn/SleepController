@@ -1028,7 +1028,9 @@ class LiveDashboardDaemon:
                 "last_at": last["at"].isoformat() if last else None,
                 "last_observed_level": last["observed"] if last else None,
                 "last_commanded_level": last["commanded"] if last else None,
-                "commanded_level": getattr(self, "_last_commanded_level", None)}
+                "commanded_level": getattr(self, "_last_commanded_level", None),
+                # manual mode used to switch the guard off entirely; show which mode is in force
+                "mode": getattr(self, "mode", None)}
 
     async def _guard_pod(self, frame, now) -> bool:
         """Re-assert our level when something else has written over it. Returns True if it did.
@@ -1045,6 +1047,10 @@ class LiveDashboardDaemon:
                 return False
             if getattr(self, "comfort", None) is not None and not self.comfort.done:
                 return False
+            last_hf = getattr(self, "_guard_hot_flash_at", None)
+            if last_hf is None or (now - last_hf).total_seconds() > 3600.0:
+                self._guard_hot_flash_at = now
+                await self._disable_hot_flash("hourly check")
             cmd = getattr(self, "_last_commanded_level", None)
             if cmd is None:
                 # FIRST LOOK after a (re)start: nothing of ours is on the bed yet. A manual
@@ -1168,6 +1174,22 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("pod guard", exc)
             return False
+
+    async def _disable_hot_flash(self, why: str) -> None:
+        """Keep Eight Sleep's Hot Flash mode off (only the controller sets the temperature).
+        Startup and hourly from the pod guard; never in dry-run."""
+        if self.dry_run or not hasattr(self.client, "set_hot_flash"):
+            return
+        try:
+            if await self.client.set_hot_flash(False):
+                self._log(f"Eight Sleep Hot Flash mode was ON -- switched off ({why}); it cools "
+                          "the bed by its full delta whenever you warm up, over the controller")
+                self._emit_event("device", "warn", "hot_flash_disabled",
+                                 "Eight Sleep Hot Flash mode switched off", {"why": why})
+            elif why == "startup":
+                self._log("Eight Sleep Hot Flash mode: off")
+        except Exception as exc:  # pragma: no cover - network dependent
+            self._log(f"WARNING: could not check/disable Hot Flash mode: {exc!r}")
 
     async def _apply_commands(self) -> bool:
         """Drain the dashboard command queue, applying each to the REAL device. Returns
@@ -1631,6 +1653,17 @@ class LiveDashboardDaemon:
         # wake returns None) — the banking/anchor-sleep plan above already covers those.
         # ...and never during a nap: the nap's deadline IS the wake, and replacing it every
         # tick with tomorrow's calendar alarm left the nap with no wake ramp at all.
+        # A wake that came from the Eight Sleep app (or the usual-wake guess) FOLLOWS the app:
+        # 2026-12-01 the app alarm read 07:00 when it was adopted and was moved to 07:30 at
+        # 22:30; the controller kept 07:00, lit the lamp at 06:57, and the Pod buzzed at 07:30.
+        # The app alarm is what the vibration rings on, so the controller re-arms to it.
+        if (self.wake is not None and self.session_mode != "nap" and self.nap_deadline is None
+                and (self.wake or {}).get("source") in ("eight_sleep_app", "usual")):
+            try:
+                if self._adopt_app_alarm(replacing=self.wake.get("wake_time")):
+                    return
+            except Exception as exc:
+                self._skip("app alarm follow", exc)
         if self.wake is None and self.session_mode != "nap" and self.nap_deadline is None:
             try:
                 from app import services as _svc
@@ -1644,15 +1677,26 @@ class LiveDashboardDaemon:
             except Exception as exc:
                 self._skip("calendar auto-wake", exc)
 
-    def _adopt_app_alarm(self) -> bool:
+    def _adopt_app_alarm(self, replacing: Optional[str] = None) -> bool:
         """The alarm set in the Eight Sleep app IS tonight's wake: arm it as a smart alarm (the
         controller times the wake, warms the bed and lights the room around it) with the app's
         vibration strength. Evening/night only, once per ring (the same alarm repeating tomorrow
-        is a new ring and is armed again)."""
+        is a new ring and is armed again).
+
+        ``replacing``: the wake time currently armed from the app (or the usual-wake guess).
+        Then only a DIFFERENT app time re-arms, so a moved alarm is followed and an unchanged
+        one is left alone."""
         a = getattr(self.client, "app_alarm", None)
         now = datetime.now()
         if not a or not a.get("time") or not (now.hour >= 18 or now.hour < 5):
             return False
+        if replacing is not None:
+            armed = {str(replacing)[:5]}
+            rw = getattr(self.context, "required_wake_time", None)
+            if rw is not None:
+                armed.add(rw.strftime("%H:%M"))    # our own (e.g. gym-shifted) write echoed back
+            if str(a["time"])[:5] in armed:
+                return False
         try:
             nxt = datetime.fromisoformat(str(a.get("next")).replace("Z", "+00:00")).astimezone()
             if not 0 < (nxt - now.astimezone()).total_seconds() < 18 * 3600:
@@ -1668,7 +1712,8 @@ class LiveDashboardDaemon:
         bridge.enqueue_command(self.repo.conn, "set_wake",
                                {"wake_time": a["time"], "vibration_power": power,
                                 "source": "eight_sleep_app"})
-        self._log(f"alarm from the Eight Sleep app ({a['time']}) armed as tonight's smart wake")
+        self._log(f"alarm from the Eight Sleep app ({a['time']}) armed as tonight's smart wake"
+                  + (f" (was {replacing}: the app alarm moved)" if replacing else ""))
         return True
 
     def _arm_usual_wake(self) -> None:
@@ -1867,6 +1912,14 @@ class LiveDashboardDaemon:
             if added:
                 self._log(f"Eight Sleep staging: stored {added} new stage segments for the "
                           f"morning comparison")
+                # ...and RUN the comparison. It only ran after an Apple upload, so on a morning
+                # with Eight Sleep's stages but no Apple export (2026-12-02) our stager was never
+                # scored at all and the staging trust gate could not move. Throttled inside.
+                try:
+                    from app.apple_health import kick_consensus
+                    self._log(f"morning comparison: {kick_consensus()}")
+                except Exception as exc:
+                    self._skip("morning comparison", exc)
         except Exception as exc:
             self._skip("pod hypnogram", exc)
 
@@ -3125,6 +3178,11 @@ class LiveDashboardDaemon:
             self._maybe_log_onset()
             if self.mode == "manual" and self.manual_target_f is not None:
                 await self._set_manual_level()
+                # A manual level needs the same protection as an automatic one: 2026-12-01 the
+                # bed sat in manual mode all night and Eight Sleep's Hot Flash mode walked it to
+                # -100 six times between the 30-min keepalives, unchallenged.
+                if self._session_running():
+                    await self._guard_pod(frame, now)
             elif self.mode == "auto":
                 if getattr(self, "_last_commanded_level", None) is None:
                     await self._guard_pod(frame, now)     # first look: adopt a manual level first
@@ -3418,6 +3476,7 @@ class LiveDashboardDaemon:
                                  "Autopilot disabled for exclusive control", {})
             except Exception as exc:  # pragma: no cover - network dependent
                 self._log(f"WARNING: could not disable Autopilot: {exc!r}")
+            await self._disable_hot_flash("startup")
         # The recurring bedtime SCHEDULE is a SEPARATE mechanism from Autopilot and can hold a
         # target that fights our commanded level even when Autopilot is off/unavailable (seen
         # live via diagnostics_thermal's external_setpoint_conflict on a non-Autopilot account).

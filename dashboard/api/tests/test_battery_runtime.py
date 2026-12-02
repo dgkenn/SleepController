@@ -89,3 +89,11 @@ def test_no_reading_at_all_is_info_not_a_guess(monkeypatch):
     monkeypatch.setattr("app.services.wearable_battery", lambda repo: {})
     r = diag._check_wearable_battery(_Repo())
     assert r["status"] == "info"
+
+
+def test_a_reading_from_a_band_not_used_in_days_is_not_a_warning(monkeypatch):
+    from app import diagnostics as diag
+    monkeypatch.setattr("app.services.wearable_battery",
+                        lambda repo: {"pct": 2, "age_h": 1600.0, "low": True})
+    r = diag._check_wearable_battery(_Repo())
+    assert r["status"] == "info" and "not in use" in r["detail"]

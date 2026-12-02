@@ -1194,6 +1194,35 @@ class EightSleepDirectClient:
         await self._request("PUT", url, json_body=body)
         return True
 
+    async def hot_flash_enabled(self) -> Optional[bool]:
+        """Eight Sleep's Hot Flash mode (``.../temperature/hot-flash-mode``): None if unreadable."""
+        try:
+            cur = await self._request(
+                "GET", f"{APP_API_URL}/users/{self._user_id}/temperature/hot-flash-mode") or {}
+        except Exception:
+            return None
+        v = cur.get("enabled")
+        return v if isinstance(v, bool) else None
+
+    async def set_hot_flash(self, enabled: bool) -> bool:
+        """Turn Eight Sleep's Hot Flash mode on/off, keeping its delta and duration. Returns True
+        if a change was written.
+
+        Hot Flash mode is a THIRD thermal controller inside the Pod, separate from Autopilot and
+        the schedule: when it senses the sleeper warming it cools by ``levelDelta`` (this
+        account: -100, the coldest the bed goes) for ``hotFlashDuration``. On 2026-12-01/02 it
+        walked the bed to -100 six times, two of them straight after the user woke cold and
+        turned it up, and every episode reads as plain "dial-update" events."""
+        url = f"{APP_API_URL}/users/{self._user_id}/temperature/hot-flash-mode"
+        cur = await self._request("GET", url) or {}
+        if cur.get("enabled") is bool(enabled):
+            return False
+        body = {"hotFlashSettings": {"enabled": bool(enabled),
+                                     "hotFlashDuration": cur.get("hotFlashDuration"),
+                                     "levelDelta": cur.get("levelDelta")}}
+        await self._request("PUT", url, json_body=body)
+        return True
+
     async def set_schedule_enabled(self, enabled: bool) -> dict:
         """Enable/disable the account's recurring bedtime SCHEDULE for this side -- a mechanism
         SEPARATE from ``set_autopilot`` that can independently hold a target fighting ours even

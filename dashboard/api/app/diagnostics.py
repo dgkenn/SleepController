@@ -2465,6 +2465,8 @@ def _hours_until_wake(repo) -> float | None:
 
 
 _BATTERY_MARGIN_H = 1.0
+#: A battery reading older than this is from a band that is no longer in use.
+_BATTERY_STALE_H = 72.0
 
 
 def _check_wearable_battery(repo) -> dict:
@@ -2493,6 +2495,11 @@ def _check_wearable_battery(repo) -> dict:
                       "no battery reading yet (reported once per sensor connection)", None)
     pct, age_h = b["pct"], b.get("age_h")
     stamp = f" (read {age_h:.1f}h ago)" if isinstance(age_h, (int, float)) else ""
+    if isinstance(age_h, (int, float)) and age_h > _BATTERY_STALE_H:
+        # The band has not connected in days (the Watch over Wi-Fi replaced it): a two-month-old
+        # 2% says nothing about tonight, and kept the whole system DEGRADED for no reason.
+        return _check("wearable_battery", "Wearable battery", "info",
+                      f"last band reading {pct}%{stamp} -- the band is not in use", None)
     try:
         left_h, basis = _svc.wearable_runtime_left_h(repo)
     except Exception:

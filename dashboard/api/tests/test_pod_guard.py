@@ -338,3 +338,30 @@ def test_the_thermal_stall_warning_is_silent_outside_a_session():
     d._thermal_state = "ok"
     d._record_thermal(_frame(-58), datetime.now())
     assert not any("WRONG WAY" in m for m in logs)
+
+
+def test_hot_flash_mode_is_kept_off_by_the_guard():
+    """2026-12-01/02: Eight Sleep's Hot Flash mode (delta -100) walked the bed to its coldest six
+    times. The guard switches it off at most hourly, in any mode."""
+    d, repo, writes = _armed()
+    calls = []
+
+    class _HF:
+        enabled = True
+
+    async def set_hot_flash(enabled):
+        calls.append(enabled)
+        changed = _HF.enabled != enabled
+        _HF.enabled = enabled
+        return changed
+
+    d.client.set_hot_flash = set_hot_flash
+    d._guard_hot_flash_at = None
+    now = datetime.now()
+    _run(d._guard_pod(_frame(-58), now))
+    assert calls == [False] and _HF.enabled is False
+    _run(d._guard_pod(_frame(-58), now + timedelta(minutes=10)))
+    assert calls == [False]                                   # not again within the hour
+    _run(d._guard_pod(_frame(-58), now + timedelta(minutes=61)))
+    assert calls == [False, False]
+    assert d._pod_guard_summary()["mode"] == "auto"

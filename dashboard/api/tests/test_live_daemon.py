@@ -884,7 +884,10 @@ def test_the_eight_sleep_app_alarm_becomes_tonights_smart_wake(monkeypatch):
     from datetime import datetime as _dt, timedelta as _td, timezone as _tz
     import dashboard.daemon.live_daemon as ld
     d, client, repo = _daemon()
-    nxt = (_dt.now(_tz.utc) + _td(hours=9)).isoformat()
+    # The next ring relative to the FAKE evening below (relative to the real clock this test
+    # only passed when run in the evening).
+    evening = _dt(2026, 12, 1, 22, 0).astimezone()
+    nxt = (evening + _td(hours=9)).isoformat()
     client.app_alarm = {"time": "07:30", "next": nxt,
                         "vibration": {"enabled": True, "powerLevel": 80, "pattern": "RISE"}}
 
@@ -893,7 +896,9 @@ def test_the_eight_sleep_app_alarm_becomes_tonights_smart_wake(monkeypatch):
         def now(cls, tz=None):
             return _dt(2026, 12, 1, 22, 0) if tz is None else _dt(2026, 12, 1, 22, 0, tzinfo=tz)
 
-    monkeypatch.setattr(ld, "datetime", _Evening)
+    # patch the module the daemon's class actually lives in (it is imported as live_daemon too)
+    import sys as _sys
+    monkeypatch.setattr(_sys.modules[type(d).__module__], "datetime", _Evening)
     assert d._adopt_app_alarm() is True
     row = repo.conn.execute("SELECT type, payload FROM commands WHERE status='pending' "
                             "ORDER BY id DESC LIMIT 1").fetchone()
@@ -902,10 +907,48 @@ def test_the_eight_sleep_app_alarm_becomes_tonights_smart_wake(monkeypatch):
     assert p["wake_time"] == "07:30" and p["vibration_power"] == 80
     assert d._adopt_app_alarm() is False                     # once per ring
     client.app_alarm = dict(client.app_alarm, vibration={"enabled": False, "powerLevel": 80})
-    client.app_alarm["next"] = (_dt.now(_tz.utc) + _td(hours=8)).isoformat()
+    client.app_alarm["next"] = (evening + _td(hours=8)).isoformat()
     assert d._adopt_app_alarm() is True
     p = _json.loads(repo.conn.execute("SELECT payload FROM commands WHERE status='pending' "
                                       "ORDER BY id DESC LIMIT 1").fetchone()[0])
     assert p["vibration_power"] == 0                          # vibration off in the app: none
     repo.conn.execute("UPDATE commands SET status='applied' WHERE status='pending'")
     repo.conn.commit()
+
+
+def test_a_moved_app_alarm_re_arms_tonights_wake(monkeypatch):
+    """2026-12-01: adopted at 07:00, moved in the app to 07:30 at 22:30; the controller kept 07:00
+    (lamp at 06:57) while the Pod buzzed at 07:30. An app-sourced wake follows the app."""
+    import json as _json
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    import dashboard.daemon.live_daemon as ld
+    d, client, repo = _daemon()
+
+    class _Evening(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return _dt(2026, 12, 1, 22, 30) if tz is None else _dt(2026, 12, 1, 22, 30, tzinfo=tz)
+
+    # patch the module the daemon's class actually lives in (it is imported as live_daemon too)
+    import sys as _sys
+    monkeypatch.setattr(_sys.modules[type(d).__module__], "datetime", _Evening)
+    nxt = (_dt(2026, 12, 1, 22, 30).astimezone() + _td(hours=9)).isoformat()
+    client.app_alarm = {"time": "07:30", "next": nxt,
+                        "vibration": {"enabled": True, "powerLevel": 100, "pattern": "RISE"}}
+    d.wake = {"wake_time": "07:00", "source": "eight_sleep_app"}
+    # same time as armed -> nothing
+    assert d._adopt_app_alarm(replacing="07:30") is False
+    # moved -> re-armed
+    assert d._adopt_app_alarm(replacing="07:00") is True
+    p = _json.loads(repo.conn.execute("SELECT payload FROM commands WHERE status='pending' "
+                                      "ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert p["wake_time"] == "07:30" and p["source"] == "eight_sleep_app"
+
+
+def test_a_dashboard_wake_is_never_replaced_by_the_app():
+    from dashboard.daemon import command_spec as cs
+    from sleepctl.config import AppConfig
+    w = cs.build_wake_dict(AppConfig.default(), {"wake_time": "06:45"})
+    assert w["source"] is None            # the follow path only re-arms app/usual wakes
+    w = cs.build_wake_dict(AppConfig.default(), {"wake_time": "07:00", "source": "eight_sleep_app"})
+    assert w["source"] == "eight_sleep_app"

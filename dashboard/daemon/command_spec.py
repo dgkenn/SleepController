@@ -166,4 +166,7 @@ def build_wake_dict(cfg, payload: dict) -> dict:
         else cfg.tunables.wake_vibration_power,
         "thermal_level": payload.get("thermal_level"),
         "night_type": payload.get("night_type") or "auto",
+        # Who armed it: "eight_sleep_app" and "usual" are re-armed when the app's alarm changes
+        # later in the evening; a pick on the dashboard (no source) is never replaced.
+        "source": payload.get("source"),
     }
