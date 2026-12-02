@@ -116,3 +116,20 @@ def test_estimator_prefers_dense_history_over_frame_buffer():
     dense = _hr_series(sparse, frame)
     assert len(dense) == 50
     assert dense[0] == (1000.0, 57.0)
+
+
+def test_the_retention_prune_never_deletes_wearable_rows(tmp_path):
+    """2026-12-01: the first Pod live-feed row fired a prune that deleted every sensor_samples row
+    older than 60 days -- 193,295 Polar rows. Only the bed's own per-tick rows are prunable."""
+    from app import bridge
+    from app import db as app_db
+    conn = app_db.connect(str(tmp_path / "ret.db"))
+    old = "2026-08-04T03:00:00+00:00"
+    for src in ("verity", "apple_watch", "phone", "pod_live", "pod_piezo"):
+        conn.execute("INSERT INTO sensor_samples (ts, hr, source) VALUES (?,?,?)", (old, 60.0, src))
+    conn.commit()
+    bridge._last_sensor_prune_monotonic = 0.0
+    bridge.append_sensor_sample(conn, {"movement": 0.1, "source": "pod_live"})
+    left = sorted(r[0] for r in conn.execute("SELECT source FROM sensor_samples WHERE ts = ?", (old,)))
+    assert left == ["apple_watch", "phone", "verity"]
+    conn.close()

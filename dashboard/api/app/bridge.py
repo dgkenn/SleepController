@@ -109,6 +109,12 @@ def write_sensor_sample(conn: sqlite3.Connection, sample: dict) -> None:
 # automatically -- local retention here is just about keeping the live table bounded, not the
 # only copy of the data.
 _SENSOR_SAMPLES_RETENTION_DAYS = 60
+# ONLY the bed's own high-volume derived rows are ever pruned. Wearable rows (Verity, Apple Watch,
+# the phone) are the irreplaceable personal training set and are kept indefinitely: the prune
+# used to delete every source, sat idle while nothing wrote here, and the first night the Pod 3's
+# live feed wrote a row it deleted 193,295 Polar rows (2026-08-04..09-26). The bed's raw stream is
+# kept separately in full (pod_live/*.ndjson.gz), so these rows are only a per-tick summary.
+_PRUNABLE_SOURCES = ("pod_live", "pod_piezo")
 
 # /bcg/ingest fires ~1/sec while the phone is streaming; running the retention DELETE on every
 # single call was a full table scan of sensor_samples per ingest for no benefit (the window only
@@ -150,7 +156,9 @@ def append_sensor_sample(conn: sqlite3.Connection, sample: dict) -> None:
         if now_mono - _last_sensor_prune_monotonic >= _SENSOR_PRUNE_INTERVAL_S:
             cutoff = (datetime.now(timezone.utc)
                      - timedelta(days=_SENSOR_SAMPLES_RETENTION_DAYS)).isoformat()
-            conn.execute("DELETE FROM sensor_samples WHERE ts < ?", (cutoff,))
+            conn.execute("DELETE FROM sensor_samples WHERE ts < ? AND source IN (%s)"
+                         % ",".join("?" * len(_PRUNABLE_SOURCES)),
+                         (cutoff, *_PRUNABLE_SOURCES))
             _last_sensor_prune_monotonic = now_mono
         conn.commit()
     except Exception:
