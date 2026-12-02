@@ -640,7 +640,13 @@ function Verity-Running {
 # Rate-limited hard. Restarting bthserv drops EVERY Bluetooth device on the machine, so it is a
 # genuine last resort: at most once an hour, and only while the Verity is actually enabled.
 $script:btResetRequestFile = Join-Path $run "bt-reset.request"
+# The last reset time is kept in a FILE: in memory alone, every watchdog restart (each deploy
+# restarts it) allowed an immediate second reset -- 2026-12-01 reset at 20:28 and again at 21:13.
+$script:btResetLastFile = Join-Path $run "bt-reset.last"
 $script:btResetLastAt = [datetime]::MinValue
+try {
+    if (Test-Path $script:btResetLastFile) { $script:btResetLastAt = (Get-Item $script:btResetLastFile).LastWriteTime }
+} catch {}
 function Handle-BluetoothResetRequest {
     if (-not (Test-Path $script:btResetRequestFile)) { return }
     $reason = ""
@@ -654,6 +660,7 @@ function Handle-BluetoothResetRequest {
         return
     }
     $script:btResetLastAt = Get-Date
+    try { Set-Content -Path $script:btResetLastFile -Value (Get-Date -Format o) -Encoding ASCII } catch {}
     Log "CRITICAL: restarting the Bluetooth stack at the forwarder's request ($reason)"
     try {
         # Bounded: Restart-Service can block indefinitely while bthserv sits in "stopping", and

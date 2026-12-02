@@ -3343,7 +3343,13 @@ class LiveDashboardDaemon:
         if not self.dry_run and hasattr(self.client, "set_autopilot"):
             try:
                 await self.client.set_autopilot(False)
-                self._log("Eight Sleep Autopilot DISABLED (exclusive control; no schedule override).")
+                readback = None
+                fn = getattr(self.client, "autopilot_enabled", None)
+                if fn is not None:
+                    readback = await fn()
+                self._log("Eight Sleep Autopilot DISABLED (exclusive control; no schedule override)"
+                          + (f"; the Pod reads autopilotEnabled={readback}." if readback is not None
+                             else "."))
                 self._emit_event("lifecycle", "info", "autopilot_disabled",
                                  "Autopilot disabled for exclusive control", {})
             except Exception as exc:  # pragma: no cover - network dependent

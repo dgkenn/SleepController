@@ -376,6 +376,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "controller": _controller_block(repo),
         "wake_light": _wake_light_block(repo),
         "control": _control_block(repo),
+        "hds": _hds_block(run_dir),
         "phone_alarm": _phone_alarm_block(repo),
         "apple_health": _apple_health_block(repo),
         "pod_raw": _pod_raw_block(repo),
@@ -460,6 +461,20 @@ def _mesa_block(run_dir: str | None) -> dict | None:
             "transfer_gb", "gb_downloaded", "error", "last_error", "updated", "started",
             "finished", "scores", "verdict", "participants")
     return {k: st.get(k) for k in keep if k in st}
+
+
+def _hds_block(run_dir) -> dict:
+    """What has reached the HDS listener (Apple Watch heart rate over Wi-Fi): per sender, verb,
+    path and outcome -- LAN addresses and reading KINDS only, never a value."""
+    try:
+        d = _resolve_run_dir(run_dir)
+        path = os.path.join(d, "hds_seen.json") if d else None
+        if not path or not os.path.exists(path):
+            return {"seen": []}
+        with open(path) as fh:
+            return {"seen": json.load(fh)}
+    except Exception as exc:
+        return {"error": type(exc).__name__}
 
 
 def _control_block(repo) -> dict:

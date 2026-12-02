@@ -60,6 +60,10 @@ def _startup() -> None:
     try:
         from app import hds_port
         _hds_repo = get_repo()          # one connection for the listener, not one per reading
+        import os as _os
+        _run = _os.path.join(_os.path.dirname(_os.path.abspath(settings.db_path)), ".run")
+        if _os.path.isdir(_run):
+            hds_port.seen_file = _os.path.join(_run, "hds_seen.json")
         hds_port.start(lambda data: hds_reading(_hds_repo, data))
     except Exception as exc:
         print(f"HDS port skipped: {exc}", flush=True)
@@ -627,7 +631,17 @@ def hds_reading(repo, data) -> dict:
 def hds_ingest(request: Request, payload: dict = Body(...), token: str | None = None,
                repo=Depends(repo_dep)):
     _bcg_auth(request, token)
-    return hds_reading(repo, payload.get("data"))
+    try:
+        from app import hds_port
+        ip = request.client.host if request.client else "?"
+        out = hds_reading(repo, payload.get("data"))
+        hds_port._note(ip, "PUT", "/ (:3000)", "ok")
+        return out
+    except HTTPException as exc:
+        from app import hds_port
+        hds_port._note(request.client.host if request.client else "?", "PUT", "/ (:3000)",
+                       f"rejected {exc.status_code}: {exc.detail}")
+        raise
 
 
 @app.post("/automation/sleep")

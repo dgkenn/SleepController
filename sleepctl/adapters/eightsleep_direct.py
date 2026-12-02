@@ -1147,6 +1147,16 @@ class EightSleepDirectClient:
         if len(errors) == 2:
             raise errors[-1]
 
+    async def autopilot_enabled(self) -> Optional[bool]:
+        """What the Pod 3's Autopilot switch reads right now (None if it cannot be read)."""
+        try:
+            cur = await self._request(
+                "GET", f"{APP_API_URL}/users/{self._user_id}/level-suggestions-mode") or {}
+        except Exception:
+            return None
+        v = cur.get("autopilotEnabled")
+        return v if isinstance(v, bool) else None
+
     async def set_level_suggestions(self, enabled: bool) -> bool:
         """Turn Eight Sleep's Autopilot level adjustments on/off (``level-suggestions-mode``,
         the Pod 3 / current-app switch). Keeps the mode and options as they are. Returns True if

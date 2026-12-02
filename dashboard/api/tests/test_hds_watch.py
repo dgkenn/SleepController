@@ -67,3 +67,28 @@ def test_the_native_port_is_off_under_test_and_when_set_to_zero(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("SLEEPCTL_HDS_PORT", "0")
     assert hds_port.start(lambda d: {}) is None
+
+
+def test_what_reaches_the_port_is_recorded_without_values(tmp_path):
+    import json as _json
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from app import hds_port
+    hds_port._seen.clear()
+    hds_port.seen_file = str(tmp_path / "hds_seen.json")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), hds_port._handler(lambda d: {"ok": True}))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        for method, body in (("POST", b'{"data": "heartRate:57"}'), ("PUT", b"heartRate:58")):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/x", method=method, data=body)
+            urllib.request.urlopen(req, timeout=3).read()
+        rows = _json.loads((tmp_path / "hds_seen.json").read_text())
+        assert {(r["method"], r["outcome"]) for r in rows} == {("POST", "ok (heartRate)"),
+                                                                ("PUT", "ok (heartRate)")}
+        assert "57" not in (tmp_path / "hds_seen.json").read_text()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        hds_port.seen_file = None
