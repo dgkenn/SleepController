@@ -583,23 +583,40 @@ class SleepController:
     #: anchor only -- it never arms an alarm. Set by the daemon from recent nights.
     habitual_wake_min_of_day: Optional[float] = None
 
+    #: Autopilot's offsets for tonight ({"early", "middle", "late"} -> °F from neutral), set by
+    #: the daemon from ``learning.autopilot.plan``. None: the fixed late-phase warmth below.
+    autopilot_offsets: Optional[dict] = None
+    autopilot_leads: Optional[dict] = None
+
     def _phase_offset_f(self, now: datetime, required_wake, cfg) -> float:
-        """Late-phase warmth for this tick (0 outside the last ``late_phase_before_wake_min``)."""
+        """The phase schedule's offset for this tick: Autopilot's learned per-phase offsets when
+        it is on, else the fixed late-phase warmth (0 outside the last
+        ``late_phase_before_wake_min``)."""
         t = cfg.tunables
         peak = float(getattr(t, "late_phase_warm_f", 0.0) or 0.0)
-        if peak <= 0 or self._sleep_onset_time is None:
+        if self._sleep_onset_time is None:
             return 0.0
-        wake = required_wake
-        if wake is None and self.habitual_wake_min_of_day is not None:
-            m = float(self.habitual_wake_min_of_day)
-            cand = now.replace(hour=int(m // 60) % 24, minute=int(m % 60), second=0,
-                               microsecond=0)
-            if cand < now - timedelta(hours=2):
-                cand += timedelta(days=1)
-            # Only a wake time that belongs to THIS sleep (after onset, within 14 h of it).
-            if not (self._sleep_onset_time < cand <= self._sleep_onset_time + timedelta(hours=14)):
+        if self.autopilot_offsets:
+            wake = self._phase_wake(now, required_wake)
+            try:
+                since = (now - self._sleep_onset_time).total_seconds() / 60.0
+                to_wake = (wake - now).total_seconds() / 60.0 if wake is not None else None
+            except TypeError:
                 return 0.0
-            wake = cand
+            if to_wake is not None and to_wake < 0:
+                to_wake = None
+            from sleepctl.learning.autopilot import offset_at, transition_leads
+            # Each phase change starts early enough for the bed (measured heat/cool rate and
+            # lag) and the skin behind it to arrive by the boundary.
+            leads = transition_leads(
+                self.autopilot_offsets, float(self.thermal.profile.neutral_f),
+                self.induction_latency,
+                float(getattr(t, "thermal_response_lag_min", 12.0) or 0.0))
+            self.autopilot_leads = leads
+            return offset_at(self.autopilot_offsets, max(0.0, since), to_wake, leads)
+        if peak <= 0:
+            return 0.0
+        wake = self._phase_wake(now, required_wake)
         if wake is None:
             return 0.0
         try:
@@ -611,6 +628,24 @@ class SleepController:
             return 0.0
         ramp = max(1.0, float(getattr(t, "late_phase_ramp_min", 30.0)))
         return round(peak * min(1.0, (start - mins_to_wake) / ramp), 3)
+
+    def _phase_wake(self, now: datetime, required_wake):
+        """The wake the phase schedule counts back from: the alarm, else the habitual wake when
+        it belongs to this sleep (after onset, within 14 h of it)."""
+        if required_wake is not None:
+            return required_wake
+        if self.habitual_wake_min_of_day is None or self._sleep_onset_time is None:
+            return None
+        m = float(self.habitual_wake_min_of_day)
+        cand = now.replace(hour=int(m // 60) % 24, minute=int(m % 60), second=0, microsecond=0)
+        if cand < now - timedelta(hours=2):
+            cand += timedelta(days=1)
+        try:
+            if not (self._sleep_onset_time < cand <= self._sleep_onset_time + timedelta(hours=14)):
+                return None
+        except TypeError:
+            return None
+        return cand
 
     def _wearable_bed_entry(self, frame, recent, cfg) -> bool:
         """Can sustained LIVE wearable physiology stand in for an unavailable Pod presence?

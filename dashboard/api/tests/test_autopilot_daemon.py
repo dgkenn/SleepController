@@ -1,0 +1,48 @@
+"""Autopilot in the daemon: tonight's offsets reach the controller, one plan per night, the
+whole-night dose trial stands down, and the dashboard switch turns it off."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "dashboard", "daemon"))
+
+from sleepctl.config import AppConfig  # noqa: E402
+from sleepctl.learning import autopilot  # noqa: E402
+from sleepctl.loop.live import SimulatedLiveClient  # noqa: E402
+
+from app.db import get_repo  # noqa: E402
+from live_daemon import LiveDashboardDaemon  # noqa: E402
+
+
+@pytest.fixture()
+def daemon():
+    repo = get_repo()
+    repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'autopilot%'")
+    repo.conn.commit()
+    d = LiveDashboardDaemon(AppConfig.default(), SimulatedLiveClient(scenario="normal", seed=7),
+                            repo, dry_run=False, verbose=False)
+    yield d
+    repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'autopilot%'")
+    repo.conn.commit()
+
+
+def test_tonights_offsets_reach_the_controller_and_the_dose_trial_stands_down(daemon):
+    daemon._apply_autopilot()
+    assert daemon.cycle.controller.autopilot_offsets == autopilot.RESEARCH_PRESET
+    daemon._apply_thermal_dose_trial()
+    assert daemon.thermal_trial_arm is None
+    plan = daemon.autopilot_plan
+    daemon._apply_autopilot()                                  # a restart: same plan
+    assert daemon.autopilot_plan["planned_at"] == plan["planned_at"]
+    assert daemon._autopilot_status()["tonight"] == autopilot.RESEARCH_PRESET
+
+
+def test_the_switch_turns_it_off(daemon):
+    autopilot.set_enabled(daemon.repo.conn, False)
+    daemon._apply_autopilot()
+    assert daemon.cycle.controller.autopilot_offsets is None

@@ -464,6 +464,40 @@ def wake_light(body: LightBody, repo=Depends(repo_dep), user: str = AuthDep):
     return _enqueue(repo, "light_off")
 
 
+class AutopilotBody(BaseModel):
+    enabled: bool = True
+
+
+@app.get("/autopilot")
+def autopilot_status(repo=Depends(repo_dep), user: str = AuthDep):
+    """Autopilot: on/off, tonight's offsets per phase, the best offsets so far and the evidence
+    behind each (awakenings per hour and hours tried, per offset)."""
+    from sleepctl.learning import autopilot
+    rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+    live = (rt.get("extra") or {}).get("autopilot") or {}
+    try:
+        f = autopilot.fit(repo.conn)
+        arms, best, nights = f["arms"], f["best"], f["nights"]
+    except Exception:
+        arms, best, nights = {}, None, 0
+    plan = autopilot._kv_get(repo.conn, autopilot.KV_PLAN, {}) or {}
+    return {"enabled": autopilot.enabled(repo.conn), "tonight": plan.get("offsets"),
+            "night_date": plan.get("night_date"), "why": plan.get("why"),
+            "explore_phase": plan.get("explore_phase"), "best": best, "nights": nights,
+            "arms": arms, "phase_offset_f": live.get("phase_offset_f"),
+            "neutral_f": live.get("neutral_f"), "leads_min": live.get("leads_min"),
+            "phases": {"early": "first 3 h after you fall asleep",
+                       "middle": "the middle of the night",
+                       "late": "last 3 h before you wake"}}
+
+
+@app.post("/autopilot")
+def autopilot_toggle(body: AutopilotBody, repo=Depends(repo_dep), user: str = AuthDep):
+    from sleepctl.learning import autopilot
+    autopilot.set_enabled(repo.conn, body.enabled)
+    return _enqueue(repo, "autopilot", {"enabled": body.enabled})
+
+
 @app.post("/wake/test")
 def wake_test(repo=Depends(repo_dep), user: str = AuthDep):
     """Run the whole smart-wake sequence now: the bed vibrates (the app's pattern, RISE starts

@@ -147,6 +147,18 @@ export interface ThermalHealth {
   gap: number | null;
 }
 
+export interface AutopilotInfo {
+  enabled: boolean;
+  tonight: Record<'early' | 'middle' | 'late', number> | null;
+  best: Record<'early' | 'middle' | 'late', number> | null;
+  explore_phase: 'early' | 'middle' | 'late' | null;
+  why: string | null;
+  nights: number;
+  night_date: string | null;
+  phases: Record<'early' | 'middle' | 'late', string>;
+  neutral_f?: number | null;
+}
+
 export interface SmartWakeStatus {
   vibration: boolean;
   ringing_since: string | null;
@@ -1157,6 +1169,8 @@ export const api = {
     apiFetch<{ ok: boolean; backend: string; error?: string | null }>('/api/wake/phone-alarm/test', {
       method: 'POST',
     }),
+  autopilotSet: (enabled: boolean) =>
+    apiFetch<{ queued: string }>('/api/autopilot', { method: 'POST', body: JSON.stringify({ enabled }) }),
   wakeTest: () => apiFetch<{ queued: string }>('/api/wake/test', { method: 'POST' }),
   wakeLight: (on: boolean, minutes?: number) =>
     apiFetch<{ queued: string }>('/api/wake/light', {

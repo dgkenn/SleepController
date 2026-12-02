@@ -14,6 +14,7 @@ import PreemptionCard from '@/components/PreemptionCard';
 import SafetyGuardrailCard from '@/components/SafetyGuardrailCard';
 import GymCard from '@/components/GymCard';
 import HueCard from '@/components/HueCard';
+import AutopilotCard from '@/components/AutopilotCard';
 import WakeLightCard from '@/components/WakeLightCard';
 import PhoneAlarmCard from '@/components/PhoneAlarmCard';
 import DeviceStatusCard from '@/components/DeviceStatusCard';
@@ -361,6 +362,9 @@ function TonightContent() {
             onChanged={() => mutate()}
             onToast={showToast}
           />
+
+          {/* Autopilot: the night's temperature curve, learned every night */}
+          <AutopilotCard />
 
           {/* Smart Wake */}
           <WakeTimePicker

@@ -23,6 +23,8 @@ VALID_COMMANDS = {
     "induce_sleep", "start_nap", "end_session",
     # The whole smart-wake sequence now (bed vibration, room lights, therapy lamp)
     "wake_test",
+    # Autopilot on/off ({"enabled": bool})
+    "autopilot",
     # On-bed self-test / thermal calibration battery
     "self_test", "self_test_cancel",
     # Interactive in-bed comfort mapping sweep

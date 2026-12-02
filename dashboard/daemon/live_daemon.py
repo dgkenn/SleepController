@@ -263,6 +263,7 @@ class LiveDashboardDaemon:
         # nights started without an alarm get an arm at all.
         self._apply_efficacy_micro_trial()
         self._apply_thermal_dose_trial()
+        self._apply_autopilot()
         self._ensure_night_targets("induce")
         self._persist_session()
 
@@ -696,7 +697,8 @@ class LiveDashboardDaemon:
             try:
                 from sleepctl.learning.auto_experiments import labels_actionable
                 from sleepctl.learning.auto_experiments import tick as _auto_tick
-                auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg))
+                auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
+                                  superseded=self._autopilot_on())
                 if auto.get("action") not in ("off", "waiting", "running"):
                     self._log(f"experiment program: {auto}")
             except Exception as exc:
@@ -774,6 +776,41 @@ class LiveDashboardDaemon:
         # micro-trial's eligibility gate needs that, so it's applied here, not at daemon start-up.
         self._apply_efficacy_micro_trial()
         self._apply_thermal_dose_trial()
+        self._apply_autopilot()
+
+    def _autopilot_on(self) -> bool:
+        try:
+            from sleepctl.learning import autopilot
+            return autopilot.enabled(self.repo.conn)
+        except Exception:
+            return False
+
+    def _apply_autopilot(self) -> None:
+        """Autopilot (learning.autopilot): tonight's per-phase offsets from the personal neutral,
+        learned from each night's awakenings and manual changes. One plan per night: a restart
+        reuses it instead of re-drawing."""
+        ctl = self.cycle.controller
+        if not self._autopilot_on():
+            ctl.autopilot_offsets = None
+            self.autopilot_plan = None
+            return
+        try:
+            from sleepctl.learning import autopilot
+            nd = self.cycle.night_date(datetime.now())
+            cur = autopilot._kv_get(self.repo.conn, autopilot.KV_PLAN, {}) or {}
+            if cur.get("night_date") != nd:
+                late = float(getattr(self.cfg.tunables, "late_phase_warm_f", 1.0) or 0.0)
+                sham = (self.efficacy_trial_arm or {}).get("arm") == "sham"
+                cur = autopilot.plan(self.repo.conn, nd, room_temp_f=self.context.room_temp_est_f,
+                                     night_type=self.context.night_type, sham=sham,
+                                     late_warm_f=late)
+                autopilot.record_plan_history(self.repo.conn, cur)
+                self._log(f"autopilot: tonight {cur['offsets']} ({cur['why']})")
+            ctl.autopilot_offsets = dict(cur.get("offsets") or {}) or None
+            self.autopilot_plan = cur
+        except Exception as exc:
+            ctl.autopilot_offsets = None
+            self._skip("autopilot", exc, note="the fixed schedule runs tonight")
 
     def _apply_thermal_dose_trial(self) -> None:
         """n-of-1 thermal DOSE-RESPONSE trial: randomize tonight's maintenance temperature OFFSET
@@ -801,6 +838,11 @@ class LiveDashboardDaemon:
             except Exception:
                 pass
             if not enabled:
+                return
+            if self._autopilot_on():
+                # Autopilot owns the offsets now (it learns per phase, and adopts what works);
+                # the whole-night trial's recorded nights seed it.
+                self.thermal_trial_arm = None
                 return
             # Never stack this on top of another experiment's arm (validity + do-no-harm).
             eff = (self.efficacy_trial_arm or {}).get("arm")
@@ -1288,6 +1330,11 @@ class LiveDashboardDaemon:
                     self._stop_phone_alarm("alarm cleared")
                     cs.apply_clear_wake(self)
                     self._persist_wake()
+                elif t == "autopilot":
+                    from sleepctl.learning import autopilot
+                    autopilot.set_enabled(self.repo.conn, bool(p.get("enabled", True)))
+                    self._apply_autopilot()
+                    self._log(f"autopilot {'on' if self._autopilot_on() else 'off'} (dashboard)")
                 elif t == "wake_test":
                     await self._wake_test(p.get("vibration_power"))
                 elif t == "induce_sleep":
@@ -2235,6 +2282,7 @@ class LiveDashboardDaemon:
                       "phone_alarm": self._phone_alarm_status(),
                       # The smart alarm: what fires at the wake and what happened last time.
                       "smart_wake": self._smart_wake_status(),
+                      "autopilot": self._autopilot_status(),
                       "preemption": self.cycle.controller.preemption_summary(),
                       "steering": self.cycle.controller.steering_summary(),
                       "data_quality": self.cycle.controller.data_quality_summary(),
@@ -3174,6 +3222,15 @@ class LiveDashboardDaemon:
         await self._ring_pod_now(power, f"{la.get('reason') or 'light sleep'}; "
                                         f"{lead / 60:.0f} min before the alarm")
 
+    def _autopilot_status(self) -> dict:
+        p = getattr(self, "autopilot_plan", None) or {}
+        return {"enabled": self._autopilot_on(), "tonight": p.get("offsets"),
+                "best": p.get("best"), "explore_phase": p.get("explore_phase"),
+                "why": p.get("why"), "nights": p.get("nights"), "night_date": p.get("night_date"),
+                "leads_min": getattr(self.cycle.controller, "autopilot_leads", None),
+                "neutral_f": round(float(self.cycle.controller.thermal.profile.neutral_f), 1),
+                "phase_offset_f": getattr(self.cycle.controller.thermal, "phase_offset_f", None)}
+
     def _smart_wake_status(self) -> dict:
         st = self._pod_ring_state() or {}
         return {"vibration": not getattr(self, "_alarm_write_denied", False),
@@ -3639,6 +3696,15 @@ class LiveDashboardDaemon:
                         hrv=night.avg_hrv)
                 except Exception as exc:
                     self._skip("thermal dose-trial outcome", exc)
+                try:
+                    from sleepctl.learning import autopilot
+                    ctl = self.cycle.controller
+                    autopilot.update(self.repo.conn, lag_min=autopilot.attribution_lag_min(
+                        ctl.induction_latency, float(ctl.thermal.profile.neutral_f),
+                        float(getattr(self.cfg.tunables, "thermal_response_lag_min", 12.0))))
+                    # re-scored when Apple's stages arrive
+                except Exception as exc:
+                    self._skip("autopilot update", exc)
                 self._emit_event("nightly", "info", "nightly_close_out",
                                  f"nightly close-out ran for {night_date}",
                                  {"night_date": night_date})

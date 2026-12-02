@@ -141,11 +141,20 @@ def _adopt(repo, exp: dict, result: dict) -> Optional[dict]:
     return knobs
 
 
-def tick(repo, actionable: Optional[bool] = None) -> dict:
+def tick(repo, actionable: Optional[bool] = None, superseded: bool = False) -> dict:
     """Run once per night before the arm is applied. Returns what it did (for the log).
-    ``actionable``: whether stage-timed arms reach the bed (default: ``labels_actionable``)."""
+    ``actionable``: whether stage-timed arms reach the bed (default: ``labels_actionable``).
+    ``superseded``: Autopilot owns the night's temperatures (learning.autopilot), so the
+    program's thermal arms would confound it: a running "Auto:" experiment is stopped and no new
+    one starts. Experiments started by hand are left alone."""
     if not enabled():
         return {"action": "off"}
+    if superseded:
+        for exp in ex.list_experiments(repo, status="active"):
+            if exp["name"].startswith(PREFIX):
+                ex.stop_experiment(repo, exp["id"], complete=False)
+                return {"action": "stopped", "name": exp["name"], "why": "Autopilot is on"}
+        return {"action": "off", "why": "Autopilot is on"}
     if actionable is None:
         actionable = labels_actionable(repo)
     stage_timed = {PREFIX + e["name"] for e in PROGRAM if e.get("stage_timed")}

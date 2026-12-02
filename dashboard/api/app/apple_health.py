@@ -188,6 +188,12 @@ def kick_consensus(force: bool = False) -> str:
             repo = get_repo()
             try:
                 wearable_consensus.run(repo)
+                # Apple's stages just arrived: re-score the last nights for Autopilot with them.
+                try:
+                    from sleepctl.learning import autopilot
+                    autopilot.update(repo.conn)
+                except Exception as exc:
+                    print(f"[apple_health] autopilot update failed: {exc!r}", flush=True)
             finally:
                 try:
                     repo.close()
