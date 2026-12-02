@@ -722,6 +722,43 @@ def apple_shortcut_ingest(request: Request, payload: dict = Body(...), token: st
     return out
 
 
+@app.post("/apple/export")
+async def apple_export_upload(request: Request, token: str | None = None):
+    """Apple Health's full export (export.zip from Health -> profile -> Export All Health Data),
+    sent as the raw request body (the /import page does this from the phone). Streamed to disk,
+    then imported in the background; poll /apple/export/status."""
+    _bcg_auth(request, token)
+    import os as _os
+    from datetime import datetime as _dt
+    from app import apple_export
+    root = _os.path.dirname(_os.path.abspath(settings.db_path))
+    folder = _os.path.join(root, ".run", "imports")
+    _os.makedirs(folder, exist_ok=True)
+    path = _os.path.join(folder, f"apple-export-{_dt.now():%Y%m%d-%H%M%S}.zip")
+    n, limit = 0, 4 * 1024 ** 3
+    with open(path, "wb") as fh:
+        async for chunk in request.stream():
+            n += len(chunk)
+            if n > limit:
+                fh.close()
+                _os.remove(path)
+                raise HTTPException(status_code=413, detail="larger than 4 GB")
+            fh.write(chunk)
+    if n == 0 or not apple_export.is_apple_export(path):
+        _os.remove(path)
+        raise HTTPException(status_code=400,
+                            detail="not an Apple Health export (expected export.zip with export.xml)")
+    apple_export.import_in_background(lambda: get_repo().conn, path)
+    return {"ok": True, "received_mb": round(n / 1e6, 1), "state": "importing"}
+
+
+@app.get("/apple/export/status")
+def apple_export_status(request: Request, token: str | None = None, repo=Depends(repo_dep)):
+    _bcg_auth(request, token)
+    from app import apple_export
+    return apple_export.status(repo.conn) or {"state": "none"}
+
+
 @app.get("/apple/health/summary")
 def apple_health_summary(request: Request, token: str | None = None, repo=Depends(repo_dep)):
     _bcg_auth(request, token)

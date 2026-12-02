@@ -275,7 +275,20 @@ def summary(conn: sqlite3.Connection, days: int = 7) -> dict:
             # every upload that reached the box, including rejected ones (counts only)
             "recent_uploads": recent_attempts(conn),
             # cloud-folder drop (Google Drive / iCloud Drive mirror): found or not, never a path
-            "drop_folders_found": len(drop_folders())}
+            "drop_folders_found": len(drop_folders()),
+            # the last full Health export import (counts and dates only)
+            "export_import": _export_status(conn)}
+
+
+def _export_status(conn):
+    try:
+        from app import apple_export
+        st = apple_export.status(conn)
+        return None if st is None else {k: st.get(k) for k in (
+            "state", "finished", "nights", "first_night", "last_night", "sleep_segments",
+            "stage_sources", "points", "error")}
+    except Exception:
+        return None
 
 
 # ------------------------------------------- Watch samples relayed by Eight Sleep's Health sync
@@ -412,6 +425,16 @@ def import_drop_folders(conn: sqlite3.Connection, folders: Optional[list] = None
                     or st.st_size > DROP_MAX_BYTES:
                 continue
             try:
+                from app import apple_export
+                if path.lower().endswith(".zip") and apple_export.is_apple_export(path):
+                    out = apple_export.import_export(conn, path)        # the full Health export
+                    record_attempt(conn, "drop-folder", {"ok": True, "kind": "apple-export",
+                                                         "stored": out.get("points") or {},
+                                                         "sleep_segments": out.get("sleep_segments")})
+                    stored += int(out.get("sleep_segments") or 0) + sum((out.get("points") or {}).values())
+                    read += 1
+                    state[path] = sig
+                    continue
                 for payload in _load_drop(path):
                     out = ingest(conn, payload)
                     record_attempt(conn, "drop-folder", out)
