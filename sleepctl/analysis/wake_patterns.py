@@ -518,7 +518,8 @@ def wake_analysis_report(
 # ------------------------------------------------------------------- controller pre-emption gate
 
 
-def should_preempt_window(recurring_windows, now: datetime, cfg=None) -> Optional[dict]:
+def should_preempt_window(recurring_windows, now: datetime, cfg=None,
+                          lead_min: Optional[float] = None) -> Optional[dict]:
     """Do-no-harm gate: given the ``recurring_windows`` from ``wake_analysis_report`` and the
     current clock time, decide whether a HIGH-CONFIDENCE recurring wake window justifies a
     small pre-emptive smoothing right now. Returns None (log-only, no thermal effect) unless
@@ -531,7 +532,9 @@ def should_preempt_window(recurring_windows, now: datetime, cfg=None) -> Optiona
         return None
     min_nights = getattr(t, "wake_window_preempt_min_nights", 10) if t else 10
     conf_min = getattr(t, "wake_window_preempt_confidence_min", 0.55) if t else 0.55
-    lead_min = getattr(t, "wake_window_preempt_lead_min", 20.0) if t else 20.0
+    # ``lead_min`` from the caller: the bed's measured reach time plus the skin lag.
+    if lead_min is None:
+        lead_min = getattr(t, "wake_window_preempt_lead_min", 20.0) if t else 20.0
 
     minute = now.hour * 60 + now.minute
     for w in recurring_windows or []:

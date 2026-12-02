@@ -159,7 +159,8 @@ class ControlCycle:
             try:
                 self.repo.log_steer_event(
                     night_date, pre["ts"], "preempt", pre["stage_before"], 0.0,
-                    pre["frac_of_night"], pre["horizon_min"], applied=pre.get("applied", 1))
+                    pre["frac_of_night"], pre["horizon_min"], applied=pre.get("applied", 1),
+                    dose_f=pre.get("dose_f"))
             except Exception:
                 pass
             self.controller.pending_preempt_event = None

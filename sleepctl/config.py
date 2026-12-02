@@ -257,6 +257,21 @@ class Tunables:
     #: Share of pre-empt EPISODES withheld at random (logged as maneuver "preempt", applied=0),
     #: so the ledger can measure whether pre-empting prevents the awakening. Capped at 0.5.
     preempt_withhold_frac: float = 0.3
+    #: WAKE PREVENTION (docs/WAKE_PREVENTION.md). Heart-rate and movement signs of an arousal
+    #: lead it by seconds (Bonnet & Arand 1997; Sforza 2000) while the water takes ~15 min to
+    #: reach the skin, so a one-tick blip is no reason to move the bed: an evidence-based
+    #: pre-empt starts only when it voted on this many of the last ``preempt_sustain_window``
+    #: maintenance ticks (sustained restlessness: a slow state the bed can still answer).
+    #: Predicted windows (recurring personal wake times, anticipatory) are slow by nature and
+    #: start at once, ``reach time + skin lag`` ahead.
+    preempt_sustain_ticks: int = 3
+    preempt_sustain_window: int = 5
+    #: The warm dose is LEARNED per episode from this ladder (learning.prevention: Thompson
+    #: sampling on "no awakening within the horizon" of acted episodes)...
+    preempt_dose_ladder_f: list = field(default_factory=lambda: [0.5, 1.0, 1.5])
+    #: ...and ADDS to the phase schedule (it used to be swallowed by the late warmth: the larger
+    #: of the two applied), up to this far above neutral in total.
+    preempt_max_total_f: float = 2.5
     # STAGE-LABEL ACTUATION OFF (2026-09-25 steering audit). The bed used to change target on
     # every deep/REM label change (deep bias, REM warmth, "deepen"). With deep scored 0-4% and
     # REM 33-47% on this band, that was a label-driven toggle between 70.0 and 70.5 F, 17-39

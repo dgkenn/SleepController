@@ -294,7 +294,7 @@ def test_from_repo_reads_the_real_tables(tmp_path):
     repo.conn.commit()
     repo.resolve_precool_events()
 
-    rep = from_repo(repo)
+    rep = from_repo(repo, direction="cool")
     assert rep.n_resolved == 5
     assert rep.n_failures == 5, "a wake inside the window must resolve as a failure"
     assert rep.verdict == "timing_limited"
@@ -341,7 +341,7 @@ def test_from_repo_falls_back_to_the_device_level_when_there_is_no_sensed_temper
     repo.conn.commit()
     repo.resolve_precool_events()
 
-    rep = from_repo(repo)
+    rep = from_repo(repo, direction="cool")
     assert {e.arrival_source for e in rep.events} == {"device_level"}
     assert rep.verdict == "timing_limited", "wake at +4 precedes arrival at +11"
     assert rep.median_arrival_min == 11.0
@@ -357,7 +357,7 @@ def test_from_repo_reports_a_blind_box_as_blind_not_as_a_dead_loop(tmp_path):
     _seed_precools(repo, datetime.now())
     repo.resolve_precool_events()
 
-    rep = from_repo(repo)
+    rep = from_repo(repo, direction="cool")
     assert rep.n_resolved == 5
     assert rep.verdict == "no_thermal_data"
     assert all(e.arrival_source is None for e in rep.events)
@@ -382,7 +382,7 @@ def test_from_repo_still_convicts_a_loop_it_can_actually_see(tmp_path):
     repo.conn.commit()
     repo.resolve_precool_events()
 
-    rep = from_repo(repo)
+    rep = from_repo(repo, direction="cool")
     assert rep.verdict == "no_thermal_response"
     assert "water loop" in rep.remedy
     repo.close()
@@ -464,3 +464,11 @@ def test_never_moved_and_beaten_by_the_wake_are_reported_separately():
     rep = analyze(evs)
     assert rep.verdict == "timing_limited"
     assert "NO measurable bed movement" in rep.detail
+
+
+def test_a_warming_preempt_arrives_when_the_bed_rises():
+    """This user's pre-empts warm (settles may not cool): arrival is a RISE."""
+    assert measure_level_arrival_min(_levels(T0, 40, lambda i: -10 + max(0, i)), T0,
+                                     direction="warm") == 2.0
+    assert measure_level_arrival_min(_levels(T0, 40, lambda i: -10 - max(0, i)), T0,
+                                     direction="warm") is None

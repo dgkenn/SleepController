@@ -461,6 +461,7 @@ CREATE TABLE IF NOT EXISTS staging_calibration (
 _MIGRATIONS = [
     ("steer_events", "applied", "INTEGER DEFAULT 1"),
     ("steer_events", "succeeded", "INTEGER"),
+    ("steer_events", "dose_f", "REAL"),   # a pre-empt's warm dose (°F), learning.prevention
     ("thermal_calibration", "warmback_levels_per_min", "REAL"),
     ("thermal_calibration", "warmback_lag_min", "REAL"),
     ("events", "data", "TEXT"),

@@ -435,6 +435,16 @@ export interface PreemptionResponse {
   precursor_reasons: string[];
   recurring_wake_times: string[];
   precool_efficacy: Record<string, { n: number; prevented: number; rate: number | null; mean_lead: number | null }>;
+  prevention?: {
+    acted: number;
+    withheld: number;
+    wake_rate_acted: number | null;
+    wake_rate_withheld: number | null;
+    prevented_share: number | null;
+    verdict: string;
+    by_dose: Record<string, { episodes: number; wake_rate: number | null }>;
+    recall: { awakenings: number; caught: number; recall: number | null } | null;
+  };
   stale: boolean;
 }
 

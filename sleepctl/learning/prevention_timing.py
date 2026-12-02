@@ -176,7 +176,8 @@ def _median(vals: Sequence[float]) -> Optional[float]:
 
 def measure_arrival_min(samples: Sequence[dict], start: datetime,
                         delta_f: float = ARRIVAL_DELTA_F,
-                        search_min: float = ARRIVAL_SEARCH_MIN) -> Optional[float]:
+                        search_min: float = ARRIVAL_SEARCH_MIN,
+                        direction: str = "cool") -> Optional[float]:
     """Minutes from ``start`` until ``bed_temp_f`` first falls ``delta_f`` below its value at
     ``start``. None if the bed never got there inside the search window (or there's no trace).
 
@@ -188,12 +189,14 @@ def measure_arrival_min(samples: Sequence[dict], start: datetime,
     docstring. ``None`` here is ambiguous on its own; pair it with ``has_readings`` to tell "the bed
     held still" from "there was nothing to read".
     """
-    return _measure_drop(samples, start, "bed_temp_f", float(delta_f), float(search_min))
+    return _measure_drop(samples, start, "bed_temp_f", float(delta_f), float(search_min),
+                         direction)
 
 
 def measure_level_arrival_min(samples: Sequence[dict], start: datetime,
                               delta_levels: float = ARRIVAL_DELTA_LEVELS,
-                              search_min: float = ARRIVAL_SEARCH_MIN) -> Optional[float]:
+                              search_min: float = ARRIVAL_SEARCH_MIN,
+                              direction: str = "cool") -> Optional[float]:
     """``measure_arrival_min`` against the water-side ``device_level`` trace instead of a
     thermometer, for boxes with no sensed bed temperature (no Autopilot membership).
 
@@ -205,12 +208,15 @@ def measure_level_arrival_min(samples: Sequence[dict], start: datetime,
     ``targetHeatingLevel``. Measuring arrival off the target would just replay our own command back
     at us and report a perfect thermal response from a bed sitting in a puddle.
     """
-    return _measure_drop(samples, start, "device_level", float(delta_levels), float(search_min))
+    return _measure_drop(samples, start, "device_level", float(delta_levels), float(search_min),
+                         direction)
 
 
 def _measure_drop(samples: Sequence[dict], start: datetime, key: str,
-                  delta: float, search_min: float) -> Optional[float]:
-    """Minutes until ``key`` first falls ``delta`` below its value at ``start``; None if never."""
+                  delta: float, search_min: float, direction: str = "cool") -> Optional[float]:
+    """Minutes until ``key`` first moves ``delta`` from its value at ``start`` in the maneuver's
+    ``direction`` ("cool": falls; "warm": rises -- pre-emption warms a user whose settles may
+    not cool); None if never."""
     pts = []
     for s in samples:
         t = _as_dt(s.get("ts") if isinstance(s, dict) else s["ts"])
@@ -246,7 +252,9 @@ def _measure_drop(samples: Sequence[dict], start: datetime, key: str,
     for t, v in pts:
         if t < start or t > horizon:
             continue
-        if v <= ref - delta:
+        moved = (v >= ref + delta if direction == "warm" else
+                 abs(v - ref) >= delta if direction == "any" else v <= ref - delta)
+        if moved:
             return round((t - start).total_seconds() / 60.0, 1)
     return None
 
@@ -430,10 +438,14 @@ def analyze(events: Sequence[PreventionEvent]) -> PreventionTimingReport:
     return rep
 
 
-def from_repo(repo, nights: int = 30, search_min: float = ARRIVAL_SEARCH_MIN
-              ) -> PreventionTimingReport:
+def from_repo(repo, nights: int = 30, search_min: float = ARRIVAL_SEARCH_MIN,
+              direction: Optional[str] = None) -> PreventionTimingReport:
     """Build the report from the live ledger. Fully defensive: any read failure degrades to an
-    empty report rather than raising into a caller (diagnostics, CLI, the nightly job)."""
+    empty report rather than raising into a caller (diagnostics, CLI, the nightly job).
+    ``direction``: which way the pre-empt moved the bed ("cool" / "warm"); by default "any" --
+    the ledger does not record the direction, and this user's pre-empts warm where older ones
+    cooled, so the bed moving either way counts as arrival."""
+    direction = direction or "any"
     try:
         cutoff = (datetime.now() - timedelta(days=int(nights))).isoformat()
         rows = repo.conn.execute(
@@ -466,11 +478,13 @@ def from_repo(repo, nights: int = 30, search_min: float = ARRIVAL_SEARCH_MIN
         # membership, or the first 15-30 min of a night before the session opens).
         if has_readings(samples, "bed_temp_f"):
             source = "bed_temp"
-            arrival = measure_arrival_min(samples, t0, search_min=search_min)
+            arrival = measure_arrival_min(samples, t0, search_min=search_min,
+                                          direction=direction)
         else:
             levels = _level_samples(repo, t0, search_min)
             source = "device_level" if has_readings(levels, "device_level") else None
-            arrival = (measure_level_arrival_min(levels, t0, search_min=search_min)
+            arrival = (measure_level_arrival_min(levels, t0, search_min=search_min,
+                                                 direction=direction)
                        if source else None)
 
         prevented = bool(r["prevented"])

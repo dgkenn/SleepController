@@ -49,7 +49,9 @@ from sleepctl.models import (
 MIN_TICKS_FOR_DUTY_CYCLE = 60
 #: How long after a pre-empt episode starts a wake still counts as "followed it" when the steer
 #: ledger resolves the episode (acted vs withheld).
-PREEMPT_EVENT_HORIZON_MIN = 15.0
+#: A pre-empt's outcome window: did an awakening follow within this long? 45 min, not 15: the
+#: water takes ~15 min to reach the skin, so a 15 min horizon scored the dose before it arrived.
+PREEMPT_EVENT_HORIZON_MIN = 45.0
 
 
 def _episode_draw(now) -> float:
@@ -1063,8 +1065,24 @@ class SleepController:
                     or precursor.should_preempt
                     or (arousal.level is ArousalLevel.MICRO
                         and frame.stage is not SleepStage.DEEP))
-                self._preempt_cool = risk.preempt or precursor.should_preempt or (
+                raw_vote = risk.preempt or precursor.should_preempt or (
                     arousal.level is ArousalLevel.MICRO and frame.stage is not SleepStage.DEEP)
+                # SUSTAIN: arousal signs lead an awakening by seconds, the bed by ~15 min, so an
+                # evidence-only episode starts when the vote held on most recent ticks.
+                # Anticipatory (predicted-window) votes are slow by nature and pass at once.
+                votes = getattr(self, "_preempt_votes", None)
+                if votes is None:
+                    votes = self._preempt_votes = []
+                votes.append(bool(raw_vote))
+                win = max(1, int(getattr(cfg.tunables, "preempt_sustain_window", 5) or 1))
+                del votes[:-win]
+                need = max(1, int(getattr(cfg.tunables, "preempt_sustain_ticks", 1) or 1))
+                anticipatory = any(r.startswith("anticipatory_") for r in (risk.reasons or []))
+                in_episode = getattr(self, "_preempt_episode", None) is not None
+                sustained = sum(votes) >= need
+                self._preempt_cool = bool(raw_vote) and (sustained or anticipatory or in_episode)
+                if not self._preempt_cool and raw_vote:
+                    evidence_backed = False
                 # DUTY CYCLE on the evidence-free ANTICIPATORY pre-cool.
                 #
                 # The pre-cool is meant to start cooling before a learned vulnerable window
@@ -1096,7 +1114,7 @@ class SleepController:
                 # no report is attached or the evidence hasn't cleared the bar yet.
                 from sleepctl.analysis.wake_patterns import should_preempt_window
                 self.last_wake_window_preempt = should_preempt_window(
-                    self.wake_window_report, now, cfg)
+                    self.wake_window_report, now, cfg, lead_min=self._prevention_lead_min(cfg))
                 self._preempt_cool = self._preempt_cool or bool(self.last_wake_window_preempt)
                 # PER-EPISODE RANDOMISATION (2026-09-25). Whether a pre-empt prevents the
                 # awakening it fires for has never been measured: every episode acted, so there
@@ -1118,13 +1136,14 @@ class SleepController:
                         draw = (self._preempt_rng.random() if self._preempt_rng is not None
                                 else _episode_draw(now))
                         act = draw >= frac
-                        ep = self._preempt_episode = {"act": act}
+                        dose = self._episode_dose(now, cfg)
+                        ep = self._preempt_episode = {"act": act, "dose": dose}
                         suspended = bool(getattr(self, "actuation_suspended", False))
                         self.pending_preempt_event = {
                             "ts": now, "applied": 1 if (act and not suspended) else 0,
                             "stage_before": frame.stage.value if frame.stage else None,
                             "frac_of_night": 0.0, "horizon_min": PREEMPT_EVENT_HORIZON_MIN,
-                            "evidence_backed": bool(evidence_backed)}
+                            "evidence_backed": bool(evidence_backed), "dose_f": dose}
                     if not ep["act"]:
                         self._preempt_cool = False
                         self.last_preempt_withheld = True
@@ -1383,6 +1402,11 @@ class SleepController:
         recovery_warm = float(getattr(self, "_recovery_warm", 0.0) or 0.0)
         if recovery_warm > 0.0 and state is ControllerState.WAKE_RECOVERY:
             settle_nudge = max(settle_nudge or 0.0, recovery_warm)
+        # A pre-empt's warmth ADDS to the phase schedule (a rescue after an awakening does not:
+        # the larger applies, docs/THERMAL_SCHEDULE.md).
+        self.thermal.settle_additive = bool(
+            getattr(self, "_preempt_cool", False)
+            and not (recovery_warm > 0.0 and state is ControllerState.WAKE_RECOVERY))
         target_f, level = self.thermal.resolve(
             intent, objective, cfg.profile.hot_sleeper, self._last_target_f,
             bed_temp_f, ambient_temp_f, now=now, settle_nudge_f=settle_nudge,
@@ -2338,13 +2362,53 @@ class SleepController:
         times the per-tick awakening rate of 69 F."""
         if not bool(getattr(cfg.tunables, "settle_cooling_allowed", True)):
             # Pre-emption may not COOL this user: 68F woke them (2026-09-19), and their
-            # awakenings are cold ones. The pre-empt warms instead, by the configured dose.
+            # awakenings are cold ones. The pre-empt warms instead: by this episode's learned
+            # dose (learning.prevention), else the configured one.
+            ep = getattr(self, "_preempt_episode", None) or {}
+            if ep.get("dose") is not None:
+                return max(0.0, float(ep["dose"]))
             return max(0.0, float(getattr(cfg.tunables, "preempt_warm_f", 0.0) or 0.0))
         coldest = float(getattr(cfg.tunables, "preempt_settle_nudge_f", -2.0))
         learned = getattr(self.thermal, "settle_nudge_f", None)
         if learned is None:
             return coldest
         return max(coldest, min(self.PREEMPT_NUDGE_MIN_F, float(learned)))
+
+    #: Per-dose Beta posteriors of "no awakening within the horizon" for ACTED pre-empts, set
+    #: by the daemon from learning.prevention each night. None: the configured dose.
+    preempt_dose_policy: Optional[dict] = None
+
+    def _episode_dose(self, now, cfg) -> Optional[float]:
+        """This episode's warm dose: a Thompson draw over the ladder, seeded by the episode's
+        start minute (a replay of the night draws the same dose)."""
+        pol = self.preempt_dose_policy
+        if not pol:
+            return None
+        import random as _random
+        rng = _random.Random(int(_episode_draw(now) * 2 ** 31))
+        best, best_draw = None, -1.0
+        for dose in sorted(pol):
+            a, b = pol[dose]
+            d = rng.betavariate(max(0.01, float(a)), max(0.01, float(b)))
+            if d > best_draw:
+                best, best_draw = float(dose), d
+        return best
+
+    def _prevention_lead_min(self, cfg) -> float:
+        """How long before a predicted window the warmth must start to be FELT by it: the bed's
+        reach time for the dose (measured heat rate and lag) plus the water-to-skin lag."""
+        skin = float(getattr(cfg.tunables, "thermal_response_lag_min", 12.0) or 0.0)
+        dose = float(getattr(cfg.tunables, "preempt_warm_f", 0.5) or 0.5)
+        reach = 3.0
+        lat = getattr(self, "induction_latency", None)
+        if lat is not None:
+            try:
+                n = float(self.thermal.profile.neutral_f) + float(
+                    getattr(self.thermal, "phase_offset_f", 0.0) or 0.0)
+                reach = float(lat.minutes_to_reach_f(n, n + dose))
+            except Exception:
+                reach = 3.0
+        return round(reach + skin + 3.0, 1)
 
     def thermal_profile_summary(self) -> dict:
         p = getattr(self.thermal, "profile", None)

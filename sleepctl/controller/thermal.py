@@ -211,8 +211,14 @@ class ThermalController:
                 # Rescue warmth and the late-phase warmth do not STACK: the larger one applies.
                 # Neutral to +2 F is the supported night-time range; clearly warm late added
                 # awakenings (Moyen 2024). docs/THERMAL_SCHEDULE.md.
-                target = (p.neutral_f + hot_bias + max(0.0, self.ambient_bias_f)
-                          + max(phase, nudge))
+                if getattr(self, "settle_additive", False):
+                    # A PREDICTED awakening: the warmth adds to the phase schedule (it was
+                    # swallowed by the late-night warmth before), bounded in total.
+                    cap = float(getattr(t, "preempt_max_total_f", 2.5) or 0.0)
+                    warm = min(cap, max(0.0, phase) + nudge) if cap > 0 else phase + nudge
+                else:
+                    warm = max(phase, nudge)
+                target = p.neutral_f + hot_bias + max(0.0, self.ambient_bias_f) + warm
             else:
                 target = neutral + nudge
         elif intent is ThermalIntent.ONSET_WARM:

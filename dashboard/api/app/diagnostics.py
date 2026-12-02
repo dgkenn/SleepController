@@ -2236,8 +2236,10 @@ def _check_prevention_timing(repo) -> dict:
         # "the bed had not moved before the awakening" is the design, not a fault. Every future
         # failure would count as unmoved and pin the verdict to DEGRADED for good.
         return _check("prevention_timing", "Awakening pre-emption timing", "info",
-                      f"{rep.detail} — moot: pre-emption holds neutral rather than cooling on "
-                      f"this configuration, so arrival timing no longer applies", None)
+                      f"{rep.detail} — pre-emption warms on this configuration (since "
+                      f"2026-12-02 timed by the bed's measured reach time and judged at 45 min; "
+                      f"docs/WAKE_PREVENTION.md). Episodes from before, which held neutral, read "
+                      f"as unmoved and age out of this 30-day window", None)
     if rep.verdict == "timing_limited":
         # The learner's window is 30 days, which is right for a stable timing/dose split but wrong
         # for CURRENT health: a cause that was fixed weeks ago keeps producing this verdict until

@@ -131,7 +131,8 @@ def _timing_per_event(repo, search_min=pt.ARRIVAL_SEARCH_MIN):
             "ORDER BY ts ASC", ((t0 - timedelta(minutes=10)).isoformat(),
                                 (t0 + timedelta(minutes=float(search_min))).isoformat()))]
         if pt.has_readings(samples, "bed_temp_f"):
-            source, arrival = "bed_temp", pt.measure_arrival_min(samples, t0, search_min=search_min)
+            source, arrival = "bed_temp", pt.measure_arrival_min(samples, t0, search_min=search_min,
+                                                               direction="any")
         else:
             source, arrival = None, None
         prevented = bool(r["prevented"])

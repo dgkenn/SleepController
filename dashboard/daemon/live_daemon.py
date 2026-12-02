@@ -185,7 +185,8 @@ class LiveDashboardDaemon:
         self._light_dose_until = None  # a bright-light dose in progress ("I'm awake" / manual)
         self._light_off_until = None   # "Light off" by hand holds against the wake orchestrator
         self._light_dose_why = None
-        # True once the Pod has refused an alarm WRITE with 402/403 (subscription-gated).
+        # True once the Pod has refused an alarm WRITE with 402/403 (the vibration alarm worked
+        # on 2026-12-01; a refusal would mean the account lost alarm access).
         # Latched so we stop retrying a refusal no client can talk its way past, and so
         # the snapshot can say plainly that vibration is unavailable this night.
         self._alarm_write_denied = self._load_alarm_write_denied(repo)
@@ -621,9 +622,9 @@ class LiveDashboardDaemon:
             controller.set_onset_warm(self._onset_warm_f)
             # 3-phase onset opener: learn the really-cold depth (per night-type) + explore, and
             # A/B whether tonight runs the brief warm pulse (both arms keep getting sampled).
-            cs = learn_cold_settle(onset_records(self.repo),
-                                   base_f=self.cfg.tunables.onset_cold_settle_temp_f, mode=mode)
-            self._onset_cold_settle_f = next_cold_settle_f(cs.onset_cold_settle_f, yday)
+            cold = learn_cold_settle(onset_records(self.repo),
+                                     base_f=self.cfg.tunables.onset_cold_settle_temp_f, mode=mode)
+            self._onset_cold_settle_f = next_cold_settle_f(cold.onset_cold_settle_f, yday)
             controller.set_onset_cold_settle(self._onset_cold_settle_f)
             self._warm_pulse_on, _ = decide_warm_pulse(onset_records(self.repo), yday)
             controller.set_warm_pulse_arm(self._warm_pulse_on)
@@ -641,6 +642,23 @@ class LiveDashboardDaemon:
             from sleepctl.learning.wake_causation import awakening_precursor_profile
             self._precursor_profile = awakening_precursor_profile(self.repo)
             controller.set_precursor_profile(self._precursor_profile)
+            # Wake prevention: the warm dose each pre-empt episode draws (learned from the
+            # acted episodes' outcomes), and this sleeper's recurring wake windows, which the
+            # pre-empt now warms ahead of by the bed's reach time plus the skin lag. The report
+            # was computed for the dashboard but never handed to the controller.
+            try:
+                from sleepctl.learning.prevention import dose_policy
+                controller.preempt_dose_policy = dose_policy(
+                    self.repo.conn, list(getattr(self.cfg.tunables, "preempt_dose_ladder_f",
+                                                 [0.5, 1.0, 1.5])))
+            except Exception as exc:
+                self._skip("prevention dose policy", exc)
+            try:
+                from sleepctl.analysis.wake_patterns import wake_analysis_report
+                controller.set_wake_window_report(
+                    wake_analysis_report(self.repo, cfg=self.cfg).get("recurring_windows"))
+            except Exception as exc:
+                self._skip("recurring wake windows", exc)
             # Staging personalisation: wake threshold from declared awakenings, stage
             # transitions from this user's own nights (both learn-only until enough data).
             try:
@@ -2179,6 +2197,13 @@ class LiveDashboardDaemon:
         """Track the Hub's water-side device level vs target; warn when it stalls."""
         self.thermal.record(now, frame.target_level, frame.device_level)
         th = self.thermal.status(now)
+        # The guardrail folds a stalled device into its trajectory checks (a warning, never a
+        # hold). It was never handed the reading, so the check could not run.
+        try:
+            self.cycle.controller.set_thermal_health_status(
+                th if self._driving_the_bed() else None)
+        except Exception:
+            pass
         if th.state != self._thermal_state:
             # Outside a session nothing of ours is being followed (idle_pod_writes=False), and
             # while a manual level is honoured the device is following the user, not us.
@@ -2247,7 +2272,7 @@ class LiveDashboardDaemon:
                       "eight_sensors": getattr(self.client, "sensor_inventory", None),
                       "bed_presence": frame.presence if frame else None,
                       "dry_run": self.dry_run, "session_mode": self.session_mode,
-                      # True once the Pod refused an alarm WRITE (subscription-gated). Published
+                      # True once the Pod refused an alarm WRITE (402/403). Published
                       # so /diag, the health branch and the preflight can all say plainly that
                       # vibration is unavailable and the wake is running on light + warmth.
                       "alarm_write_denied": bool(getattr(self, "_alarm_write_denied", False)),
@@ -2317,17 +2342,11 @@ class LiveDashboardDaemon:
                       # Verity is the only source of stage/HR/movement. Feeds health_monitor's
                       # `cardiac_sensor_lost` alert.
                       "cardiac_age_s": self._cardiac_age_s(),
-                      # Bed presence drives the phone supplement: in_bed -> the phone feed is
-                      # fused; out of bed -> it's ignored automatically.
-                      "bed_presence": frame.presence if frame is not None else None,
                       "phone_fused": self._phone_fused,
                       # "estimated" => the sleep stage steering the controller was DERIVED from an
                       # external HR sensor's vitals (no Pod stage); "sensor" => a real device stage.
                       "stage_source": (decision.log_payload or {}).get("stage_source")
                       if decision else None,
-                      # tonight's n-of-1 thermal dose-response arm (None when the trial is off,
-                      # the night is ineligible, or it was skipped to avoid confounding a sham night)
-                      "thermal_trial": self.thermal_trial_arm,
                       "wake_action": (decision.log_payload or {}).get("wake_action")
                       if decision else None},
         }
@@ -2929,9 +2948,9 @@ class LiveDashboardDaemon:
         return self._start_light_dose("alarm", manual=True, now=now)
 
     # ------------------------------------------------------------------ phone alarm
-    # The Pod's vibration is refused on this account, the web push is a single buzz, and a
-    # warming bed is easily slept through -- so the phone rings (ntfy / Pushover, see
-    # app.phone_alarm) until "I'm awake". Every call is best-effort: nothing here may raise into
+    # A backup to the bed's vibration (which rings at the smart-wake moment, _tend_pod_ring):
+    # the phone rings (ntfy / Pushover, see app.phone_alarm) until "I'm awake", when it is
+    # configured. Every call is best-effort: nothing here may raise into
     # the control loop, and the network runs on the alarm's own thread.
     #: One run per night: which night (and which nap) already rang, persisted in settings_kv so
     #: a restart or a calendar alarm re-armed after "I'm awake" cannot ring the same morning twice.
@@ -3315,9 +3334,8 @@ class LiveDashboardDaemon:
         if st and st.lower() not in ("awake", "unknown"):
             self._wake_last_stage = st
 
-        # Push the wake to the phone the moment the orchestrator commits to it. The Pod's
-        # vibration alarm is subscription-gated (403), so without this the wake is the thermal
-        # ramp alone -- silent, and easily slept through. Best-effort and idempotent per night:
+        # Push the wake to the phone the moment the orchestrator commits to it, alongside the
+        # bed's vibration (_tend_pod_ring) and the lights. Best-effort and idempotent per night:
         # a push failure must never disturb the control loop that owns the ramp itself.
         if la.get("should_wake"):
             mins_early = None
@@ -3504,8 +3522,8 @@ class LiveDashboardDaemon:
                             self.cycle.mark_alarm_sent()   # stop re-offering a refused write
                             self._emit_event(
                                 "alert", "warn", "alarm_write_denied",
-                                "The Pod refused the alarm write (subscription-gated). Vibration "
-                                "is unavailable; waking via the thermal ramp + dawn light only.",
+                                "The Pod refused the alarm write. Vibration is unavailable until "
+                                "it accepts one again; waking via the thermal ramp + lights only.",
                                 {"error": msg[:300]})
                         self._skip("wake alarm programming", exc,
                                    note=("server refused (subscription) — falling back to thermal "

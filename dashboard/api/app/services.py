@@ -637,6 +637,14 @@ def _hhmm_min(m: int) -> str:
     return f"{int(m) // 60:02d}:{int(m) % 60:02d}"
 
 
+def _prevention_summary(repo) -> dict:
+    try:
+        from sleepctl.learning.prevention import summary
+        return summary(repo.conn)
+    except Exception:
+        return {}
+
+
 def preemption_status(repo) -> dict:
     """Live predictive-pre-emption state for the Tonight page."""
     rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
@@ -667,6 +675,8 @@ def preemption_status(repo) -> dict:
         "precursor_reasons": pre.get("precursor_reasons", []),
         "recurring_wake_times": recurring,
         "precool_efficacy": efficacy,
+        # Wake prevention: acted vs withheld episodes, the learned dose, the trigger's reach.
+        "prevention": _prevention_summary(repo),
         # In-night architecture steering ("nudge me deeper"): live maneuver + how far off the
         # ideal deep curve we are, plus the learned per-maneuver deepen/wake rates.
         "steering": {
