@@ -10,7 +10,8 @@ Device facts honored here:
   controller's calibration (see ``controller/thermal.py``).
 - Biometrics arrive with latency; we stamp ``data_age_seconds`` from the last successful
   update so the controller can refuse to act on stale data.
-- Silence: alarms are programmed thermal-only (vibration disabled) by default.
+- Silence: audio is never enabled. The smart wake vibrates (``set_wake_alarm``);
+  ``set_thermal_alarm`` is the older thermal-only path.
 """
 
 from __future__ import annotations

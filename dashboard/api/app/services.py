@@ -3848,11 +3848,11 @@ def cbti_advice(repo, nights_back: int = 21) -> dict:
 
 
 # --------------------------------------------------------------- smart-wake push delivery
-# The Pod's vibration alarm is subscription-gated: the write returns 403 and no client can work
-# around that, so the wake had degraded to the thermal ramp alone (Hue is not configured here) --
-# which is why a phone alarm beat it. Web Push is the one wake channel Eight Sleep cannot gate, and
-# the whole stack (VAPID signing, subscriptions, delivery, stale-subscription pruning) already
-# existed for critical alerts; it had simply never been given keys. This is the wake-side hook.
+# A second wake channel beside the bed. The Pod's vibration alarm works (verified on the bed
+# 2026-12-01) and the controller rings it at the smart-wake moment, with the lights and warmth;
+# this push reaches the phone too, and is the fallback if Eight Sleep ever refuses the alarm write.
+# The whole stack (VAPID signing, subscriptions, delivery, stale-subscription pruning) already
+# existed for critical alerts. This is the wake-side hook.
 _WAKE_PUSH_SENT_KEY = "wake_push_last_sent"
 
 

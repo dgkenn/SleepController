@@ -6,7 +6,7 @@ interface NightCardProps {
 }
 
 const NO_PHYSIOLOGY_MSG =
-  'No HR/HRV/stage data — Pod subscription-gated; connect the iPhone motion sensor (Admin → Phone Sensor).';
+  "No HR/HRV/stage data — the Pod or the watch didn't report it for this period.";
 
 function fmtMin(min: number | null | undefined) {
   if (min == null) return '—';
@@ -31,8 +31,8 @@ export default function NightCard({ night, compact = false }: NightCardProps) {
   const scoreColor =
     score >= 80 ? 'text-success' : score >= 60 ? 'text-warning' : 'text-danger';
 
-  // Physiology (deep/REM/HRV) is Pod-subscription-gated; when all three are absent, show an
-  // explicit message instead of letting the individual stats read as measured zeros.
+  // Physiology (deep/REM/HRV) is missing when the Pod or the watch didn't report it; when all
+  // three are absent, show an explicit message instead of letting the stats read as zeros.
   const noPhysiology = night.deep_min == null && night.rem_min == null && night.avg_hrv == null;
 
   return (

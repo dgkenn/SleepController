@@ -36,7 +36,7 @@ _PHONE = {"enabled": True, "backend": "ntfy", "ntfy": {"topic": "sleepctl-x"}, "
 
 
 def test_a_warming_bed_alone_is_a_failure(monkeypatch):
-    """Vibration subscription-gated and no light configured: the whole wake system is a bed
+    """Vibration alarm refused and no light configured: the whole wake system is a bed
     that gets warm, and this user needs silence and works clinical shifts."""
     r = _run(monkeypatch, denied=True, hue=_NO_HUE, plug=_NO_PLUG)
     assert r["status"] == "fail"
@@ -47,7 +47,7 @@ def test_vibration_gone_but_a_dawn_light_configured_is_only_a_warning(monkeypatc
     r = _run(monkeypatch, denied=True, hue=_HUE, plug=_NO_PLUG)
     assert r["status"] == "warn"
     assert "dawn light" in r["detail"]
-    assert "Pod vibration (subscription-gated)" in r["detail"]
+    assert "Pod vibration (alarm write refused)" in r["detail"]
 
 
 def test_everything_available_is_ok(monkeypatch):

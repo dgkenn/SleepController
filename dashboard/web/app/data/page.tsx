@@ -47,12 +47,13 @@ function DataContent() {
     hrv: s.hrv,
   }));
 
-  // HR/HRV are Pod-physiology-gated (e.g. subscription-gated) -- bed temp always comes from the
-  // thermal side and is unaffected. Don't let an all-null series render as a flat "0" line.
+  // HR/HRV can be missing when neither the Pod nor the watch reported them -- bed temp always
+  // comes from the thermal side and is unaffected. Don't let an all-null series render as a flat
+  // "0" line.
   const hasHr = chartData.some((d) => d.hr != null);
   const hasHrv = chartData.some((d) => d.hrv != null);
   const NO_PHYSIOLOGY_MSG =
-    'No HR/HRV/stage data — Pod subscription-gated; connect the iPhone motion sensor (Admin → Phone Sensor).';
+    "No HR/HRV/stage data — the Pod or the watch didn't report it for this period.";
 
   return (
     <div className="flex flex-col min-h-screen">
