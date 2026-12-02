@@ -72,3 +72,19 @@ def test_the_upload_endpoint_takes_the_zip_and_refuses_anything_else(auth_client
     os.remove(started[0])
     bad = auth_client.post("/apple/export", content=b"hello", headers={"Content-Type": "application/zip"})
     assert bad.status_code == 400
+
+
+def test_wrist_temperature_is_stored_in_celsius_from_either_route(conn, tmp_path):
+    import zipfile as _zf
+    from app import apple_health
+    xml = XML.replace("</HealthData>",
+        ' <Record type="HKQuantityTypeIdentifierAppleSleepingWristTemperature" sourceName="W" '
+        'unit="degF" startDate="2026-11-21 00:30:00 -0500" endDate="2026-11-21 06:30:00 -0500" '
+        'value="95.9"/>\n</HealthData>')
+    p = tmp_path / "e2.zip"
+    with _zf.ZipFile(p, "w") as z:
+        z.writestr("apple_health_export/export.xml", xml)
+    apple_export.import_export(conn, str(p), consensus=False)
+    v = conn.execute("SELECT value FROM apple_health WHERE metric='apple_sleeping_wrist_temperature'").fetchone()[0]
+    assert abs(v - 35.5) < 0.05
+    assert apple_health.celsius(35.4, "degC") == 35.4 and abs(apple_health.celsius(96.0, None) - 35.556) < 0.01

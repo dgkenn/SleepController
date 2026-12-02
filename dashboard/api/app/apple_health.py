@@ -92,6 +92,19 @@ def _stage(value: Any) -> Optional[str]:
     return _STAGES.get(str(value or "").strip().lower())
 
 
+_TEMP_METRICS = {"apple_sleeping_wrist_temperature", "sleeping_wrist_temperature"}
+
+
+def celsius(value: float, units) -> float:
+    """Wrist temperature in degrees C whatever unit it came in. Health Auto Export sends degC; the
+    full Health export sends the phone's display unit (degF here, ~95-96). Mixing them put two
+    scales into the per-night baseline the recovery score's strain flag is judged against."""
+    u = str(units or "").lower().replace("\u00b0", "")
+    if "f" in u and "c" not in u or value > 50.0:
+        return round((value - 32.0) * 5.0 / 9.0, 3)
+    return value
+
+
 def ingest(conn: sqlite3.Connection, payload: dict) -> dict:
     data = payload.get("data", payload) if isinstance(payload, dict) else {}
     metrics = data.get("metrics") if isinstance(data, dict) else None
@@ -130,6 +143,8 @@ def ingest(conn: sqlite3.Connection, payload: dict) -> dict:
             if ts is None or val is None:
                 skipped += 1
                 continue
+            if name in _TEMP_METRICS:
+                val = celsius(val, units)
             extra = {k: _get(p, k) for k in ("min", "max", "source")}
             extra = {k: v for k, v in extra.items() if v is not None}
             if units:

@@ -162,10 +162,16 @@ def import_export(conn, path: str, consensus: bool = True) -> dict:
             continue
         if metric == "blood_oxygen_saturation" and val <= 1.0:
             val *= 100.0                       # Health stores SpO2 as a fraction
-        extra = {"source": (r.get("sourceName") or "")[:80], "units": r.get("unit"),
+        units = r.get("unit")
+        if metric == "apple_sleeping_wrist_temperature":
+            from app.apple_health import celsius
+            val, units = celsius(val, units), "degC"
+        extra = {"source": (r.get("sourceName") or "")[:80], "units": units,
                  "via": "apple_export"}
+        # Upsert: a re-import corrects values an older importer stored differently (units).
         conn.execute("INSERT INTO apple_health (ts, metric, value, extra, received) VALUES (?,?,?,?,?) "
-                     "ON CONFLICT(ts, metric) DO NOTHING", (ts, metric, val, json.dumps(extra), received))
+                     "ON CONFLICT(ts, metric) DO UPDATE SET value=excluded.value, extra=excluded.extra",
+                     (ts, metric, val, json.dumps(extra), received))
         points[metric] = points.get(metric, 0) + 1
         if sum(points.values()) % 20000 == 0:
             conn.commit()

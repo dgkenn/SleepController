@@ -294,3 +294,10 @@ def test_autosleep_samples_are_their_own_rater(repo):
 
 def _u2(t):
     return t.astimezone(timezone.utc).isoformat()
+
+
+def test_sleepwave_is_a_known_gated_rater():
+    from sleepctl.learning import wearable_consensus as wc
+    assert wc.source_kind("Sleepwave") == "sleepwave"
+    assert "sleepwave" in wc.REFERENCES and "sleepwave" in wc.GATED
+    assert wc.PRIOR_DIAG["sleepwave"] < wc.PRIOR_DIAG["autosleep"]

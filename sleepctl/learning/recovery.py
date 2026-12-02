@@ -148,7 +148,9 @@ def night_outcomes(conn, lo: float, hi: float) -> Optional[dict]:
                                         final + 18 * 3600)]
     resp = [v for _, v in _health_values(conn, "respiratory_rate", onset, final)]
     spo2 = [v for _, v in _health_values(conn, "blood_oxygen_saturation", onset, final)]
-    # Apple writes one sleeping wrist-temperature value per night (a deviation, in degrees C)
+    # Apple writes one sleeping wrist-temperature value per night: ABSOLUTE skin temperature, in
+    # degrees C as stored (the importers convert degF). The strain flag judges it against this
+    # sleeper's own baseline (robust z over nights), so the absolute level does not matter.
     wt = [v for _, v in _health_values(conn, "apple_sleeping_wrist_temperature",
                                        onset - 3600, final + 12 * 3600)]
     return {"deep_min": round(deep, 1), "rem_min": round(rem, 1), "light_min": round(core, 1),
