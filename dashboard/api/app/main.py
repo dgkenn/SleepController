@@ -59,9 +59,17 @@ def _startup() -> None:
     # The HDS watch app's own port (3476), so "192.168.1.163" alone works in the watch app too.
     try:
         from app import hds_port
-        hds_port.start(lambda data: hds_reading(get_repo(), data))
+        _hds_repo = get_repo()          # one connection for the listener, not one per reading
+        hds_port.start(lambda data: hds_reading(_hds_repo, data))
     except Exception as exc:
         print(f"HDS port skipped: {exc}", flush=True)
+    # Remote command channel (whitelisted commands from the repo's `control` branch).
+    try:
+        from app import control_channel
+        _ctl_repo = get_repo()
+        control_channel.start(lambda: _ctl_repo.conn)
+    except Exception as exc:
+        print(f"control channel skipped: {exc}", flush=True)
 
 
 def repo_dep():

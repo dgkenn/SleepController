@@ -375,6 +375,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "wearable": _wearable_block(repo, run_dir),
         "controller": _controller_block(repo),
         "wake_light": _wake_light_block(repo),
+        "control": _control_block(repo),
         "phone_alarm": _phone_alarm_block(repo),
         "apple_health": _apple_health_block(repo),
         "pod_raw": _pod_raw_block(repo),
@@ -459,6 +460,16 @@ def _mesa_block(run_dir: str | None) -> dict | None:
             "transfer_gb", "gb_downloaded", "error", "last_error", "updated", "started",
             "finished", "scores", "verdict", "participants")
     return {k: st.get(k) for k in keep if k in st}
+
+
+def _control_block(repo) -> dict:
+    """The GitHub command channel: last poll and the last replies (ids, commands, ok, short
+    detail -- no payload values)."""
+    try:
+        from app import control_channel
+        return control_channel.public_block(repo.conn)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
 
 
 def _wake_light_block(repo) -> dict:
