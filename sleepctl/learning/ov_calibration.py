@@ -145,13 +145,23 @@ def _replayed(conn, night_date: str, epochs: Dict[float, str], replay=None) -> D
 
 
 def _pairs(probs: Dict[float, list], epochs: Dict[float, str]):
+    """Pair each labelled epoch with the replayed epoch nearest in time (within 30 s): the
+    replay's grid and Apple's may be offset by any number of seconds (a cached replay from the
+    comparison grid, a different first segment)."""
+    import bisect
+    keys = sorted(probs)
     P, y = [], []
     for t, lab in epochs.items():
-        p = probs.get(t)
-        if p is None:
-            p = probs.get(t - 30.0) or probs.get(t + 30.0)   # grids may be a step apart
-        if p is not None and lab in ("awake", "light", "deep", "rem"):
-            P.append(p)
+        if lab not in ("awake", "light", "deep", "rem") or not keys:
+            continue
+        i = bisect.bisect_left(keys, t)
+        best = None
+        for j in (i - 1, i):
+            if 0 <= j < len(keys) and abs(keys[j] - t) < 30.0:
+                if best is None or abs(keys[j] - t) < abs(best - t):
+                    best = keys[j]
+        if best is not None:
+            P.append(probs[best])
             y.append(lab)
     return P, y
 
