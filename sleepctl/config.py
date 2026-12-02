@@ -206,6 +206,9 @@ class Tunables:
     #: bed SURFACE otherwise winds the water down to the device minimum; see
     #: SleepController._apply_session_bounds).
     induction_floor_drop_f: float = 2.0
+    #: Minutes of a positively EMPTY bed after the wake time that end the night, whatever the
+    #: wearable says (it usually stops streaming once the sleeper is up).
+    morning_empty_end_min: float = 15.0
     #: How far above the measured NEUTRAL a maintenance target may be clamped to, when that is
     #: warmer than the comfort sweep's own warm edge.
     #:

@@ -71,3 +71,19 @@ def test_a_cold_awakening_lifts_tonights_floor_to_neutral():
     c2._last_target_f = neutral + 2.0              # already warm: not read as cold
     c2._note_cold_awakening()
     assert c2.session_floor_f is None
+
+
+def test_an_empty_bed_after_the_wake_time_ends_the_night_even_with_stale_data():
+    """2026-12-02: up at ~07:10, Watch stopped, the session sat in WAKE_RECOVERY at 08:40."""
+    c = _ctrl()
+    t0 = datetime(2026, 12, 2, 7, 20)
+    wake = datetime(2026, 12, 2, 7, 0)
+    ctx = ContextRecord(date="2026-12-01", required_wake_time=wake)
+    c.sm.state = ControllerState.WAKE_RECOVERY
+    c._sleep_onset_time = datetime(2026, 12, 1, 22, 30)
+    for k in range(0, 20):
+        ts = t0 + timedelta(minutes=k)
+        f = SensorFrame(timestamp=ts, stage=SleepStage.UNKNOWN, presence=False,
+                        data_age_seconds=3000.0)                 # wearable long gone
+        c.decide(f, ctx, [], ts)
+    assert c.sm.state is ControllerState.IDLE

@@ -833,6 +833,27 @@ class SleepController:
             # A detector fault must never take the control loop down with it.
             pass
 
+        # --- MORNING: the bed is empty after the wake time -> the night is over -------------
+        # The bed-exit rule above needs wearable evidence, and the stale-data hold below fires
+        # once the Watch stops streaming -- so on 2026-12-02 the session sat in WAKE_RECOVERY
+        # at 08:40, 90 min after the user got up, still holding a manual 80 F and with the
+        # morning rollup unrun. A Pod that positively reads the bed EMPTY for
+        # ``morning_empty_end_min`` after the wake time ends it.
+        try:
+            if (self.sm.state is not ControllerState.IDLE and frame.presence is False
+                    and required_wake is not None and now >= required_wake):
+                since = getattr(self, "_morning_empty_since", None)
+                if since is None or since > now:
+                    self._morning_empty_since = since = now
+                need = float(getattr(cfg.tunables, "morning_empty_end_min", 15.0) or 15.0)
+                if (now - since).total_seconds() / 60.0 >= need:
+                    self._morning_empty_since = None
+                    self._reset_bed_session("bed empty after the wake time")
+            else:
+                self._morning_empty_since = None
+        except Exception:
+            self._morning_empty_since = None
+
         # --- MID-NIGHT BED EXIT: pause the night, keep everything, resume on return ----------
         paused = self._track_night_pause(frame, now, required_wake, wake_window_open)
         if paused is not None:
