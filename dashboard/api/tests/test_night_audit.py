@@ -27,3 +27,14 @@ def test_public_snapshot_withholds_the_staging_plausibility_detail():
          "remedy": None}])
     assert "18.5" not in str(out[0]) and out[0]["status"] == "warn"
     assert out[1]["detail"] == "commit x"
+
+
+def test_staging_refit_is_token_gated(monkeypatch):
+    monkeypatch.setenv("DIAG_TOKEN", "t0ken-for-tests")
+    import app.apple_health as ah
+    monkeypatch.setattr(ah, "kick_consensus", lambda force=False: "started")
+    from app.main import app
+    c = TestClient(app)
+    assert c.post("/diag/action/staging-refit").status_code == 404
+    r = c.post("/diag/action/staging-refit", headers={"X-Diag-Token": "t0ken-for-tests"})
+    assert r.status_code == 200 and r.json()["consensus"] == "started"

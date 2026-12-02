@@ -1730,6 +1730,16 @@ def diag_night(request: Request, date: str = "", token: str = "", repo=Depends(r
     return night_audit(repo.conn, nd)
 
 
+@app.post("/diag/action/staging-refit")
+def diag_staging_refit(request: Request, token: str = ""):
+    """Run the morning staging pass now (consensus + live-stager re-tuning) in the background.
+    Token-gated like /diag. Returns at once; results show in the health snapshot."""
+    if not _diag_token_ok(request, token):
+        raise HTTPException(404, "not found")
+    from app.apple_health import kick_consensus
+    return {"ok": True, "consensus": kick_consensus(force=True)}
+
+
 @app.get("/diag/thermal-samples")
 def diag_thermal_samples(token: str = "", limit: int = 500, repo=Depends(repo_dep)):
     """Remote pull of the timestamped thermal-response dataset (bed actively heating/cooling),
