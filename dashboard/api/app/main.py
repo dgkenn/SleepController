@@ -506,11 +506,6 @@ def wake_test(repo=Depends(repo_dep), user: str = AuthDep):
     return _enqueue(repo, "wake_test")
 
 
-@app.get("/wake/light/discover")
-def hue_discover(user: str = AuthDep):
-    return services.hue_discover()
-
-
 @app.post("/wake/light/pair")
 def hue_pair(body: HuePairBody, repo=Depends(repo_dep), user: str = AuthDep):
     """Press the Hue bridge link button first, then call this to create + store a token."""
@@ -1525,11 +1520,6 @@ def experiment_create(body: ExperimentBody, repo=Depends(repo_dep), user: str = 
 def experiment_templates(repo=Depends(repo_dep), user: str = AuthDep):
     """Curated one-tap n-of-1 templates, each with an a-priori power estimate."""
     return services.experiment_templates(repo)
-
-
-@app.post("/experiments/from-template/{key}")
-def experiment_from_template(key: str, repo=Depends(repo_dep), user: str = AuthDep):
-    return services.experiment_from_template(repo, key)
 
 
 @app.get("/experiments/{exp_id}/analyze")

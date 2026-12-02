@@ -111,13 +111,13 @@ testable without hardware. Device access is staged across non-invasive data tier
 **Adapter-tier strategy.** Every data source implements the same `PodSensorSource`
 interface, so data fidelity can improve **without any controller change**:
 
-- **Tier 0 — cloud `intervals`** (`EightSleepCloudSource`, via the `pyEight` OAuth2
+- **Tier 0 — cloud `intervals`** (`EightSleepClient`, via the `pyEight` OAuth2
   library): minute-level HR/HRV/breath/movement/stage, cloud-delivered with latency.
   Always available, zero device contact, cannot brick anything. Ships today.
-- **Tier 1 — non-invasive raw capture** (`RawCaptureSource`): redirect the Pod's own
+- **Tier 1 — non-invasive raw capture** (`RawCaptureSource`, stub since removed): redirect the Pod's own
   upload to `raw-api-upload.8slp.net` to a local capture server. No device modification,
   fully reversible. Go/no-go is TLS cert pinning (see `recon/mitm_probe.md`).
-- **Tier 2 — on-device root** (`LocalFrankSource`): Frank local API + STM32 USART raw
+- **Tier 2 — on-device root** (`LocalFrankSource`, stub since removed): Frank local API + STM32 USART raw
   tap. **Last resort, triple-gated** (necessity → proven reversibility → minimality);
   ships as a gated stub. See `recon/pod2_teardown.md`.
 

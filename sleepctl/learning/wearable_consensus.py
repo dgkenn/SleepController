@@ -643,10 +643,6 @@ def _earned_gate(assembled: Sequence[dict], src: str) -> dict:
             "needs": f"{OV_MIN_NIGHTS} nights at kappa >= {OV_MIN_KAPPA}, below {ECHO_KAPPA}"}
 
 
-def _openvitals_gate(assembled: Sequence[dict]) -> dict:
-    return _earned_gate(assembled, "openvitals")
-
-
 def consensus_epochs(conn, night_date: str) -> List[Tuple[float, float, str]]:
     """``(epoch_unix, epoch_s, stage)`` -- the calibration's reference loader (``epochs_fn``)."""
     try:

@@ -748,8 +748,7 @@ SleepController/
 ├── sleepctl/                    # Python engine (installed as a package)
 │   ├── adapters/                # PodSensorSource implementations
 │   │   ├── eightsleep_cloud.py  # Tier 0: pyEight cloud intervals
-│   │   ├── raw_capture.py       # Tier 1: redirected raw stream
-│   │   ├── local_frank.py       # Tier 2: gated on-device stub
+│   │   │                        #   (Tier 1 raw_capture / Tier 2 local_frank stubs removed)
 │   │   ├── simulator.py         # Offline deterministic simulator
 │   │   ├── calendar.py          # Google Calendar → ContextRecord
 │   │   └── weather.py           # OpenMeteo ambient fallback

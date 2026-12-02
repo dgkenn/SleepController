@@ -132,13 +132,6 @@ def _has_water(client) -> Optional[bool]:
         return None
 
 
-def _is_simulated(client) -> bool:
-    try:
-        return bool(client.device_status().get("simulated"))
-    except Exception:
-        return False
-
-
 class _Battery:
     def __init__(self, client, mode: str, dry_run: bool,
                  on_progress: Optional[ProgressCb], cancelled: Optional[CancelCb]):

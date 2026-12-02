@@ -105,10 +105,6 @@ def assign_arm(repo, exp_id: int, date: str) -> Optional[str]:
     return slot
 
 
-def _metric_by_date(repo, metric: str, dates: List[str]) -> dict:
-    return _measured(repo, metric, dates)[0]
-
-
 def _measured(repo, metric: str, dates: List[str]) -> tuple:
     """``({date: value}, measured_by)``. Apple's independent measurement (learning.recovery)
     when it covers EVERY scored night -- an arm comparison must not mix two instruments --

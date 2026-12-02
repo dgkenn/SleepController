@@ -19,7 +19,6 @@ import asyncio
 from datetime import datetime
 from typing import Optional
 
-from sleepctl.adapters.base import PodSensorSource, ThermalActuator
 from sleepctl.models import NightSummary, SensorFrame, SleepStage
 
 
@@ -589,46 +588,3 @@ class EightSleepClient:
             ],
             "note": "Validate against Pod 2 with `sleepctl calibrate`; degrade on missing fields.",
         }
-
-
-# --------------------------------------------------------------------------------------
-# Thin synchronous ABC wrappers for the offline/sync Runtime path. These are convenience
-# shims; the live daemon (loop/live.py) uses the async EightSleepClient directly.
-# --------------------------------------------------------------------------------------
-
-
-class EightSleepCloudSource(PodSensorSource):
-    def __init__(self, client: EightSleepClient) -> None:
-        self.client = client
-
-    def read_frame(self) -> SensorFrame:  # pragma: no cover - requires live device
-        return self.client.read_frame()
-
-    def fetch_night_summary(self, date: str) -> NightSummary:  # pragma: no cover
-        return NightSummary(date=date)
-
-    def capabilities(self) -> dict:
-        return self.client.capabilities()
-
-
-class EightSleepCloudActuator(ThermalActuator):
-    """Sync ABC shim. Live actuation is async via EightSleepClient.set_heating_level."""
-
-    def __init__(self, client: EightSleepClient) -> None:
-        self.client = client
-        self._last = 0
-
-    def set_level(self, level: int, duration_s: int = 0) -> None:  # pragma: no cover
-        raise RuntimeError(
-            "Use the async EightSleepClient.set_heating_level via LiveDaemon; the sync "
-            "actuator shim cannot drive the async pyEight API."
-        )
-
-    def set_smart_level(self, level: int, stage: str) -> None:  # pragma: no cover
-        raise RuntimeError("Use the async EightSleepClient.set_smart_level via LiveDaemon.")
-
-    def set_alarm(self, time, vibration: int, thermal_level: int) -> None:  # pragma: no cover
-        raise RuntimeError("Use the async EightSleepClient.set_thermal_alarm via LiveDaemon.")
-
-    def get_current_level(self) -> int:  # pragma: no cover
-        return self.client.get_current_level()

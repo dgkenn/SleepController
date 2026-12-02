@@ -804,11 +804,6 @@ def experiment_templates(repo) -> dict:
     return {"templates": out}
 
 
-def experiment_from_template(repo, key: str, period=None, washout=None) -> dict:
-    from sleepctl.experiment_templates import create_from_template
-    return create_from_template(repo, key, period=period, washout=washout)
-
-
 def experiment_analyze(repo, exp_id: int) -> dict:
     from sleepctl.experiments import analyze_experiment, get_experiment
     exp = get_experiment(repo, exp_id)
@@ -1319,11 +1314,6 @@ def hue_config_update(repo, values: dict) -> dict:
                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_json.dumps(cur),))
     repo.conn.commit()
     return hue_config_view(repo)
-
-
-def hue_discover() -> dict:
-    from sleepctl.adapters import hue
-    return {"bridges": hue.discover_bridges()}
 
 
 def hue_pair(repo, bridge_ip: str | None = None) -> dict:
