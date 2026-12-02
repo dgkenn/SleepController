@@ -114,6 +114,52 @@ def _autonomic_override(auto, stage, conf, frame, recent, t, minutes_since_onset
     return None
 
 
+_LIVE_OV = None
+
+
+def live_openvitals():
+    """The process-wide live OpenVitals stager (``ml.openvitals.live``), or None when the model
+    or onnxruntime is unavailable."""
+    global _LIVE_OV
+    if _LIVE_OV is None:
+        try:
+            from sleepctl.ml import openvitals as _ov
+            if not _ov.available():
+                return None
+            from sleepctl.ml.openvitals.live import LiveOpenVitals
+            _LIVE_OV = LiveOpenVitals()
+        except Exception:
+            return None
+    return _LIVE_OV
+
+
+def _openvitals_estimate(frame, cfg):
+    """OpenVitals on the night so far (the daemon attaches ``hr_night`` + ``night_start_unix``).
+    Returns ``(SleepStage, conf, "openvitals")`` or None to fall through to the older stager."""
+    t = cfg.tunables
+    if str(getattr(t, "live_stager", "openvitals")).lower() != "openvitals":
+        return None
+    hr = getattr(frame, "hr_night", None)
+    start = getattr(frame, "night_start_unix", None)
+    ts = getattr(frame, "timestamp", None)
+    if not hr or start is None or ts is None:
+        return None
+    stager = live_openvitals()
+    if stager is None:
+        return None
+    try:
+        res = stager.predict(hr, float(start), ts.timestamp())
+    except Exception:
+        return None
+    if res is None:
+        return None
+    label, conf, _ = res
+    stage = _LABEL_TO_STAGE.get("wake" if label == "awake" else label)
+    if stage is None:
+        return None
+    return (stage, round(min(float(conf), getattr(t, "est_model_conf_cap", 0.7)), 3), "openvitals")
+
+
 def _get_stager():
     global _STAGER, _STAGER_LOADED
     if not _STAGER_LOADED:
@@ -264,6 +310,9 @@ def estimate_sleep_stage(frame, sleep_hr_base, recent, cfg, *,
     # message-timestamp ground truth on a real night, calling three of the misses REM.
     if _actigraphy_wake(frame, cfg):
         return (SleepStage.AWAKE, round(t.est_stage_max_conf, 3), "actigraphy_wake")
+    ov_est = _openvitals_estimate(frame, cfg)
+    if ov_est is not None:
+        return ov_est
     if getattr(t, "use_learned_stager", True):
         stager = _get_stager()
         if stager is not None:

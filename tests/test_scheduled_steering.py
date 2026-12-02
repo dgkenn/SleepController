@@ -39,15 +39,16 @@ def test_late_phase_warmth_ramps_in_over_the_last_three_hours():
     c, cfg = _ctl()
     wake = datetime(2026, 9, 26, 7, 0)
     assert c._phase_offset_f(wake - timedelta(minutes=200), wake, cfg) == 0.0
-    assert c._phase_offset_f(wake - timedelta(minutes=165), wake, cfg) == 0.25
-    assert c._phase_offset_f(wake - timedelta(minutes=60), wake, cfg) == 0.5
+    peak = cfg.tunables.late_phase_warm_f
+    assert c._phase_offset_f(wake - timedelta(minutes=165), wake, cfg) == round(peak / 2, 3)
+    assert c._phase_offset_f(wake - timedelta(minutes=60), wake, cfg) == peak
     assert c._phase_offset_f(wake + timedelta(minutes=5), wake, cfg) == 0.0
 
 
 def test_the_habitual_wake_anchors_it_when_no_alarm_is_set():
     c, cfg = _ctl()
     c.habitual_wake_min_of_day = 7 * 60
-    assert c._phase_offset_f(datetime(2026, 9, 26, 5, 0), None, cfg) == 0.5
+    assert c._phase_offset_f(datetime(2026, 9, 26, 5, 0), None, cfg) == cfg.tunables.late_phase_warm_f
     assert c._phase_offset_f(datetime(2026, 9, 26, 1, 0), None, cfg) == 0.0
     c._sleep_onset_time = None                       # not asleep: no schedule
     assert c._phase_offset_f(datetime(2026, 9, 26, 5, 0), None, cfg) == 0.0
@@ -58,8 +59,11 @@ def test_the_phase_moves_the_scheduled_neutral_and_the_settle():
     obj = NightObjective.OPTIMIZE
     c.thermal.phase_offset_f = 0.5
     assert c.thermal.target_for(ThermalIntent.NEUTRAL, obj, True) == 70.5
+    # rescue warmth and the phase warmth do not stack: the larger applies (THERMAL_SCHEDULE.md)
     assert c.thermal.target_for(ThermalIntent.SETTLE_COOL, obj, True,
-                                settle_nudge_f=0.5) == 71.0
+                                settle_nudge_f=0.5) == 70.5
+    assert c.thermal.target_for(ThermalIntent.SETTLE_COOL, obj, True,
+                                settle_nudge_f=1.5) == 71.5
 
 
 def test_after_a_quiet_spell_the_bed_returns_to_the_schedule_from_either_side():

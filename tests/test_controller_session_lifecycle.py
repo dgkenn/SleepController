@@ -378,7 +378,8 @@ def test_the_dst_fall_back_keeps_the_night_and_its_clocks():
         d = c.decide(f, ctx, recent[-30:], t)
         recent.append(f)
         recovery_ticks += d.state is ControllerState.WAKE_RECOVERY
-        assert c.session_floor_f == 69.5, t
+        # the user's 69.5 floor, raised to neutral after the 01:55 cold awakening (COLD RESCUE)
+        assert c.session_floor_f is not None and c.session_floor_f >= 69.5, t
         assert c._arch_deep_min == 60.0 and c._arch_rem_min == 40.0, t
     # wake_recovery_minutes (20) of REAL time, plus the stable streak -- not 80 minutes.
     assert recovery_ticks / 2.0 <= 25.0

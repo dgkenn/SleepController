@@ -722,6 +722,19 @@ def apple_shortcut_ingest(request: Request, payload: dict = Body(...), token: st
     return out
 
 
+@app.post("/apple/autosleep")
+def apple_autosleep_ingest(request: Request, payload: dict = Body(...), token: str | None = None,
+                           repo=Depends(repo_dep)):
+    """AutoSleep's morning totals from a Shortcut (its "Sleep Rings" / "Readiness" actions):
+    {"date", "rings": {...}, "readiness": {...}}. See docs/APPLE_WATCH.md."""
+    _bcg_auth(request, token)
+    from app import apple_health
+    out = apple_health.ingest_autosleep(repo.conn, payload)
+    apple_health.record_attempt(repo.conn, "/apple/autosleep", out if out.get("ok") else None,
+                                None if out.get("ok") else "bad payload")
+    return out
+
+
 @app.post("/apple/export")
 async def apple_export_upload(request: Request, token: str | None = None):
     """Apple Health's full export (export.zip from Health -> profile -> Export All Health Data),

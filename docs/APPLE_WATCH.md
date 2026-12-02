@@ -136,3 +136,22 @@ matrices). The health snapshot shows pooled agreement and the calibration state 
   whose 95% interval clears zero after 2+ cycles is written into the learned setpoints; no
   difference after 4 cycles keeps the setting. A hand-started experiment always takes priority.
   `SLEEPCTL_AUTO_EXPERIMENTS=0` turns it off.
+
+## 5. AutoSleep (free Shortcut, nightly totals only)
+
+AutoSleep writes only "asleep" / "in bed" to Apple Health and has no per-epoch export. Its
+Shortcuts actions return the night's totals, which is everything there is to get:
+
+1. Shortcuts → Automation → Time of Day (e.g. 09:00, daily) → Run Immediately.
+2. Add AutoSleep's **Sleep Rings** action, then its **Readiness** action.
+3. Add **Get Contents of URL**: POST `http://192.168.1.163:3000/api/apple/autosleep` (or the funnel
+   URL + `/api/apple/autosleep` when away). Request Body JSON:
+   - `rings` = Sleep Rings
+   - `readiness` = Readiness
+   - `date` = Current Date, formatted yyyy-MM-dd
+
+   Authentication is the same as for the other Shortcuts: append `?token=<ingest token>` to the
+   URL when the box asks for it.
+
+Stored in `autosleep_nights`, one row per night. AutoSleep's "Deep" is its own motion+HR rule and
+not N3, so it is used as a sleep/wake + summary rater only (docs/STAGING_GROUND_TRUTH.md).

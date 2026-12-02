@@ -1268,6 +1268,11 @@ class SleepController:
             if not bool(getattr(cfg.tunables, "settle_cooling_allowed", True)):
                 self._recovery_warm = max(
                     0.0, float(getattr(cfg.tunables, "wake_recovery_warm_f", 0.0) or 0.0))
+                # ...and the rest of THIS night stays at neutral or above. An awakening on a
+                # bed at or below neutral is read as a cold one (this user's are), and cold
+                # mostly breaks the REM-rich back of the night, when thermoregulation is weak
+                # (Okamoto-Mizuno 2012; Raymann 2008). docs/THERMAL_SCHEDULE.md.
+                self._note_cold_awakening()
         elif state is ControllerState.WAKE_WINDOW:
             # Multi-signal orchestrator: fuse the calibrated P(wake) with stage to catch a real
             # light-sleep moment early, run the thermal dawn, escalate vibration silently, and
@@ -2035,6 +2040,19 @@ class SleepController:
             "floor_f": getattr(self, "session_floor_f", None),
             "ceiling_f": getattr(self, "session_ceiling_f", None)}]
 
+    def _note_cold_awakening(self) -> None:
+        """An awakening on a bed at or below neutral counts as a cold one: tonight's floor rises
+        to neutral for the rest of the night (COLD RESCUE; docs/THERMAL_SCHEDULE.md)."""
+        try:
+            neutral = float(self.thermal.profile.neutral_f)
+            last = self._last_target_f
+            if (float(getattr(self, "_recovery_warm", 0.0) or 0.0) > 0.0 and last is not None
+                    and float(last) <= neutral + 0.05):
+                cur = getattr(self, "session_floor_f", None)
+                self.session_floor_f = neutral if cur is None else max(cur, neutral)
+        except Exception:
+            pass
+
     def _apply_session_bounds(self, state, target_f: float, level: int, intent=None):
         """Clamp a resolved target to the maintenance floor and tonight's user-implied bounds.
 
@@ -2049,6 +2067,18 @@ class SleepController:
         exempt because a cool stimulus after confirmed wake is its whole purpose."""
         try:
             in_window = state is ControllerState.WAKE_WINDOW
+            if state is ControllerState.INDUCTION:
+                # The induction cascade is closed-loop on the bed's SURFACE temperature, which a
+                # body keeps near 30 C whatever the water does -- so a cool phase never "arrives"
+                # and the command slides colder every tick. Replaying 2026-12-01 with onset never
+                # confirmed walked the water to 55 F (the device minimum) and held it there until
+                # the alarm. Induction keeps a short dip below the night floor and no more.
+                lo = (float(getattr(self.cfg.tunables, "maintenance_floor_f", 0.0) or 0.0)
+                      - float(getattr(self.cfg.tunables, "induction_floor_drop_f", 2.0) or 0.0))
+                if lo > 0 and target_f < lo:
+                    self._bounds_clamped = True
+                    return lo, self.thermal.to_level(lo)
+                return target_f, level
             if in_window:
                 if intent is ThermalIntent.WAKE_COLD_SNAP:
                     return target_f, level

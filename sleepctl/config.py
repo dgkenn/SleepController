@@ -202,6 +202,10 @@ class Tunables:
     # down -- and the user's standing complaint is being woken COLD. Nothing at night goes
     # below the best temperature ever measured on them.
     maintenance_floor_f: float = 69.0
+    #: Induction may dip this far below the night floor and no further (its closed loop on the
+    #: bed SURFACE otherwise winds the water down to the device minimum; see
+    #: SleepController._apply_session_bounds).
+    induction_floor_drop_f: float = 2.0
     #: How far above the measured NEUTRAL a maintenance target may be clamped to, when that is
     #: warmer than the comfort sweep's own warm edge.
     #:
@@ -231,7 +235,10 @@ class Tunables:
     #: This user's reported reason for waking is cold, and WAKE_RECOVERY resolved to SETTLE_COOL
     #: -- which, with settle cooling switched off, is exactly neutral. So the one moment the
     #: system knew they had woken, it did nothing at all about the stated cause.
-    wake_recovery_warm_f: float = 0.5
+    #: Cold-awakening response: this much above neutral while recovering (2026-12 thermal
+    #: review: +2 F, Raymann 2008 skin warming re-initiates sleep; this user rescued himself at
+    #: 80 F twice), and tonight's floor rises to neutral afterwards (controller COLD RESCUE).
+    wake_recovery_warm_f: float = 2.0
     #: ...and a PREDICTED awakening gets the same answer. The pre-empt resolved to SETTLE_COOL,
     #: whose target is neutral: on 2026-09-21 the detector pre-empted on 310 of 1,241
     #: maintenance ticks, and every one that fired while the bed sat warmer than neutral (REM
@@ -255,7 +262,10 @@ class Tunables:
     # at twice the early rate (1.5 vs 0.8 per hour, 09-18..09-21), the back of the night is
     # REM-rich and cold-vulnerable, the user's awakenings are cold ones, and mild skin warming
     # reduced early-morning wakefulness in Raymann 2008. Bounded by the comfort clamp.
-    late_phase_warm_f: float = 0.5
+    #: Raised 0.5 -> 1.0 F (2026-12 thermal review): neutral to +1 F in the last third is the
+    #: supported range (Raymann 2008); clearly warm late (Moyen 2024) added awakenings, so the
+    #: comfort clamp's warm allowance still caps it.
+    late_phase_warm_f: float = 1.0
     late_phase_before_wake_min: float = 180.0
     late_phase_ramp_min: float = 30.0
     # A manual temperature change from the phone is an instruction, not interference: hold the
@@ -507,6 +517,12 @@ class Tunables:
     # feed is genuinely coarse -- see the CV metrics in docs). HR-only by default so it works with the
     # Verity alone; the iPhone's motion keeps feeding the wake/arousal detectors separately.
     use_learned_stager: bool = True
+    #: The live stager. "openvitals": the vendored OpenVitals model run on the night so far
+    #: (ml.openvitals.live), personally re-tuned each morning against Apple's stages
+    #: (learning.ov_calibration); it falls back to the learned stager below whenever it has no
+    #: answer (under 20 min of night, no heart rate near now). "learned": the older stager only.
+    #: Measured 2026-12-01 vs Apple: OpenVitals live 0.42 kappa, the learned stager 0.24.
+    live_stager: str = "openvitals"
     stager_min_hr_samples: int = 5           # need at least this many recent HR samples to trust it
     est_model_conf_cap: float = 0.7          # cap the learned model's stage confidence
     # Feed a movement signal into the stager's HR+motion variant. Kept OFF -- for a MEASURED
@@ -728,6 +744,11 @@ class Tunables:
     # A proportional loop nudges the water temp to drive effective -> target.
     composite_bed_weight: float = 0.75   # ~25% of comfort attributed to exposed skin
     composite_feedback_gain: float = 0.6  # °F water step per °F effective error (slew-capped)
+    #: Close the loop on the measured bed temperature? Off: that reading is the cover under a
+    #: body (~84 F), not the water, so the loop always read "too warm" and pinned the water to
+    #: the floor, cancelling every warm maneuver (ThermalController.resolve). Targets go
+    #: straight to the water, bounded by slew, variability, comfort clamp and floors.
+    composite_feedback_enabled: bool = False
     # Actuation latency: minutes from a water-temp command until the bed meaningfully
     # responds. The control loop is latency-aware — it damps fresh corrections while the
     # previous command is still taking effect (prevents overshoot/oscillation), and

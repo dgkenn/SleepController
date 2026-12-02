@@ -49,6 +49,7 @@ def test_low_prevention_lengthens_lead():
 
 def test_thermal_loop_is_latency_aware_no_overshoot():
     cfg = AppConfig.default()
+    cfg.tunables.composite_feedback_enabled = True     # the damping belongs to the closed loop
     th = ThermalController(cfg)
     th.set_response_lag(12.0)
     t0 = datetime(2026, 6, 24, 1, 0)

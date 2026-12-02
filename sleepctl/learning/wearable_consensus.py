@@ -60,7 +60,11 @@ SOURCES = ("apple", "bevel", "autosleep", "openvitals", "eightsleep", "sleepwave
 #: The raters whose votes set the label our stager is calibrated against. OpenVitals
 #: (sleepctl.ml.openvitals: PSG-trained, heart-rate only, whole-night) is independent of Apple's
 #: algorithm and corrects its known deep-sleep under-call; ours never votes on its own label.
-REFERENCES = ("apple", "bevel", "autosleep", "openvitals", "eightsleep", "sleepwave")
+#: OpenVitals is NOT a reference any more: since 2026-12 it IS the live stager (ml.openvitals.live),
+#: so a label it votes on would be the target it is graded and re-tuned against -- circular. It
+#: and our older stager also share one input (the Watch's heart rate), so their errors are
+#: correlated and must never count as two independent votes (docs/STAGING_GROUND_TRUTH.md).
+REFERENCES = ("apple", "bevel", "autosleep", "eightsleep", "sleepwave")
 #: Raters with no independent PSG validation: they vote only after earning it on this sleeper's
 #: nights (see :func:`_earned_gate`). AutoSleep has no published validation and, in its "Apple
 #: sleep stages" mode, re-uses Apple's own stages; OpenVitals' accuracy is its author's benchmark.
@@ -708,6 +712,12 @@ def run(repo, **kw) -> dict:
         out["reference"] = {"error": repr(exc)[:200]}
     if report.get("n_nights", 0) > 0:
         out["calibration"] = calibrate(repo, **kw)
+    # Re-tune the live OpenVitals stager against Apple's stages (learning.ov_calibration).
+    try:
+        from sleepctl.learning.ov_calibration import calibrate as ov_calibrate
+        out["ov_live"] = ov_calibrate(repo.conn)
+    except Exception as exc:
+        out["ov_live"] = {"error": repr(exc)[:200]}
     return out
 
 
@@ -717,7 +727,9 @@ def run(repo, **kw) -> dict:
 TRUST_MIN_KAPPA = OV_MIN_KAPPA
 TRUST_MIN_NIGHTS = 3
 TRUST_WINDOW_NIGHTS = 7
-_TRUST_PAIRS = ("ours~consensus", "apple~ours", "eightsleep~ours")
+#: Graded against Apple directly first (the independently PSG-validated rater), not against a
+#: blended label; the consensus and Eight Sleep only when Apple has no stages that night.
+_TRUST_PAIRS = ("apple~ours", "ours~consensus", "eightsleep~ours")
 
 
 def staging_trust(conn) -> dict:
@@ -759,6 +771,11 @@ def snapshot(conn) -> dict:
     out = {"fitted": rep.get("fitted_ts"), "nights": rep.get("n_nights", 0),
            "pooled_kappa": rep.get("pooled_kappa"),
            "sources": sorted({s for n in rep.get("nights", []) for s in n.get("sources", [])})}
+    try:
+        from sleepctl.learning.ov_calibration import snapshot as ov_snapshot
+        out["live_stager_tuning"] = ov_snapshot(conn)
+    except Exception:
+        pass
     try:
         from sleepctl.learning.eeg_calibration import load_calibration
         cal = load_calibration(conn) or {}

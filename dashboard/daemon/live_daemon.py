@@ -1580,6 +1580,7 @@ class LiveDashboardDaemon:
                         frame.activity_units = hist.get("activity_units")
                     if hist.get("rr"):
                         frame.rr_history = hist["rr"]   # beat intervals for per-epoch HRV
+                    self._attach_night_hr(frame, hist.get("hr") or [])
             except Exception as exc:
                 self._skip("dense sensor history", exc)
         # The band's own word that it is off the arm (charger / not worn), fresh. This is what
@@ -1593,6 +1594,62 @@ class LiveDashboardDaemon:
                 self._skip("wearable off-arm state", exc)
         self._record_bed_movement(bed_movement)
         return frame
+
+    def _attach_night_hr(self, frame, window_hr) -> None:
+        """The night's heart rate SO FAR, binned to 30 s, for the live OpenVitals stager (it reads
+        the whole night from bed entry, not a 45-min window). Built once from the database when a
+        night starts (or after a restart), then refreshed from each tick's dense window."""
+        ctrl = self.cycle.controller
+        entry = getattr(ctrl, "_bed_entry_time", None)
+        if entry is None:
+            self._night_hr = None
+            return
+        start = entry.timestamp()
+        nh = getattr(self, "_night_hr", None)
+        if nh is None or nh.get("start") != start:
+            rows = []
+            try:
+                mins = min(16 * 60.0, max(1.0, (time.time() - start) / 60.0 + 2.0))
+                rows = bridge.sensor_history_series(self.repo.conn, minutes=mins,
+                                                    max_rows=120000).get("hr") or []
+            except Exception as exc:
+                self._skip("night heart-rate backfill", exc)
+            nh = self._night_hr = {"start": start, "bins": {}}
+            self._bin_night_hr(nh, rows, overwrite_from=None)
+        if window_hr:
+            self._bin_night_hr(nh, window_hr, overwrite_from=min(t for t, _ in window_hr) + 30.0)
+        frame.hr_night = sorted((k * 30.0 + 15.0, v[0] / v[1])
+                                for k, v in nh["bins"].items() if k * 30.0 >= start - 30.0)
+        frame.night_start_unix = start
+        try:
+            from sleepctl.controller.state_estimator import live_openvitals
+            from sleepctl.learning.ov_calibration import active_offsets
+            stager = live_openvitals()
+            mono = time.monotonic()
+            if stager is not None and mono - getattr(self, "_ov_offsets_at", -1e9) > 1800.0:
+                self._ov_offsets_at = mono
+                stager.set_offsets(active_offsets(self.repo.conn))
+        except Exception as exc:
+            self._skip("live stager tuning", exc)
+
+    @staticmethod
+    def _bin_night_hr(nh: dict, samples, overwrite_from) -> None:
+        """Add (t, bpm) samples to 30 s bins. Bins from ``overwrite_from`` on are rebuilt from
+        these samples alone (the trailing window is re-read every tick; adding it again would
+        count the same beats twice)."""
+        fresh = {}
+        for t, v in samples:
+            if v is None:
+                continue
+            k = int(float(t) // 30.0)
+            b = fresh.setdefault(k, [0.0, 0])
+            b[0] += float(v)
+            b[1] += 1
+        for k, b in fresh.items():
+            if overwrite_from is None or k * 30.0 >= overwrite_from:
+                nh["bins"][k] = b
+            else:
+                nh["bins"].setdefault(k, b)
 
     #: Seconds a charging / off-arm report must have stood before it ends a session -- one
     #: control tick, so a single spurious report cannot end a night.

@@ -208,7 +208,11 @@ class ThermalController:
                 # neutral. Not anchored on the last command, which would ratchet +nudge per
                 # tick; a bed already warmer than this is held by resolve(), and the comfort
                 # clamp and session bounds still bound the result downstream.
-                target = p.neutral_f + hot_bias + max(0.0, self.ambient_bias_f) + phase + nudge
+                # Rescue warmth and the late-phase warmth do not STACK: the larger one applies.
+                # Neutral to +2 F is the supported night-time range; clearly warm late added
+                # awakenings (Moyen 2024). docs/THERMAL_SCHEDULE.md.
+                target = (p.neutral_f + hot_bias + max(0.0, self.ambient_bias_f)
+                          + max(phase, nudge))
             else:
                 target = neutral + nudge
         elif intent is ThermalIntent.ONSET_WARM:
@@ -333,7 +337,15 @@ class ThermalController:
             water = self.target_for(intent, objective, hot_sleeper, last)  # direct warming
         else:
             eff_target = self.target_for(intent, objective, hot_sleeper, last, settle_nudge_f)
-            measured = self.composite_temp(bed_temp_f, ambient_temp_f)
+            # The closed loop is OFF by default (composite_feedback_enabled): the Pod's bed
+            # temperature is read on the cover UNDER the sleeper, ~84 F with a body on it, while
+            # every target here is a WATER temperature near a 70 F neutral. The error was
+            # therefore always "too warm", so each tick walked the water down to whatever floor
+            # stopped it: replaying 2026-12-01, the late-night warmth and the cold-awakening
+            # rescue never reached the bed (held at the floor), and with no floor (induction) the
+            # water ran to the 55 F device minimum. Targets are now driven directly.
+            measured = (self.composite_temp(bed_temp_f, ambient_temp_f)
+                        if bool(getattr(t, "composite_feedback_enabled", False)) else None)
             if measured is not None:
                 # Closed loop on the composite: error in effective-comfort °F nudges water.
                 error = eff_target - measured

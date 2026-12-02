@@ -674,3 +674,63 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         # rather than wait out the sleep upload's rerun window
         out["consensus"] = kick_consensus(force=True)
     return out
+
+
+
+# --------------------------------------------------------------------------- AutoSleep summaries
+#: AutoSleep's Shortcuts actions return dictionaries of NIGHT TOTALS ("Sleep Rings": Sleep, Quality,
+#: Deep, bpm, SleepRating, ...; "Readiness": HRV, bpm, BaselineHRV, BaselineWakingBPM). AutoSleep
+#: writes only asleep/in-bed to Apple Health and has no per-epoch export, so these totals are all
+#: of it there is: a sleep/wake + night-summary rater. Its "Deep" is its own motion+HR rule, NOT
+#: N3, and is never compared with anyone's deep sleep (docs/STAGING_GROUND_TRUTH.md).
+AUTOSLEEP_DDL = """
+CREATE TABLE IF NOT EXISTS autosleep_nights (
+    night_date TEXT PRIMARY KEY,
+    data TEXT,
+    received TEXT
+)"""
+
+
+def _plain(d) -> dict:
+    """Keep scalar values only (numbers and short strings), whatever shape Shortcuts sent."""
+    out = {}
+    if isinstance(d, str):
+        try:
+            d = json.loads(d)
+        except Exception:
+            return out
+    if not isinstance(d, dict):
+        return out
+    for k, v in d.items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[str(k)[:40]] = v
+        elif isinstance(v, str) and len(v) <= 40:
+            try:
+                out[str(k)[:40]] = float(v.replace(",", "."))
+            except ValueError:
+                out[str(k)[:40]] = v
+    return out
+
+
+def ingest_autosleep(conn: sqlite3.Connection, payload: dict) -> dict:
+    """``{"date": "YYYY-MM-DD" (the morning; default today), "rings": {...}, "readiness": {...}}``
+    from a morning Shortcut. One row per night (the night before ``date``); re-sending replaces."""
+    from datetime import date as _date, timedelta as _td
+    conn.execute(AUTOSLEEP_DDL)
+    raw = str(payload.get("date") or "").strip()[:10]
+    try:
+        morning = _date.fromisoformat(raw) if raw else _date.today()
+    except ValueError:
+        return {"ok": False, "error": f"date must be YYYY-MM-DD, got {raw!r}"}
+    night = (morning - _td(days=1)).isoformat()
+    data = {"rings": _plain(payload.get("rings") or payload.get("sleep_rings")),
+            "readiness": _plain(payload.get("readiness"))}
+    if not data["rings"] and not data["readiness"]:
+        return {"ok": False, "error": "no AutoSleep values found (send the Sleep Rings and/or "
+                                      "Readiness dictionary as 'rings' / 'readiness')"}
+    conn.execute("INSERT INTO autosleep_nights (night_date, data, received) VALUES (?,?,?) "
+                 "ON CONFLICT(night_date) DO UPDATE SET data=excluded.data, "
+                 "received=excluded.received", (night, json.dumps(data), _now()))
+    conn.commit()
+    return {"ok": True, "night_date": night,
+            "fields": sorted(list(data["rings"]) + list(data["readiness"]))}
