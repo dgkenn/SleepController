@@ -62,3 +62,21 @@ def test_report_synthesizes_sections_and_explains_actions(repo):
     assert sp["version"] == 3 and sp["source"] == "ml"
     # narrative mentions the readiness band and that it made adjustments
     assert "adjustment" in rep["narrative"].lower()
+
+
+def test_report_reads_the_hrv_baseline_from_the_baselines_metrics(repo):
+    """Baselines carry only ``.metrics`` keyed ``avg_hrv_7d_median``; the report used to read
+    ``hrv_median`` / ``avg_hrv`` attributes that do not exist, so the baseline was always None."""
+    from sleepctl.learning.baselines import BaselineEngine
+
+    nights = [_night(d, hrv=hrv) for d, hrv in
+              (("2026-06-24", 50), ("2026-06-25", 60), ("2026-06-26", 40))]
+    for n in nights:
+        repo.save_night_summary(n)
+    repo.save_baselines(BaselineEngine().update(nights))
+
+    rep = build_night_report(repo)
+    assert rep["what_i_learned"]["baselines"] == {"hrv": 50.0}
+    # Recovery is last night's HRV (40) against that baseline (50): 50 + (0.8 - 1) * 200 = 10.
+    # Without a baseline it falls back to 40 / 70 ms * 100 = 57.
+    assert rep["readiness"]["components"]["recovery"] == pytest.approx(10.0)
