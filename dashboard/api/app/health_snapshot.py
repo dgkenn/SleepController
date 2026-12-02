@@ -123,6 +123,12 @@ def _iso(now: datetime | None) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+#: Checks whose detail quotes the night's sleep (stage minutes / percentages): the public
+#: snapshot keeps their status and title and drops the detail. The local dashboard and the
+#: token-gated /diag keep it whole.
+_PERSONAL_DETAIL_CHECKS = frozenset({"staging_plausibility"})
+
+
 def _copy_checks(checks) -> list:
     out = []
     if not isinstance(checks, list):
@@ -130,7 +136,10 @@ def _copy_checks(checks) -> list:
     for c in checks:
         if not isinstance(c, dict):
             continue
-        out.append({k: c.get(k) for k in _CHECK_KEYS})
+        entry = {k: c.get(k) for k in _CHECK_KEYS}
+        if c.get("id") in _PERSONAL_DETAIL_CHECKS and entry.get("detail"):
+            entry["detail"] = "detail withheld from the public snapshot (personal sleep data)"
+        out.append(entry)
     return out
 
 
@@ -581,8 +590,10 @@ def _controller_block(repo) -> dict:
         row = repo.conn.execute(
             "SELECT value FROM settings_kv WHERE key='staging_consistency_latest'").fetchone()
         rec = json.loads(row[0]) if row and row[0] else None
-        out["staging_plausibility"] = ({k: rec.get(k) for k in ("night_date", "summary", "shares",
-                                                                 "outside_norms")}
+        # Verdicts and which norms were missed only: the summary and shares carry the night's
+        # stage minutes/percentages, which are personal sleep data and the branch is public.
+        out["staging_plausibility"] = ({k: rec.get(k) for k in ("night_date",)}
+                                       | {"n_outside_norms": len(rec.get("outside_norms") or [])}
                                        | {"verdicts": {s: v.get("verdict") for s, v in
                                                        (rec.get("verdicts") or {}).items()}}
                                        if rec else None)

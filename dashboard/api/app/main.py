@@ -1692,6 +1692,31 @@ def diag_events(token: str = "", limit: int = 200, category: str = "", severity:
     )
 
 
+def _diag_token_ok(request: Request, token: str) -> bool:
+    """DIAG_TOKEN as ``?token=`` or as an ``X-Diag-Token`` header (a header can be supplied by
+    a secrets store without the value ever appearing in a URL or a log)."""
+    expected = os.environ.get("DIAG_TOKEN")
+    presented = token or request.headers.get("x-diag-token") or ""
+    return bool(expected and presented and _secret_eq(presented, expected))
+
+
+@app.get("/diag/night")
+def diag_night(request: Request, date: str = "", token: str = "", repo=Depends(repo_dep)):
+    """One night's audit: our stager minute by minute beside Eight Sleep / Apple / AutoSleep /
+    OpenVitals, the controller's states and levels, and the steering ledger. Personal data:
+    token-gated like ``/diag`` (404 when missing/wrong), never in the public snapshot."""
+    if not _diag_token_ok(request, token):
+        raise HTTPException(404, "not found")
+    from datetime import date as _date, datetime as _dt, timedelta as _td
+    from app.night_audit import night_audit
+    nd = date or (_dt.now() - _td(hours=12)).date().isoformat()
+    try:
+        _date.fromisoformat(nd)
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    return night_audit(repo.conn, nd)
+
+
 @app.get("/diag/thermal-samples")
 def diag_thermal_samples(token: str = "", limit: int = 500, repo=Depends(repo_dep)):
     """Remote pull of the timestamped thermal-response dataset (bed actively heating/cooling),
