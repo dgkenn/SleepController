@@ -22,3 +22,48 @@ def test_the_reading_is_stored_as_the_apple_watch(auth_client):
     row = get_repo().conn.execute(
         "SELECT hr, source FROM sensor_samples ORDER BY id DESC LIMIT 1").fetchone()
     assert row[0] == 63 and row[1] == "apple_watch"
+
+
+def test_the_native_hds_port_takes_the_watch_apps_put():
+    """The watch app with just an IP sends to 3476: same PUT / {"data": "heartRate:NN"}."""
+    import json as _json
+    import urllib.request
+    from app import hds_port
+    got = []
+
+    def ingest(data):
+        if data == "bad":
+            raise ValueError("expected heartRate:NN")
+        got.append(data)
+        return {"ok": True}
+
+    try:
+        from http.server import ThreadingHTTPServer
+        import threading
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), hds_port._handler(ingest))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        srv_port = srv.server_address[1]
+
+        def put(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv_port}/", method="PUT",
+                                         data=_json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        assert put({"data": "heartRate:58"}) == 200 and got == ["heartRate:58"]
+        assert put({"data": "bad"}) == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_the_native_port_is_off_under_test_and_when_set_to_zero(monkeypatch):
+    from app import hds_port
+    hds_port._server = None
+    assert hds_port.start(lambda d: {}) is None                 # pytest is running
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("SLEEPCTL_HDS_PORT", "0")
+    assert hds_port.start(lambda d: {}) is None

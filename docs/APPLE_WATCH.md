@@ -13,7 +13,9 @@ hands a PUT to the dashboard root to the API's `/hds` route, which ingests it li
 heart rate (source `apple_watch`).
 
 - In the HDS watch app's settings: turn **HDS Cloud off**, and set the IP address to
-  `192.168.1.163:3000` (the dashboard's address).
+  `192.168.1.163` (the API also listens on HDS's default port 3476, `app/hds_port.py`; the
+  watchdog opens 3476 to the Private network) or `192.168.1.163:3000` (the dashboard's address).
+  Either works; both take the same `PUT /`.
 - Start it at bedtime. The Watch and the box must be on the same home network.
 - No Bluetooth range limit and none of the box's Bluetooth trouble. Battery cost is the same as
   any live-heart-rate app (it runs a workout session).

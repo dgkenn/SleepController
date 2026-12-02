@@ -56,6 +56,12 @@ def _startup() -> None:
     except Exception as exc:
         print(f"calendar env-seed skipped: {exc}", flush=True)
     _start_health_watchdog()
+    # The HDS watch app's own port (3476), so "192.168.1.163" alone works in the watch app too.
+    try:
+        from app import hds_port
+        hds_port.start(lambda data: hds_reading(get_repo(), data))
+    except Exception as exc:
+        print(f"HDS port skipped: {exc}", flush=True)
 
 
 def repo_dep():
@@ -579,18 +585,18 @@ def hr_ingest(body: HRBody, request: Request, token: str | None = None,
 # The Health Data Server (HDS) watch app sends each reading as ``PUT /`` with
 # ``{"data": "heartRate:72"}`` (Rexios80/hds_desktop's server is the reference). The web server
 # rewrites a PUT to its root onto this route (dashboard/web/middleware.ts), so in the watch app the
-# address is just the dashboard's: 192.168.1.163:3000. Wi-Fi, not Bluetooth: no range limit to the
+# address can be the dashboard's, 192.168.1.163:3000 -- or just 192.168.1.163, since the API also
+# listens on HDS's default port 3476 (app/hds_port.py). Wi-Fi, not Bluetooth: no range limit to the
 # PC and none of the box's Bluetooth trouble. Readings go through ingest_hr like the band's.
 _HDS_LINK_EVERY_S = 120.0
 _hds_last_link = 0.0
 
 
-@app.put("/hds")
-def hds_ingest(request: Request, payload: dict = Body(...), token: str | None = None,
-               repo=Depends(repo_dep)):
+def hds_reading(repo, data) -> dict:
+    """One HDS reading (``"<type>:<value>"``): heart rate is stored like the band's, the rest
+    (calories, steps, ...) is acknowledged and ignored. Shared by ``PUT /hds`` and the native
+    HDS port (app/hds_port.py)."""
     global _hds_last_link
-    _bcg_auth(request, token)
-    data = payload.get("data")
     if not isinstance(data, str) or ":" not in data:
         raise HTTPException(status_code=400, detail='expected {"data": "<type>:<value>"}')
     kind, _, value = data.partition(":")
@@ -607,6 +613,13 @@ def hds_ingest(request: Request, payload: dict = Body(...), token: str | None = 
                                   "streams": ["HR (Apple Watch over Wi-Fi)"]})
         _hds_last_link = now
     return services.ingest_hr(repo, {"hr": hr, "source": "apple_watch"})
+
+
+@app.put("/hds")
+def hds_ingest(request: Request, payload: dict = Body(...), token: str | None = None,
+               repo=Depends(repo_dep)):
+    _bcg_auth(request, token)
+    return hds_reading(repo, payload.get("data"))
 
 
 @app.post("/automation/sleep")

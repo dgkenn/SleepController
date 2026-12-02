@@ -547,6 +547,14 @@ try {
         Log "added firewall rule for port 3000"
     }
 } catch { Log "firewall rule skipped (run once as admin if the phone can't connect): $_" }
+# --- the HDS watch app's default port (3476): Apple Watch heart rate over Wi-Fi (LAN only) ---
+try {
+    if (-not (Get-NetFirewallRule -DisplayName "SleepController HDS 3476" -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -DisplayName "SleepController HDS 3476" -Direction Inbound `
+            -LocalPort 3476 -Protocol TCP -Action Allow -Profile Private,Domain -ErrorAction Stop | Out-Null
+        Log "added firewall rule for port 3476 (HDS, Apple Watch heart rate)"
+    }
+} catch { Log "HDS firewall rule skipped: $_" }
 
 # --- clean up ORPHANS from a previous run (they'd hold ports 8000/3000 and block the fresh
 # start, and would still be serving stale code/env). The watchdog runs elevated via the task,
