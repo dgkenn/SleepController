@@ -876,6 +876,10 @@ class EightSleepDirectClient:
             await self.update_device()
         if user:
             await self.update_physiology()
+        mono = time.monotonic()
+        if mono - getattr(self, "_app_alarm_mono", -1e9) >= 600:
+            self._app_alarm_mono = mono
+            await self.refresh_app_alarm()
         self._last_update = datetime.now()
 
     # ------------------------------------------------------------------------- sensing
@@ -1263,7 +1267,28 @@ class EightSleepDirectClient:
             return None
         alarms = (data or {}).get("alarms") or []
         self._alarm_id = alarms[0]["id"] if alarms and isinstance(alarms[0], dict) else None
+        if alarms and isinstance(alarms[0], dict):
+            self._alarm_pattern = ((alarms[0].get("vibration") or {}).get("pattern")) or None
         return self._alarm_id
+
+    async def refresh_app_alarm(self) -> Optional[dict]:
+        """The alarm as set in the Eight Sleep app (time, enabled, vibration, next ring), cached in
+        ``self.app_alarm`` for the daemon to adopt as tonight's wake. Never raises."""
+        try:
+            data = await self._request("GET", f"{APP_API_URL}/users/{self._user_id}/alarms")
+        except Exception:
+            return getattr(self, "app_alarm", None)
+        alarms = [a for a in (data or {}).get("alarms") or [] if isinstance(a, dict)]
+        live = [a for a in alarms if a.get("enabled") and a.get("nextTimestamp")]
+        a = min(live, key=lambda x: str(x.get("nextTimestamp"))) if live else None
+        self.app_alarm = None if a is None else {
+            "time": str(a.get("time") or "")[:5], "next": a.get("nextTimestamp"),
+            "vibration": dict(a.get("vibration") or {}),
+            "set_by_us": str(a.get("time") or "")[:5] == getattr(self, "_alarm_written_time", None)}
+        if a is not None:
+            self._alarm_id = self._alarm_id or a.get("id")
+            self._alarm_pattern = (a.get("vibration") or {}).get("pattern") or None
+        return self.app_alarm
 
     def _full_alarm_payload(
         self, alarm_id: str, *, enabled: bool, time_str: str,
@@ -1411,13 +1436,15 @@ class EightSleepDirectClient:
             alarm_id, enabled=True, time_str=time_str,
             vibration_enabled=spec.vibration_power > 0,
             vibration_power=max(0, min(100, int(spec.vibration_power))),
-            vibration_pattern="INTENSE",
+            # the pattern chosen in the app (RISE builds up gently); INTENSE only if none known
+            vibration_pattern=getattr(self, "_alarm_pattern", None) or "INTENSE",
             thermal_enabled=False, thermal_level=50,
             audio_enabled=False, audio_level=0, audio_track="futuristic",
             smart_light_sleep=True, smart_sleep_cap=True,
             smart_sleep_cap_minutes=spec.window_min,
         )
         await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{alarm_id}", json_body=payload)
+        self._alarm_written_time = time_str[:5]
 
     async def fetch_night_summary(self, date: str) -> NightSummary:  # pragma: no cover
         # Best-effort: leave detailed nightly-metric mapping to the storage/nightly layer,

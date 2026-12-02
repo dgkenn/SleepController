@@ -877,3 +877,35 @@ def test_away_is_left_alone_outside_a_session():
     assert not d._session_running()
     _run(d._heal_away())
     assert calls == []
+
+
+def test_the_eight_sleep_app_alarm_becomes_tonights_smart_wake(monkeypatch):
+    import json as _json
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    import dashboard.daemon.live_daemon as ld
+    d, client, repo = _daemon()
+    nxt = (_dt.now(_tz.utc) + _td(hours=9)).isoformat()
+    client.app_alarm = {"time": "07:30", "next": nxt,
+                        "vibration": {"enabled": True, "powerLevel": 80, "pattern": "RISE"}}
+
+    class _Evening(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return _dt(2026, 12, 1, 22, 0) if tz is None else _dt(2026, 12, 1, 22, 0, tzinfo=tz)
+
+    monkeypatch.setattr(ld, "datetime", _Evening)
+    assert d._adopt_app_alarm() is True
+    row = repo.conn.execute("SELECT type, payload FROM commands WHERE status='pending' "
+                            "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row[0] == "set_wake"
+    p = _json.loads(row[1])
+    assert p["wake_time"] == "07:30" and p["vibration_power"] == 80
+    assert d._adopt_app_alarm() is False                     # once per ring
+    client.app_alarm = dict(client.app_alarm, vibration={"enabled": False, "powerLevel": 80})
+    client.app_alarm["next"] = (_dt.now(_tz.utc) + _td(hours=8)).isoformat()
+    assert d._adopt_app_alarm() is True
+    p = _json.loads(repo.conn.execute("SELECT payload FROM commands WHERE status='pending' "
+                                      "ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert p["vibration_power"] == 0                          # vibration off in the app: none
+    repo.conn.execute("UPDATE commands SET status='applied' WHERE status='pending'")
+    repo.conn.commit()

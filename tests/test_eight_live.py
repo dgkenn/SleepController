@@ -259,3 +259,27 @@ def test_autopilot_off_also_switches_off_the_pod3_level_suggestions():
     assert put == [{"autopilotMode": "automatic", "autopilotEnabled": False,
                     "autopilotOptions": {"a": 1}}]                  # mode and options kept
     assert asyncio.run(c.set_level_suggestions(False)) is False     # already off: no write
+
+
+def test_the_app_alarm_is_read_and_its_pattern_kept_for_the_smart_wake():
+    import asyncio
+    from types import SimpleNamespace
+    c = _client()
+    c._user_id = "u"
+    alarm = {"id": "a1", "enabled": True, "time": "07:30:00", "nextTimestamp": "2026-12-02T12:30:00Z",
+             "vibration": {"enabled": True, "powerLevel": 100, "pattern": "RISE"},
+             "repeat": {"enabled": True, "weekDays": {}}}
+    puts = []
+
+    async def fake(method, url, params=None, json_body=None, **kw):
+        if method == "GET" and url.endswith("/alarms"):
+            return {"alarms": [alarm, {"id": "a2", "enabled": False, "time": "06:00:00"}]}
+        if method == "PUT":
+            puts.append(json_body)
+        return {}
+
+    c._request = fake
+    a = asyncio.run(c.refresh_app_alarm())
+    assert a["time"] == "07:30" and a["vibration"]["powerLevel"] == 100
+    asyncio.run(c.set_wake_alarm(SimpleNamespace(time="07:30", vibration_power=60, window_min=30)))
+    assert puts[-1]["vibration"]["pattern"] == "RISE" and puts[-1]["time"] == "07:30:00"

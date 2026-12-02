@@ -1614,6 +1614,8 @@ class LiveDashboardDaemon:
         if self.wake is None and self.session_mode != "nap" and self.nap_deadline is None:
             try:
                 from app import services as _svc
+                if self._adopt_app_alarm():
+                    return
                 auto_wake = _svc.calendar_effective_wake(self.repo)
                 if auto_wake is not None:
                     self.context.required_wake_time = auto_wake
@@ -1621,6 +1623,33 @@ class LiveDashboardDaemon:
                     self._arm_usual_wake()
             except Exception as exc:
                 self._skip("calendar auto-wake", exc)
+
+    def _adopt_app_alarm(self) -> bool:
+        """The alarm set in the Eight Sleep app IS tonight's wake: arm it as a smart alarm (the
+        controller times the wake, warms the bed and lights the room around it) with the app's
+        vibration strength. Evening/night only, once per ring (the same alarm repeating tomorrow
+        is a new ring and is armed again)."""
+        a = getattr(self.client, "app_alarm", None)
+        now = datetime.now()
+        if not a or not a.get("time") or not (now.hour >= 18 or now.hour < 5):
+            return False
+        try:
+            nxt = datetime.fromisoformat(str(a.get("next")).replace("Z", "+00:00")).astimezone()
+            if not 0 < (nxt - now.astimezone()).total_seconds() < 18 * 3600:
+                return False
+        except Exception:
+            return False
+        key = (a["time"], str(a.get("next")))
+        if getattr(self, "_app_alarm_adopted", None) == key:
+            return False
+        self._app_alarm_adopted = key
+        vib = a.get("vibration") or {}
+        power = int(vib.get("powerLevel") or 0) if vib.get("enabled") else 0
+        bridge.enqueue_command(self.repo.conn, "set_wake",
+                               {"wake_time": a["time"], "vibration_power": power,
+                                "source": "eight_sleep_app"})
+        self._log(f"alarm from the Eight Sleep app ({a['time']}) armed as tonight's smart wake")
+        return True
 
     def _arm_usual_wake(self) -> None:
         """No alarm from the phone, the dashboard or the calendar by evening: arm the time you
