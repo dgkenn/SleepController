@@ -27,7 +27,6 @@ from app.security import (
     AuthDep,
     authenticate,
     create_token,
-    current_user,
     decode_token,
     ensure_bootstrap_user,
     _token_from_request,

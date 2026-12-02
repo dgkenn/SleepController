@@ -114,7 +114,6 @@ def test_live_daemon_tick_populates_history_and_blackbox(client, monkeypatch):
     from sleepctl.config import AppConfig
     from sleepctl.loop.live import SimulatedLiveClient
 
-    from app import bridge
     from app.db import get_repo
     from live_daemon import LiveDashboardDaemon
 

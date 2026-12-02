@@ -6,7 +6,6 @@ energised by a stuck caller, and every failure must fall toward OFF.
 
 from __future__ import annotations
 
-import pytest
 
 from sleepctl.adapters import smart_plug
 

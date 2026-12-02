@@ -1,8 +1,7 @@
 """OpenVitals as the live stager, its morning re-tuning, and the estimator routing."""
-import json
 import math
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import numpy as np
 import pytest

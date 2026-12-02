@@ -3,7 +3,7 @@
 original time is still to come today."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sleepctl.adapters.eightsleep_direct import EightSleepDirectClient
 from sleepctl.adapters.hue import HueDawnDriver

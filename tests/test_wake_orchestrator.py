@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from sleepctl.controller.wake_orchestrator import (
     WakeConfig, WakeOrchestrator, choose_wake_window)
 from sleepctl.controller.sleep_wake import SleepWakeClassifier
-from sleepctl.gym_advisor import GymConfig, GymDecision, gym_decision, wake_target_from_decision
+from sleepctl.gym_advisor import GymDecision, wake_target_from_decision
 from sleepctl.models import SensorFrame, SleepStage
 
 
@@ -190,7 +190,6 @@ def test_window_selection_adapts_to_the_night():
 
 
 def test_gym_go_moves_the_deadline_earlier():
-    cfg = GymConfig(enabled=True, lean="push", early_offset_min=75)
     go = GymDecision(recommend="go", go_score=0.8, confidence=0.7, headline="go")
     sleep_in = GymDecision(recommend="sleep_in", go_score=0.2, confidence=0.7, headline="rest")
     assert wake_target_from_decision(go, WAKE, 75) == WAKE - timedelta(minutes=75)

@@ -131,7 +131,6 @@ def test_export_bytes_roundtrips():
 
 def test_write_exports_writes_one_file_per_recent_night(tmp_path):
     from sleepctl.storage.repository import Repository
-    import sqlite3
 
     db_path = str(tmp_path / "we_test.db")
     r = Repository(db_path, check_same_thread=False)
@@ -237,7 +236,6 @@ def test_posture_turns_and_orientation_are_exported(repo):
     now_local = datetime.now()
     _insert_sample(repo.conn, (now_local - timedelta(minutes=2)).isoformat(), night, controller_state="maintenance", heart_rate=60.0)
     _insert_sample(repo.conn, (now_local + timedelta(minutes=2)).isoformat(), night, controller_state="maintenance", heart_rate=61.0)
-    import time
     # two epochs lying one way, then a turn: the export cannot fake time, so write the gravity
     # rows and rewrite their timestamps into distinct 30-second epochs
     for i, g in enumerate([(0.0, 0.0, 1.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)]):

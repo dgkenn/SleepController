@@ -5,7 +5,6 @@ exercised on a generated file with the documented layout: 64 Hz rows, sparse IBI
 ACC in 1/64 g repeated at 32 Hz, and a Sleep_Stage label repeated per 30 s epoch.
 """
 import csv
-import math
 import os
 import random
 import sys

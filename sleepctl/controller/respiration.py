@@ -43,7 +43,7 @@ evidence, exactly as they already treat a missing Pod reading.
 from __future__ import annotations
 
 import math
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence
 
 __all__ = [
     "estimate", "estimate_uniform", "RespirationEstimate",
@@ -147,7 +147,6 @@ def _resample(rr: Sequence[float], grid_hz: float) -> List[float]:
 def _goertzel_power(x: Sequence[float], freq_hz: float, sample_hz: float) -> float:
     """Power at one frequency, O(n) and allocation-free -- the reason this module needs no FFT
     (and therefore no numpy) on the control path."""
-    n = len(x)
     k = freq_hz / sample_hz
     w = 2.0 * math.pi * k
     coeff = 2.0 * math.cos(w)

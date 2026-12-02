@@ -1,6 +1,6 @@
 """Personalized wake tuning: learn the user's grogginess curve -> window + lift bar."""
 
-from sleepctl.learning.wake_tuning import WakeTuning, learn_wake_tuning
+from sleepctl.learning.wake_tuning import learn_wake_tuning
 
 
 def test_too_few_nights_keeps_defaults():

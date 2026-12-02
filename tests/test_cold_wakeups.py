@@ -11,8 +11,7 @@ from datetime import datetime, timedelta
 
 from sleepctl.config import AppConfig
 from sleepctl.controller.controller import SleepController
-from sleepctl.models import (ContextRecord, ControllerState, SensorFrame, SleepStage,
-                             ThermalIntent)
+from sleepctl.models import (ContextRecord, ControllerState, SensorFrame, SleepStage)
 
 BAND = {"cool_edge_f": 67.0, "warm_edge_f": 69.5, "neutral_f": 69.0,
         "source": "evidence_corrected_2026-08-28"}

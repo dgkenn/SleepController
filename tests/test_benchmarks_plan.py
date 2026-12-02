@@ -82,7 +82,6 @@ def test_sleep_debt_accumulates():
 
 
 def test_decide_mode_from_schedule_and_debt():
-    now = datetime(2026, 6, 23, 23, 0)
     # short opportunity + alarm -> constrained
     assert decide_mode(330, datetime(2026, 6, 24, 4, 30), 0.0) == NightMode.CONSTRAINED
     # no alarm + high debt -> recovery

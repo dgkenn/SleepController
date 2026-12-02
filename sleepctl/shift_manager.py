@@ -19,7 +19,7 @@ Pure functions over a schedule + recent nights; no device or I/O. Reuses ``bench
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Optional
 
 from sleepctl.benchmarks import SLEEP_NEED_MIN, chronic_shortfall, sleep_debt_min

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from sleepctl.config import AppConfig
 from sleepctl.controller.controller import SleepController
 from sleepctl.controller.state_estimator import estimate_stage_from_vitals
-from sleepctl.models import (ContextRecord, ControllerState, CorrectionAction, SensorFrame,
+from sleepctl.models import (ContextRecord, ControllerState, SensorFrame,
                              SleepStage)
 
 
@@ -366,7 +366,7 @@ def test_accelerometer_wake_reaches_the_wake_ledger():
 
 # --------------------------------------------- re-assert the commanded level on device drift
 def _drift_cycle():
-    import os, shutil, tempfile
+    import os, tempfile
     from sleepctl.loop.cycle import ControlCycle
     from sleepctl.storage.repository import Repository
     tmp = tempfile.mkdtemp()

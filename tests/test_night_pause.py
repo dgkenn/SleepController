@@ -66,7 +66,7 @@ def test_after_the_wake_time_getting_up_still_ends_the_night():
     now, recent = _asleep(c, datetime(2026, 12, 1, 0, 0), ctx)
     assert now > ctx.required_wake_time
     for _ in range(3):
-        d = c.decide(_empty(now), ctx, recent, now)
+        c.decide(_empty(now), ctx, recent, now)
         now += timedelta(minutes=1)
     assert c.sm.state is ControllerState.IDLE and not c.night_pauses
 

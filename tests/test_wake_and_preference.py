@@ -9,9 +9,8 @@ from sleepctl.adapters.simulator import SimulatorActuator, SimulatorSource
 from sleepctl.config import AppConfig
 from sleepctl.controller.controller import SleepController
 from sleepctl.controller.smart_wake import SmartWakeRoutine
-from sleepctl.loop.nightly import NightlyUpdater
 from sleepctl.loop.runtime import Runtime
-from sleepctl.models import ActionRecord, NightSummary, SetpointProfile
+from sleepctl.models import ActionRecord
 from sleepctl.storage.repository import Repository
 
 

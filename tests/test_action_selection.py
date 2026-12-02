@@ -14,7 +14,6 @@ SELECTION logic rather than the quality of whatever model is passed in.
 
 from __future__ import annotations
 
-import pytest
 
 from sleepctl.config import AppConfig
 from sleepctl.ml.actions import ACTIONS, ActionScore

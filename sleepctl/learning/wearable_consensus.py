@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from sleepctl.eval.eeg_agreement import _to_unix, align, cohen_kappa, recorded_labels

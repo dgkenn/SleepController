@@ -4,7 +4,6 @@ application, and the pure-python causal-effect analysis."""
 
 from dataclasses import replace
 import tempfile
-from dataclasses import dataclass
 from datetime import date, timedelta
 
 import pytest

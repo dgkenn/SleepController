@@ -5,7 +5,6 @@
 as an instruction that moves tonight's floor or ceiling. And no cooling as prevention until the
 temperature trial shows a direction that actually helps.
 """
-from datetime import datetime
 
 from sleepctl.config import AppConfig
 from sleepctl.controller.controller import SleepController

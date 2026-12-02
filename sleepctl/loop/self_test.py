@@ -29,7 +29,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional
+from typing import Callable, Optional
 
 from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
 

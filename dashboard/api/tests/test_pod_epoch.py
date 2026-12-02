@@ -8,7 +8,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "dashboard", "daemon"))
 
 from live_daemon import LiveDashboardDaemon  # noqa: E402
-from sleepctl.controller.thermal_latency import POD_EPOCH_KEY, ThermalLatencyModel, pod_epoch  # noqa: E402
+from sleepctl.controller.thermal_latency import ThermalLatencyModel, pod_epoch  # noqa: E402
 
 
 class _Repo:

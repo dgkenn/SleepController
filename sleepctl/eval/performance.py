@@ -37,9 +37,8 @@ Pure standard library.
 
 from __future__ import annotations
 
-import math
 import statistics
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Optional, Sequence
 
 #: Epoch length assumed when converting counts of epochs to minutes.
 DEFAULT_EPOCH_MIN = 1.0

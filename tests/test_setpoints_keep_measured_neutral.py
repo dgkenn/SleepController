@@ -57,7 +57,7 @@ def test_without_a_measured_neutral_the_learned_one_applies():
 
 
 def test_the_decision_log_carries_the_profile_in_force_and_the_onset_state():
-    from datetime import datetime, timedelta
+    from datetime import datetime
     from sleepctl.models import ContextRecord, SensorFrame, SleepStage
     c = _ctl()
     c.set_session("induce", keep_light=False)

@@ -14,7 +14,7 @@ from sleepctl.controller.thermal import ThermalController
 from sleepctl.learning.policy import TieredPolicy
 from sleepctl.learning.setpoints import apply_recommendation
 from sleepctl.ml.actions import ACTIONS
-from sleepctl.models import NightObjective, NightSummary, SetpointProfile, ThermalIntent
+from sleepctl.models import NightObjective, NightSummary, ThermalIntent
 
 CFG = AppConfig.default()
 

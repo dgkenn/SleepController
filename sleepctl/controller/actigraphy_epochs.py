@@ -16,7 +16,7 @@ never matter as long as they are counts. Pure functions over ``(t_seconds, count
 """
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence
 
 EPOCH_S = 30.0
 #: Windowed cluster score weights, newest epoch first (the last two minutes).

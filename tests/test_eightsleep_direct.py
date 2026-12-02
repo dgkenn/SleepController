@@ -20,7 +20,6 @@ import pytest
 from sleepctl.adapters.eightsleep_direct import (
     APP_API_URL,
     AUTH_URL,
-    CLIENT_API_URL,
     EightSleepDirectClient,
     EightSleepRequestError,
     _backoff_delay,

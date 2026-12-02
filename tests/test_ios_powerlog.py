@@ -14,7 +14,7 @@ import sqlite3
 import tempfile
 from datetime import datetime, timezone
 
-from sleepctl.eval.ios_powerlog import discover_display_tables, screen_on_events, time_offset
+from sleepctl.eval.ios_powerlog import discover_display_tables, screen_on_events
 
 OFFSET = 1_787_000_000.0
 
