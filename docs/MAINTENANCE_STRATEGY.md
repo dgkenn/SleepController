@@ -1,5 +1,7 @@
 # Sleep‑Maintenance Strategy — Predictive Pre‑emption + Forensics/n‑of‑1
 
+> **Note (2026-12-02): cooling-based pre-emption is off for this user** (`settle_cooling_allowed=False`: awakenings ran about 3x more often at 69 °F than at 70 °F). See [THERMAL_SCHEDULE.md](THERMAL_SCHEDULE.md) and the prevention maneuver work (`sleepctl/learning/prevention_timing.py`). The design and evidence below are background.
+
 The user's #1 problem is **staying asleep**. This document is the evidence‑grounded design
 rationale for the two features that attack it: **(1) predictive awakening pre‑emption** and
 **(2) per‑awakening forensics + an n‑of‑1 learning engine**. Evidence is from PubMed; DOIs are

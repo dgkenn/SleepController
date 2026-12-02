@@ -1,5 +1,7 @@
 # Handoff: the perpetual-priming issue
 
+> **Obsolete (2026-12-02): Pod 2 era.** Written for the Pod 2 without an Autopilot membership. Superseded by [POD3_UPGRADE.md](POD3_UPGRADE.md): the Pod 2 whose prime was stuck has been replaced by a Pod 3, which has the membership, so the "sensor A" premise below no longer holds. Kept as background; do not plan from it.
+
 Read this before touching the stuck prime. It exists because the obvious reading of the telemetry
 is wrong in a specific, expensive way.
 

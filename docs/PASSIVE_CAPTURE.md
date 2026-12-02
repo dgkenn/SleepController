@@ -1,5 +1,7 @@
 # Riskless paths to faster data
 
+> **Obsolete (2026-12-02): Pod 2 era.** Written for the Pod 2 without an Autopilot membership. Superseded by [POD3_UPGRADE.md](POD3_UPGRADE.md), [VERITY_RESEARCH.md](VERITY_RESEARCH.md) and [APPLE_WATCH.md](APPLE_WATCH.md); the `raw_capture` adapter stub and `BLEHeartRateSource` have been removed. Kept as background; do not plan from it.
+
 The Eight Sleep cloud floor is ~60s for vitals (a rooted Pod is no faster — its firmware derives
 HR/HRV per minute; only the raw piezo waveform is faster, and that needs root). Device risk only
 ever comes from touching the device. So there are exactly two **zero-device-risk** ways to chase

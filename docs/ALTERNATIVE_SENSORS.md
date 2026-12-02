@@ -1,5 +1,7 @@
 # Alternative physiology capture, independent of Eight Sleep's paywalled cloud (researched July 2026)
 
+> **Obsolete (2026-12-02): Pod 2 era.** Written for the Pod 2 without an Autopilot membership. Superseded by [POD3_UPGRADE.md](POD3_UPGRADE.md) (the Pod 3 has the membership and reports HR/HRV/stages) and the wearables actually in use, [VERITY_RESEARCH.md](VERITY_RESEARCH.md) and [APPLE_WATCH.md](APPLE_WATCH.md). Kept as background; do not plan from it.
+
 > **Outcome note (verify against current code before treating the ranking below as a live
 > recommendation).** The path actually built out was **option 3 in the wearable table below — the
 > Polar Verity Sense** — and it went considerably deeper than "wearable fusion for the fast-movement/
