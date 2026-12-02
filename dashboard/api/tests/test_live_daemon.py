@@ -881,8 +881,7 @@ def test_away_is_left_alone_outside_a_session():
 
 def test_the_eight_sleep_app_alarm_becomes_tonights_smart_wake(monkeypatch):
     import json as _json
-    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-    import dashboard.daemon.live_daemon as ld
+    from datetime import datetime as _dt, timedelta as _td
     d, client, repo = _daemon()
     # The next ring relative to the FAKE evening below (relative to the real clock this test
     # only passed when run in the evening).
@@ -920,8 +919,7 @@ def test_a_moved_app_alarm_re_arms_tonights_wake(monkeypatch):
     """2026-12-01: adopted at 07:00, moved in the app to 07:30 at 22:30; the controller kept 07:00
     (lamp at 06:57) while the Pod buzzed at 07:30. An app-sourced wake follows the app."""
     import json as _json
-    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-    import dashboard.daemon.live_daemon as ld
+    from datetime import datetime as _dt, timedelta as _td
     d, client, repo = _daemon()
 
     class _Evening(_dt):

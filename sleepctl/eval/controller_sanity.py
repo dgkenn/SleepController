@@ -35,7 +35,6 @@ with near-zero false-positive rate, not to police borderline nights.
 from __future__ import annotations
 
 import statistics
-from typing import Optional
 
 #: Stage flips per hour of scored sleep. CV true rate is ~7.6 flips/night (~1.1/h over a 7 h
 #: night); the unsmoothed model predicts ~10.3 (~1.5/h). Gate at 6/h -- over 5x the validated

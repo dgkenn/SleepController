@@ -77,7 +77,6 @@ def test_to_dict_shape():
 
 def test_a_restlessness_ramp_in_the_dense_counts_is_a_precursor():
     """Movement density rising against the night's own baseline leads the heart-rate creep."""
-    from sleepctl.controller.actigraphy_epochs import EPOCH_S
     frames = _series([{"heart_rate": 56, "hrv": 60, "movement": 0.05, "bed_temp_f": 88,
                        "respiratory_rate": 14} for _ in range(10)])
     f = frames[-1]

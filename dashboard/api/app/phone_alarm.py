@@ -1,8 +1,10 @@
 """The phone alarm: a notification that keeps going until you answer it.
 
-The Pod's vibration alarm is refused on this account (subscription-gated; the daemon latches
-``_alarm_write_denied``), and the single web push at the wake moment is a notification, not an
-alarm -- one buzz, easily slept through. This rings the phone properly, on one of two backends:
+The Pod's vibration alarm works (verified on the bed 2026-12-01; the controller rings it at the
+smart-wake moment). This is the backup for a night Eight Sleep refuses the alarm write (the
+daemon then latches ``_alarm_write_denied``) or the bed is not enough on its own; the single web
+push at the wake moment is a notification, not an alarm -- one buzz, easily slept through. This
+rings the phone properly, on one of two backends:
 
 * **ntfy** (default; free, no account). An urgent (priority 5) message to a topic on ntfy.sh or
   a self-hosted server, re-sent every minute up to 15 times. The topic is a long random string

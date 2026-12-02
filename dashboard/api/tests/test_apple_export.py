@@ -1,5 +1,4 @@
 """Apple Health's full export: stages from every source, and the biometrics around sleep only."""
-import io
 import zipfile
 
 import pytest

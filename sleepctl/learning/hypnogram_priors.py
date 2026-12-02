@@ -7,7 +7,7 @@ until the personal counts genuinely outweigh it."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List, Optional
+from typing import List
 
 CLASSES = ["wake", "light", "deep", "rem"]
 _IDX = {"awake": 0, "wake": 0, "light": 1, "deep": 2, "rem": 3}

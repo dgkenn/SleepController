@@ -3,7 +3,6 @@ no network) and IcsCalendarSource's fetch/cache/fail-soft behavior (network call
 
 from datetime import datetime
 
-import pytest
 
 from sleepctl.adapters.calendar import (
     IcsCalendarSource,

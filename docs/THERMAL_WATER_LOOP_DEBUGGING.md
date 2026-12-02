@@ -95,10 +95,13 @@ show it). Validate presence/HR with an actual sleep session, and expect the cont
 presence signal to be latency-tolerant, not instant. An empty bed correctly reads
 `presence=False`, `HR/HRV/RR=None` — that is NOT a broken sensor.
 
-## Alarms (silent thermal wake)
+## Alarms (silent wake: vibration, no audio)
 
 pyEight's `set_alarm_vibration`/`set_alarm_thermal` convenience wrappers **clobber each other's
-settings** and the vibration-disable path can 400. Always set alarms via the **full
-`set_alarm_direct(...)`** call with every field specified (this is what our adapter's
-`set_thermal_alarm` does: `vibration_enabled=False`). pyEight can only **modify** an existing
-alarm slot, not create one — keep one alarm on the device via the app.
+settings** and the vibration-disable path can 400. Always write the **full alarm payload** with
+every field specified. The daemon uses the adapter's `set_wake_alarm(spec)`
+(`eightsleep_direct.py`): vibration ON at the spec's power (works; verified on the bed
+2026-12-01), audio off, the Pod's own smart-light-sleep window off because the controller rings
+it at the lightest moment itself. `set_thermal_alarm` (vibration off) is the older thermal-only
+path. The API can only **modify** an existing alarm slot, not create one — keep one alarm on the
+device via the app.

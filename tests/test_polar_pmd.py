@@ -1204,8 +1204,6 @@ def test_the_connect_timeout_is_exposed_and_bounded():
     """Bleak's default connect timeout varies by backend; the WinRT path was taking ~31s to give
     up, which then tripped the escalating backoff. Making it explicit is what bounds that."""
     fwd = _fwd()
-    ns = fwd.main.__wrapped__ if hasattr(fwd.main, "__wrapped__") else None
-    import argparse
     import contextlib
     import io
     # Parse a no-op invocation to read the real defaults off the production parser.
@@ -1347,7 +1345,6 @@ def test_a_real_heart_rate_still_streams_and_refreshes_the_guard():
 
 def test_an_api_rejection_is_logged_instead_of_counted_as_success(monkeypatch):
     import importlib
-    import types
     fwd = importlib.import_module("verity_forwarder")
     logs: list[str] = []
     monkeypatch.setattr(fwd, "_log", lambda m: logs.append(m))

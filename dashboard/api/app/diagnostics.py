@@ -1946,9 +1946,10 @@ def _aggregate(checks: list[dict]) -> tuple[str, str, str | None]:
 def _check_wake_alarm(repo) -> dict:
     """Whether the Pod will actually buzz, or the wake has fallen back to light + warmth.
 
-    Eight Sleep gates alarm editing behind a subscription. If the API refuses the WRITE (402/403)
-    the controller keeps waking you with the thermal ramp and the dawn light — both of which it
-    drives itself — but the tactile cue is gone. For someone who needs silence that is the ONLY
+    The Pod's vibration alarm works (verified on the bed 2026-12-01) and the controller rings it
+    at the smart-wake moment. If Eight Sleep ever refuses the alarm WRITE (402/403) the controller
+    keeps waking you with the thermal ramp and the lights — both of which it drives itself — but
+    the tactile cue is gone. For someone who needs silence that is the ONLY
     cue they had, so it earns its own line rather than being one entry in a skip tally."""
     try:
         from app import bridge
@@ -1960,7 +1961,7 @@ def _check_wake_alarm(repo) -> dict:
     if extra.get("alarm_write_denied"):
         return _check(
             "wake_alarm", "Wake alarm (vibration)", "warn",
-            "the Pod refused the alarm write (subscription-gated) — vibration is UNAVAILABLE; "
+            "the Pod refused the alarm write — vibration is UNAVAILABLE; "
             "waking via the thermal ramp + dawn light only",
             "confirm with GET /diag/alarm-probe. If it reports the API still accepts writes, this "
             "was transient. If not, make sure the Hue dawn light is configured — with vibration "
@@ -1972,8 +1973,8 @@ def _check_wake_alarm(repo) -> dict:
 def _check_wake_cue(repo) -> dict:
     """What will ACTUALLY wake you tomorrow -- an inventory, not a per-channel status.
 
-    ``wake_alarm`` reports that the Pod refused the alarm write and says waking now happens "via
-    the thermal ramp + dawn light only". Nothing checked whether there IS a dawn light. If the
+    When the Pod refuses the alarm write, ``wake_alarm`` says waking happens "via the thermal
+    ramp + dawn light only". Nothing checked whether there IS a dawn light. If the
     Hue is unconfigured and vibration is gone, the entire wake system is a bed that gets warm,
     and no check on this page would say so -- each individual channel is behaving correctly, and
     the failure exists only in the total.
@@ -1992,7 +1993,7 @@ def _check_wake_cue(repo) -> dict:
         from app import bridge
         extra = (bridge.read_runtime_state(repo.conn, 180) or {}).get("extra") or {}
         if extra.get("alarm_write_denied"):
-            missing.append("Pod vibration (subscription-gated)")
+            missing.append("Pod vibration (alarm write refused)")
         else:
             channels.append("Pod vibration")
     except Exception:
@@ -2059,7 +2060,7 @@ def _check_wake_cue(repo) -> dict:
         return _check("wake_cue", "Wake cues available", "fail",
                       f"the ONLY thing left to wake you is a warming bed -- {detail}",
                       "set up the phone alarm (Tonight > Phone alarm), the Hue dawn light or a "
-                      "Wi-Fi therapy plug; with vibration subscription-gated, a warming bed "
+                      "Wi-Fi therapy plug; with the vibration alarm refused, a warming bed "
                       "alone is easily slept through")
     if not has_vibration:
         primary = "light" if has_light else "the phone alarm"

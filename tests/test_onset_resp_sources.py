@@ -96,7 +96,6 @@ def test_every_reset_says_what_broke_the_run():
     from sleepctl.controller.sleep_onset import SleepOnsetDetector
     from sleepctl.models import SensorFrame, SleepStage
 
-    t = AppConfig().tunables
     det = SleepOnsetDetector(AppConfig())
     assert det.status()["last_break"] is None
 

@@ -9,10 +9,10 @@ from datetime import datetime, timedelta
 
 from sleepctl.config import AppConfig
 from sleepctl.ml.actions import ACTIONS, apply_action
-from sleepctl.ml.dataset import build_feature_rows, export_csv
+from sleepctl.ml.dataset import export_csv
 from sleepctl.ml.linalg import ridge_fit
 from sleepctl.ml.recommend import recommend_action
-from sleepctl.ml.reward import night_outcome_score, reward_from_outcomes
+from sleepctl.ml.reward import reward_from_outcomes
 from sleepctl.models import ContextRecord, NightSummary, SetpointProfile
 from sleepctl.storage.repository import Repository
 

@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from sleepctl.eval.eeg_agreement import _to_unix, align, cohen_kappa, recorded_labels
@@ -641,10 +641,6 @@ def _earned_gate(assembled: Sequence[dict], src: str) -> dict:
     return {"nights": nights, "kappa_vs_apple": None if kap is None else round(kap, 3),
             "votes": bool(votes), "echoes_apple": bool(echo),
             "needs": f"{OV_MIN_NIGHTS} nights at kappa >= {OV_MIN_KAPPA}, below {ECHO_KAPPA}"}
-
-
-def _openvitals_gate(assembled: Sequence[dict]) -> dict:
-    return _earned_gate(assembled, "openvitals")
 
 
 def consensus_epochs(conn, night_date: str) -> List[Tuple[float, float, str]]:

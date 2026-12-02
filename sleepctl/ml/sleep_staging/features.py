@@ -47,7 +47,7 @@ from __future__ import annotations
 import bisect
 import math
 import statistics
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .hrv_features import _filter_ibis, breath_cycles, breath_summary, hrv_features
 

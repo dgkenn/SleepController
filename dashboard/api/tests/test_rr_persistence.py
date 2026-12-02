@@ -138,7 +138,7 @@ def test_windowed_hrv_falls_back_to_the_batch_when_history_is_too_sparse(client)
     (fresh start, gap, armband just put on) keeps the per-batch estimate rather than a windowed
     estimate computed from almost nothing."""
     from app.db import get_repo
-    from app import bridge, services
+    from app import services
 
     repo = get_repo()
     repo.conn.execute("DELETE FROM rr_intervals")

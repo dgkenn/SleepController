@@ -11,7 +11,6 @@ duplicate nor re-buzz a phone the user already answered.
 from __future__ import annotations
 
 import json
-import os
 import time
 from datetime import datetime, timezone
 

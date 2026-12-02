@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import bisect
 import json
-import math
 import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -51,7 +50,6 @@ from .features import (
     FEATURE_NAMES_ALL,
     FEATURE_NAMES_HR,
     FEATURE_NAMES_HRMOTION,
-    FEATURE_NAMES_HRMOTION_ABS,
     FEATURE_NAMES_HRV,
     HRV_NORM_KEYS,
     MAX_LOOKBACK_S,

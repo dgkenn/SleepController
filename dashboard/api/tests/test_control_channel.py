@@ -1,6 +1,5 @@
 """The GitHub command channel: whitelisted, once per id, recent only, replies without values."""
 import json
-import os
 from datetime import datetime, timedelta, timezone
 
 import pytest

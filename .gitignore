@@ -13,7 +13,6 @@ venv/
 *.db
 *.db-wal
 *.db-shm
-raw_capture.jsonl
 token.json
 credentials.json
 sleepctl.egg-info/

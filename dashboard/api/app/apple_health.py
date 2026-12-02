@@ -665,13 +665,13 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         # Source property blank for sleep) is classed as Apple's by default. Once the same span
         # and stage has arrived with a real source, the blank copy is a duplicate: drop it.
         try:
-            gone = conn.execute(
+            conn.execute(
                 "DELETE FROM health_sleep WHERE COALESCE(source, '') = '' AND EXISTS ("
                 "SELECT 1 FROM health_sleep h2 WHERE h2.start = health_sleep.start "
                 "AND h2.end = health_sleep.end AND h2.stage = health_sleep.stage "
-                "AND COALESCE(h2.source, '') != '')").rowcount
+                "AND COALESCE(h2.source, '') != '')")
         except Exception:
-            gone = 0
+            pass
     conn.commit()
     out: dict = {"ok": stored > 0, "kind": kind, "stored": stored, "skipped": skipped}
     if skipped:

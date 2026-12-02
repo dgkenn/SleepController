@@ -15,7 +15,6 @@ from datetime import datetime
 
 import pytest
 
-from sleepctl.adapters import thermal_sim
 from sleepctl.adapters.thermal_sim import (
     AIR_BOUND_CAPACITY,
     AIR_BOUND_RAMP_PER_MIN,

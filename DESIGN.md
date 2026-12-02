@@ -111,13 +111,13 @@ testable without hardware. Device access is staged across non-invasive data tier
 **Adapter-tier strategy.** Every data source implements the same `PodSensorSource`
 interface, so data fidelity can improve **without any controller change**:
 
-- **Tier 0 — cloud `intervals`** (`EightSleepCloudSource`, via the `pyEight` OAuth2
+- **Tier 0 — cloud `intervals`** (`EightSleepClient`, via the `pyEight` OAuth2
   library): minute-level HR/HRV/breath/movement/stage, cloud-delivered with latency.
   Always available, zero device contact, cannot brick anything. Ships today.
-- **Tier 1 — non-invasive raw capture** (`RawCaptureSource`): redirect the Pod's own
+- **Tier 1 — non-invasive raw capture** (`RawCaptureSource`, stub since removed): redirect the Pod's own
   upload to `raw-api-upload.8slp.net` to a local capture server. No device modification,
   fully reversible. Go/no-go is TLS cert pinning (see `recon/mitm_probe.md`).
-- **Tier 2 — on-device root** (`LocalFrankSource`): Frank local API + STM32 USART raw
+- **Tier 2 — on-device root** (`LocalFrankSource`, stub since removed): Frank local API + STM32 USART raw
   tap. **Last resort, triple-gated** (necessity → proven reversibility → minimality);
   ships as a gated stub. See `recon/pod2_teardown.md`.
 
@@ -406,10 +406,10 @@ return policy.recommend(baselines, deltas, response)   # try | hold | escalate |
 | Wake-detection false positive    | Wake-recovery only *stabilizes* (never aggressive); auto-resumes when physiology settles |
 | Overcooling / abrupt change      | Slew ≤2 °F/step, variability cap ≤3 °F window, REM stays neutral, no cool bias near wake |
 | Sensor field missing (Pod 2)     | All sensor fields Optional; routines defensive against None; capability probe degrades gracefully |
-| Cloud / API outage               | Controller holds; Tier 1/2 are independent local fallbacks behind the same interface |
+| Cloud / API outage               | Controller holds the last command (the Tier 1/2 local stubs were never built and are removed) |
 | Single bad night skewing learning| Median+MAD baselines, min-hold-nights, majority-rule revert, response-curve shrinkage |
 | **Bricking the device**          | Default path never touches the device (Tier 0/1); Tier 2 gated on a proven, byte-for-byte reversible SD image |
-| Need for silence                 | Vibration disabled by default; smart wake is thermal-only |
+| Need for silence                 | No audio, ever; the wake is silent: Pod vibration at the lightest moment + lights + warmth |
 
 ---
 
@@ -419,7 +419,7 @@ return policy.recommend(baselines, deltas, response)   # try | hold | escalate |
 |------------------------------------|--------------------------------|
 | Hot sleeper                        | `hot_sleeper_cool_bias_f` applied to neutral/deep; warm only near wake |
 | Trouble **staying asleep**         | Wake events are the top priority; wake-recovery; stability-first maintenance |
-| Needs complete silence             | Vibration off by default; thermal-only smart wake |
+| Needs complete silence             | No audio; smart wake = Pod vibration at the lightest moment in the window + lights + warmth (vibration on, verified 2026-12-01) |
 | Late-night work, variable wake     | Schedule-driven objective switch; wake window sized from Google Calendar |
 | Short-sleep nights                 | DAMAGE_CONTROL: faster induction, less experimentation |
 | Data-oriented, wants learning      | 3-layer ML-ready dataset + explainable tiered learning over rolling baselines |

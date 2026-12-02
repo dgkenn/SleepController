@@ -87,9 +87,6 @@ class RoomFromWater:
             return None
         return self._last[0]
 
-    def taken_at(self) -> Optional[datetime]:
-        return self._last[1] if self._last else None
-
 
 def _slope_per_h(points: List[Tuple[datetime, int]]) -> float:
     """Least-squares trend of the level, in levels per hour."""

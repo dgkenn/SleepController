@@ -22,7 +22,6 @@ Nothing here is a treatment recommendation. It reports what was measured, with t
 
 from __future__ import annotations
 
-import math
 import statistics
 from typing import Optional
 

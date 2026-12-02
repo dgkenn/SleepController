@@ -201,19 +201,6 @@ function TonightContent() {
     }, 350);
   };
 
-  const handleTempSave = async () => {
-    setLoading('temp');
-    try {
-      await api.setTemp(targetTemp);
-      showToast(`Target set to ${targetTemp}°F`);
-      await mutate();
-    } catch {
-      showToast('Failed to update temperature');
-    } finally {
-      setLoading(null);
-    }
-  };
-
   const handleWakeSave = async (t: string, w: number, v: number, nt: string) => {
     setWakeTime(t);
     setWindowMin(w);

@@ -14,10 +14,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-import pytest
 
 from sleepctl.config import AppConfig
-from sleepctl.controller.smart_wake import WakeAlarmSpec
 
 
 class _Ctl:
@@ -116,7 +114,6 @@ def test_vibration_escalates_and_is_never_silent_at_the_deadline():
     because the gentle nudge went unnoticed is the one outcome that must be impossible."""
     from sleepctl.models import SensorFrame, SleepStage
 
-    cfg = AppConfig.default()
     deadline = datetime(2026, 8, 1, 7, 0)
     orch = _orch(window_min=30)
 

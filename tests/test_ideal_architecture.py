@@ -1,6 +1,5 @@
 """Learn the ideal architecture itself from the morning subjective survey — bounded to evidence."""
 
-from datetime import datetime
 
 from sleepctl.benchmarks import NightMode, targets_for
 from sleepctl.learning.ideal_architecture import learn_ideal_architecture

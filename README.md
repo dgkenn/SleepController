@@ -23,15 +23,15 @@ There is no official Eight Sleep API, so device access is staged across data tie
 one common interface. A hard requirement drives this: **no chance of bricking the device**
 unless a step is 100% reversible, necessary, and minimal.
 
-- **Tier 0 — cloud `intervals`** (`EightSleepCloudSource`, via the `pyEight` OAuth2
+- **Tier 0 — cloud `intervals`** (`EightSleepClient`, via the `pyEight` OAuth2
   library): minute-level HR/HRV/breath/movement/stage and `-100..100` temperature control.
   **Zero device contact, cannot brick anything.** Physiology (HR/HRV/breath/stage) requires an
   active Autopilot membership; without it, use phone-BCG sensor path for movement/HR instead.
-- **Tier 1 — non-invasive raw capture** (`RawCaptureSource`): redirect the Pod's own raw
-  upload (`raw-api-upload.8slp.net`) to a local capture server. **No device modification,
+- **Tier 1 — non-invasive raw capture** (the `RawCaptureSource` stub was removed): redirect
+  the Pod's own raw upload (`raw-api-upload.8slp.net`) to a local capture server. **No device modification,
   fully reversible.** Go/no-go = TLS cert pinning. See
   [`sleepctl/recon/mitm_probe.md`](sleepctl/recon/mitm_probe.md).
-- **Tier 2 — on-device root** (`LocalFrankSource`, gated stub): highest fidelity, but a
+- **Tier 2 — on-device root** (the gated `LocalFrankSource` stub was removed): highest fidelity, but a
   **last resort, triple-gated** on necessity → *proven* reversibility (full byte-for-byte
   microSD image + verified restore-to-stock before any change) → minimality. See
   [`sleepctl/recon/pod2_teardown.md`](sleepctl/recon/pod2_teardown.md).
@@ -180,11 +180,12 @@ all chase the same numbers.
   **wake-causation audit** checks every adjustment against the base wake rate (netting out "you'd
   have woken anyway") and never blames a confounded reactive maneuver.
 
-**Personal n-of-1 thermal dose-response trial (disabled by default).** Separate from the learners
+**Personal n-of-1 thermal dose-response trial (on since 2026-09-20; stands down while Autopilot
+is on, see [docs/AUTOPILOT.md](docs/AUTOPILOT.md)).** Separate from the learners
 above: a randomized, block-balanced trial of the maintenance-temperature offset itself — including
 *warming* arms, motivated by a published result that mild warming can suppress awakenings in some
 sleepers — to find *this* user's personal optimum rather than assume the population hot-sleeper
-default. Opt-in because it changes what the bed does overnight. See
+default. It changes what the bed does overnight, so the Settings page can turn it off. See
 **[docs/THERMAL_DOSE_RESPONSE.md](docs/THERMAL_DOSE_RESPONSE.md)**.
 
 **Advisory-only CBT-I sleep-window guidance.** A side feature that never touches control: sleep
@@ -218,7 +219,7 @@ sleepctl/
   benchmarks.py        # literature targets + the per-mode "perfect sleep" index, debt/shortfall
   adapters/            # base ABCs + eightsleep_cloud (Tier 0), calendar (Google), simulator,
                        #   bcg/wearable (phone fusion), hue (dawn light), weather, credentials,
-                       #   raw_capture (Tier 1), local_frank (Tier 2 gated)
+                       #   (the raw_capture / local_frank stubs were removed)
   controller/          # state_machine, controller, thermal, wake_detection, induction,
                        #   maintenance, smart_wake + wake_orchestrator, sleep_onset, arousal,
                        #   precursor (predictive pre-emption), wake_risk, sleep_plan (per-night

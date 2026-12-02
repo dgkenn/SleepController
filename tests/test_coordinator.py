@@ -16,7 +16,7 @@ from sleepctl.learning.coordinator import (
     detect_contradictions,
     learning_ledger,
 )
-from sleepctl.models import ActionRecord, NightSummary, SetpointProfile
+from sleepctl.models import NightSummary, SetpointProfile
 from sleepctl.storage.repository import Repository
 
 

@@ -104,22 +104,6 @@ class ArchitectureSteering:
     def __init__(self, cfg) -> None:
         self.cfg = cfg
 
-    def build_trajectory(self, targets, est_sleep_min: float) -> IdealTrajectory:
-        """The legacy whole-night power curve. Kept for callers and tests that want it; the
-        steerer itself now uses ``build_template`` (anchored to onset, truncated by the alarm)."""
-        t = self.cfg.tunables
-        est = max(1.0, _f(est_sleep_min, 0.0)
-                  or _f(getattr(targets, "total_sleep_target_min", 0), 480.0))
-        deep_ideal = _f(getattr(targets, "deep_pct_ideal", 0.20), 0.20)
-        rem_ideal = _f(getattr(targets, "rem_pct_ideal", 0.22), 0.22)
-        return IdealTrajectory(
-            deep_total_min=deep_ideal * est,
-            rem_total_min=rem_ideal * est,
-            est_sleep_min=est,
-            deep_front_p=_f(t.steer_deep_front_p, 0.6),
-            rem_back_q=_f(t.steer_rem_back_q, 1.6),
-        )
-
     def build_template(self, targets, available_min: Optional[float] = None):
         """Tonight's ideal (``ideal_night.NightTemplate``): deep and REM accrue against minutes
         since ONSET on a full night's schedule (the sleep need); the deadline only decides where

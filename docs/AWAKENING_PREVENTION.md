@@ -1,5 +1,7 @@
 # Awakening Detection & Prevention on Slow (Cloud) Data — Design & Evidence
 
+> **Note (2026-12-02): cooling-based pre-emption is off for this user** (`settle_cooling_allowed=False`: awakenings ran about 3x more often at 69 °F than at 70 °F). See [THERMAL_SCHEDULE.md](THERMAL_SCHEDULE.md) and the prevention maneuver work (`sleepctl/learning/prevention_timing.py`). The design and evidence below are background.
+
 **Goal:** prevent nocturnal awakenings (the user's #1 problem) using only the data available
 **without rooting the device**, and be honest about what that data can and cannot do.
 

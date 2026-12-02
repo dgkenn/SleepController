@@ -23,8 +23,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from sleepctl.eval.trial import (POLICY_A_STATIC, POLICY_B_REACTIVE, POLICY_C_STABILIZED,
-                                 assign_night, get_assignment)
+from sleepctl.eval.trial import (POLICY_A_STATIC, POLICY_C_STABILIZED,
+                                 assign_night)
 
 #: Above the maximum achievable score (1.0), so ``score >= threshold`` is always False. Same
 #: mechanism the efficacy trial uses to disable pre-emption without editing decision logic.
@@ -82,11 +82,3 @@ def apply_trial_arm(repo, cfg, controller, night_date: str,
             "block_index": row.get("block_index"), "stratum": row.get("stratum"),
             "static": static}
 
-
-def arm_for_night(repo, night_date: str) -> Optional[dict]:
-    """Internal read of tonight's assignment. Anything user-facing must instead go through
-    ``trial.get_assignment_for_display``, which withholds the policy until the outcome is locked."""
-    try:
-        return get_assignment(repo.conn, night_date)
-    except Exception:
-        return None

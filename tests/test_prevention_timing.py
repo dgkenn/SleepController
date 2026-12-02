@@ -9,10 +9,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-import pytest
 
 from sleepctl.learning.prevention_timing import (
-    ARRIVAL_DELTA_F,
     MIN_FAILURES_FOR_VERDICT,
     PreventionEvent,
     analyze,
@@ -426,7 +424,6 @@ def test_aware_and_naive_timestamps_can_be_mixed():
 
 def test_aware_timestamps_are_converted_not_merely_stripped():
     """Stripping tzinfo off a UTC value would shift every offset by the local UTC offset."""
-    from datetime import timezone
 
     start = datetime(2026, 7, 28, 2, 0, 0)
     naive = _trace(start, 20, lambda i: 72.0 if i < 6 else 70.0)

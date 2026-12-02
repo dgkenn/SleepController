@@ -46,7 +46,6 @@ def test_wake_window_stays_open_inside_its_bounds():
 def test_wake_recovery_cannot_outlive_the_window():
     """2026-08-25 exactly: recovery needs `_is_asleep`, which needs a stage, which needs a feed.
     With no feed the stable streak can never build and the state has no exit at all."""
-    cfg = AppConfig()
     wake = datetime(2026, 8, 25, 6, 0)
     sm = _sm(ControllerState.WAKE_RECOVERY)
     late = wake + timedelta(hours=6)

@@ -17,7 +17,7 @@ user sees *why* tonight is being run a particular way.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Optional
 
 from sleepctl.benchmarks import (

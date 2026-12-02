@@ -5,17 +5,21 @@
         [--anchors anchors.json]             # any other external known-awake timestamps
         [--pickups 1:2,3:1,5:4]              # iPhone Screen Time pickups, by hour
 
-Three modules existed for this and were reachable from nothing:
+It wires two modules that were reachable from nothing:
 
   * ``eval/controller_sanity.py`` -- internal consistency of a night (are the stage bouts
     physiological, do the interventions make sense against them),
   * ``eval/wake_anchors.py``     -- recall-free objective wake anchors, the layer that judges
     wake detection without asking the user to remember anything,
-  * ``eval/trial_analysis.py``   -- reads out the randomized controller trial.
 
-Dead validation code is worse than none: it looks like the question has been answered. The
-trial one matters most right now -- an armed trial whose results nobody can read is a
-write-only experiment.
+plus the optional iOS powerlog / Screen Time pickup anchors (``eval/ios_powerlog.py``,
+``eval/pickup_anchors.py``) when those flags are given.
+
+NOT run here: ``eval/trial_analysis.py`` (the randomized controller trial's read-out). It
+needs the trial's assignment table, which lives in the box's database, not in the published
+night JSON this script reads; call ``trial_analysis.analyze(conn)`` against the DB for that.
+
+Dead validation code is worse than none: it looks like the question has been answered.
 
 Read-only. Runs anywhere the repo is checked out, which is the point: the box is not always
 reachable and this project is meant to be debuggable from a phone.

@@ -8,8 +8,6 @@ rule-based policy ("do no harm"). Every action is logged for attribution.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Optional
 
 from sleepctl.config import AppConfig
 from sleepctl.learning.baselines import BaselineEngine

@@ -200,8 +200,8 @@ export interface SetpointInfo {
 export interface NightSummary {
   date: string;
   total_sleep_min: number;
-  // Physiology-derived fields: null when Pod physiology is unavailable (e.g. subscription-gated)
-  // rather than a real 0 -- never render these as if they were measured zeros.
+  // Physiology-derived fields: null when neither the Pod nor the watch reported them, rather
+  // than a real 0 -- never render these as if they were measured zeros.
   deep_min: number | null;
   rem_min: number | null;
   wake_events: number;
@@ -213,7 +213,7 @@ export interface NightSummary {
 export interface NightSample {
   ts: string;
   stage: string;
-  // Pod-physiology-gated: absent (null) rather than 0 when there's no Pod subscription/sensor.
+  // Absent (null) rather than 0 when neither the Pod nor the watch reported it.
   heart_rate: number | null;
   hrv: number | null;
   bed_temp_f: number;

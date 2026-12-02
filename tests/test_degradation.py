@@ -8,7 +8,6 @@ the ``except`` blocks it is called from.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 
 import pytest
 

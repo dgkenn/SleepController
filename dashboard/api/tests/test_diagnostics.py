@@ -1482,7 +1482,6 @@ def test_an_unreadable_database_never_raises_out_of_the_dead_zone_check():
 
 def test_the_hrv_export_survives_a_night_with_no_intervals():
     """Absence must be reported as zero windows, not as an exception key."""
-    from app import night_export
     import sqlite3
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row

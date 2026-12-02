@@ -54,10 +54,3 @@ def recommend_action(
     chosen = select_action(scores, cfg)
     return chosen
 
-
-def recommend_setpoint(repo, current: SetpointProfile, cfg: AppConfig, mode=None) -> Optional[SetpointProfile]:
-    """Convenience: return just the next profile (or None), for callers that want it."""
-    chosen = recommend_action(repo, current, cfg, mode=mode)
-    if chosen is None or chosen.name == "no_change":
-        return None
-    return chosen.profile

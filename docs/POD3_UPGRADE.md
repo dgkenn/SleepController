@@ -19,7 +19,8 @@ Already in the controller:
   Like AutoSleep and OpenVitals it only votes after agreeing with Apple on 3+ nights.
 - **Nights start on bed presence** once the cover reports it (the state machine already leaves
   IDLE on `presence is True`; the Pod 2 never reported it).
-- **Vibration:** probed at start-up ("Pod alarm: writes ACCEPTED/REFUSED" in the daemon log).
+- **Vibration:** works (verified on the bed 2026-12-01); the controller rings it at the smart-wake
+  moment. Still probed at start-up ("Pod alarm: writes ACCEPTED/REFUSED" in the daemon log).
 
 Setup at home:
 
@@ -72,7 +73,7 @@ The controller is ready for it; only the Pod side needs doing at home.
 | in bed | session-gated | `/api/metrics/presence` (capacitance + piezo) |
 | movement | per-minute bins | every second from the 500 Hz piezo (`adapters/pod_raw.py`) |
 | beat-to-beat HR/HRV | not available | experimental, from the raw piezo; logged as `pod_piezo` until validated against Apple |
-| vibration alarm | subscription-gated in the app | local, intensity 1-100, held and fired by the controller |
+| vibration alarm | works via the cloud alarm API (verified on the bed 2026-12-01); the controller rings it at the smart-wake moment | local, intensity 1-100, held and fired by the controller |
 | cover taps | - | quad tap = "I'm awake"; double/triple = cooler/warmer via free-sleep's tap settings |
 
 ### Code

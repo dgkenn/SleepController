@@ -1194,16 +1194,6 @@ class EightSleepDirectClient:
         await self._request("PUT", url, json_body=body)
         return True
 
-    async def hot_flash_enabled(self) -> Optional[bool]:
-        """Eight Sleep's Hot Flash mode (``.../temperature/hot-flash-mode``): None if unreadable."""
-        try:
-            cur = await self._request(
-                "GET", f"{APP_API_URL}/users/{self._user_id}/temperature/hot-flash-mode") or {}
-        except Exception:
-            return None
-        v = cur.get("enabled")
-        return v if isinstance(v, bool) else None
-
     async def set_hot_flash(self, enabled: bool) -> bool:
         """Turn Eight Sleep's Hot Flash mode on/off, keeping its delta and duration. Returns True
         if a change was written.

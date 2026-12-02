@@ -132,7 +132,7 @@ def test_denials_pull_the_wake_bias_down_where_markers_only_ever_pushed_it_up(re
     """The asymmetry that mattered: a marker gesture can only say the detector MISSED one."""
     from sleepctl.learning.wake_truth import wake_truth_profile
     _seed(repo)
-    eps = wake_review.suspected_awakenings(repo, NIGHT)
+    wake_review.suspected_awakenings(repo, NIGHT)
     # 12 awakenings the detector called and the sleeper denies -- it is crying wolf
     for k in range(12):
         ts = (T0 + timedelta(minutes=60 + k)).isoformat()

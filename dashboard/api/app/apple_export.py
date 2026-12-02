@@ -19,7 +19,7 @@ import json
 import os
 import time
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Iterator, Optional
 
 from app.apple_health import parse_ts, kick_consensus

@@ -11,8 +11,9 @@ wake-risk detectors see fast movement and HR with no controller changes. When th
 absent or its sample is stale, it transparently falls back to the Pod frame.
 
 Movement is the highest-value fast signal for awakening pre-emption (it is the immediate
-arousal precursor the 60s cloud bins away). A concrete BLE reader is provided as a lazily
--imported, documented adapter; the simulated source backs the tests.
+arousal precursor the 60s cloud bins away). The live BLE reader is the Polar Verity
+forwarder (``scripts/verity_forwarder.py`` + ``adapters/polar_pmd.py``); the simulated source
+backs the tests.
 """
 
 from __future__ import annotations
@@ -131,44 +132,3 @@ class FusedPodSensorSource(PodSensorSource):
         caps["wearable_fusion"] = True
         caps["wearable_max_sample_age_s"] = self.max_sample_age_s
         return caps
-
-
-class BLEHeartRateSource(RealtimeWearableSource):
-    """Reads a standard Bluetooth LE Heart Rate Service (0x180D) device — a $20 chest strap or
-    most wrist HR sensors — via ``bleak`` (lazy-imported so the package needs no BLE stack to
-    import). Real hardware; not exercised by the offline tests.
-
-    Notify on characteristic 0x2A37 (Heart Rate Measurement) gives ~1 Hz HR; many straps also
-    expose RR-intervals there for beat-to-beat HRV. Pair an accelerometer characteristic (or a
-    motion-capable sensor) to drive the sub-second ``movement`` index — the key fast precursor.
-    """
-
-    def __init__(self, address: str) -> None:
-        self.address = address
-        self._client = None
-        self._last: Optional[WearableSample] = None
-
-    async def connect(self) -> None:  # pragma: no cover - requires BLE hardware
-        from bleak import BleakClient  # lazy: only needed for real hardware
-
-        self._client = BleakClient(self.address)
-        await self._client.connect()
-
-        def _on_hr(_handle, data: bytearray) -> None:
-            # Heart Rate Measurement format (Bluetooth GATT): flags byte then HR (8/16-bit).
-            from datetime import datetime as _dt
-
-            flags = data[0]
-            hr = data[1] if not (flags & 0x01) else int.from_bytes(data[1:3], "little")
-            self._last = WearableSample(timestamp=_dt.now(), heart_rate=float(hr),
-                                        age_seconds=0.0)
-
-        await self._client.start_notify("00002a37-0000-1000-8000-00805f9b34fb", _on_hr)
-
-    def read_sample(self) -> Optional[WearableSample]:  # pragma: no cover - hardware
-        return self._last
-
-    async def close(self) -> None:  # pragma: no cover - requires BLE hardware
-        if self._client is not None:
-            await self._client.stop_notify("00002a37-0000-1000-8000-00805f9b34fb")
-            await self._client.disconnect()

@@ -23,7 +23,7 @@ import argparse
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 # make sleepctl + dashboard.api importable when run as a script
 sys.path.insert(0, "/app")

@@ -29,7 +29,8 @@ interface MetricChartProps {
   xFormatter?: (v: string) => string;
   yFormatter?: (v: number) => string;
   /** Overrides the generic "No data" fallback -- use to explain *why* data is missing
-   *  (e.g. Pod-subscription-gated physiology) instead of implying it's simply not loaded yet. */
+   *  (e.g. the Pod or the watch didn't report physiology) instead of implying it's simply not
+   *  loaded yet. */
   emptyMessage?: string;
 }
 

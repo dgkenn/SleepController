@@ -108,6 +108,10 @@ Run it any time on its own:
 
 ## If Eight Sleep says alarms are subscription-only
 
+> **Historical (contingency plan, never needed).** The vibration alarm works: verified on the bed
+> 2026-12-01, and the controller rings it at the smart-wake moment. Kept for the probe and the
+> fallback, should Eight Sleep ever start refusing the alarm write.
+
 The controller has never gone through the app UI — it talks to the Eight Sleep API directly with
 your own credentials. So a paywall enforced in the *app* may not apply to the *API*, and it can
 only ever MODIFY an existing alarm, which you already have from before the change. Whether the

@@ -29,7 +29,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional
+from typing import Callable, Optional
 
 from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
 
@@ -130,13 +130,6 @@ def _has_water(client) -> Optional[bool]:
         return client.device_status().get("has_water")
     except Exception:
         return None
-
-
-def _is_simulated(client) -> bool:
-    try:
-        return bool(client.device_status().get("simulated"))
-    except Exception:
-        return False
 
 
 class _Battery:

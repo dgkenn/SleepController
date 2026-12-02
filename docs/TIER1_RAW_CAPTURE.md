@@ -1,5 +1,7 @@
 # Tier 1 raw capture — feasibility verdict (researched June 2026)
 
+> **Obsolete (2026-12-02): Pod 2 era.** Written for the Pod 2 without an Autopilot membership. Superseded by [POD3_UPGRADE.md](POD3_UPGRADE.md) (the Pod 3's data paths); the `raw_capture` adapter stub has been removed. Kept as background; do not plan from it.
+
 **Question:** can we get sub-minute physiology from the Pod 2 by *passively* capturing its raw
 sensor upload, **without rooting the device**, in a way that's fully reversible?
 

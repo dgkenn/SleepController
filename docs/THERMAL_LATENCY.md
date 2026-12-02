@@ -1,5 +1,7 @@
 # Thermal actuation latency — empirical measurements (Pod 2.1, live)
 
+> **Note (2026-12-02): Pod 2.1 measurements.** The Pod 3's measured heat and cool rates are in `sleepctl/controller/thermal_latency.py` (`POD3_MEASURED_CALIBRATION`). The method below still applies; the numbers are the Pod 2.1's.
+
 The bed does **not** reach a commanded temperature instantly — there is a multi-minute lag
 between a `set_temp` command and the water/surface physically arriving. This latency is
 **large, asymmetric, and state-dependent**, and every time-sensitive maneuver (onset cascade,

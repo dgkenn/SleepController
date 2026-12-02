@@ -279,7 +279,6 @@ def test_the_beat_series_reaching_the_estimator_is_proved_not_assumed(repo, push
 def test_breathing_is_judged_over_a_window_not_one_tick(repo, pushes):
     """A tick without a breathing estimate is normal -- 262 of 1970 ticks carried one on
     2026-09-18 -- so only an empty WINDOW is a fault."""
-    from datetime import datetime as _dt, timezone as _tz
 
     _streaming(repo)
     _breathing(repo)

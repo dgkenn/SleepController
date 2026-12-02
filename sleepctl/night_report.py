@@ -73,6 +73,18 @@ def _explain_interventions(repo, n: int = 20) -> dict:
     }
 
 
+def _baseline_hrv(b) -> Optional[float]:
+    """The HRV baseline from a ``Baselines`` row. Its metrics are keyed by the BaselineEngine as
+    ``avg_hrv_7d_median`` / ``avg_hrv_14d_median``; there is no ``hrv_median`` attribute (reading
+    one always gave None, so the report and readiness never saw a baseline)."""
+    metrics = getattr(b, "metrics", None) or {}
+    for key in ("avg_hrv_7d_median", "avg_hrv_14d_median"):
+        v = metrics.get(key)
+        if v is not None:
+            return v
+    return None
+
+
 def _what_i_learned(repo) -> dict:
     sp = _safe(lambda: repo.latest_setpoints())
     learned = {"setpoint": None, "recent_actions": [], "baselines": None}
@@ -94,9 +106,7 @@ def _what_i_learned(repo) -> dict:
     } for a in actions]
     b = _safe(lambda: repo.latest_baselines())
     if b is not None:
-        learned["baselines"] = {
-            "hrv": getattr(b, "hrv_median", None) or getattr(b, "avg_hrv", None),
-        }
+        learned["baselines"] = {"hrv": _baseline_hrv(b)}
     return learned
 
 
@@ -113,7 +123,7 @@ def build_night_report(repo, cfg=None, mode: Optional[NightMode] = None) -> dict
         baseline_hrv = None
         b = _safe(lambda: repo.latest_baselines())
         if b is not None:
-            baseline_hrv = getattr(b, "hrv_median", None) or getattr(b, "avg_hrv", None)
+            baseline_hrv = _baseline_hrv(b)
         readiness = _safe(
             lambda: morning_readiness(last, nights, mode, baseline_hrv=baseline_hrv).to_dict(),
             {}) or {}

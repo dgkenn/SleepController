@@ -212,8 +212,6 @@ class TestRoomTempF:
         assert client._room_temp_f(user) is None
 
     def test_user_field_raising_falls_back(self):
-        user = _fake_user()
-
         class Raising:
             def __get__(self, obj, objtype=None):
                 raise IndexError("unloaded")
@@ -520,7 +518,7 @@ class TestPrimePod:
             calls.append(1)
             try:
                 raise RuntimeError("Conflict")
-            except RuntimeError as inner:
+            except RuntimeError:
                 # Simulate aiohttp's ClientResponseError chained as __cause__ with .status
                 raise RuntimeError("prime_pod failed") from _FakeHTTPError(409)
 

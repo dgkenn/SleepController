@@ -7,7 +7,6 @@ from __future__ import annotations
 import io
 import zipfile
 
-import pytest
 
 
 SECRET_PASSWORD = "hunter2-super-secret-password"

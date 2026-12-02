@@ -54,12 +54,6 @@ class ResponsiveSleepModel:
         self.woke_from = None
 
     # ------------------------------------------------------------------ source API
-    def now_dt(self) -> datetime:
-        return self.now
-
-    def now_(self) -> datetime:                # alias some callers use
-        return self.now
-
     def read_frame(self) -> SensorFrame:
         hr = 52 + (8 if self.stage in (SleepStage.AWAKE, SleepStage.LIGHT) else 0) \
             + (4 if self.stage is SleepStage.REM else 0)

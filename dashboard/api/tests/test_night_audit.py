@@ -1,5 +1,4 @@
 """The token-gated night audit, and the public snapshot keeping the night's sleep out."""
-import os
 
 from fastapi.testclient import TestClient
 

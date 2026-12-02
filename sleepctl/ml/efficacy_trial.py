@@ -293,10 +293,6 @@ def record_trial_outcome(repo, night_date: str, wake_events=None, deep_pct=None,
                                        outcome_score=outcome_score)
 
 
-def trial_rows(repo, resolved_only: bool = True) -> List[dict]:
-    return repo.efficacy_trial_rows(resolved_only=resolved_only)
-
-
 # --------------------------------------------------------------------------- result type
 
 

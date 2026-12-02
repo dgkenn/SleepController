@@ -3,7 +3,6 @@
 import tempfile
 from datetime import datetime, timedelta
 
-import pytest
 
 from sleepctl.config import AppConfig
 from sleepctl.controller.precursor import PrecursorDetector

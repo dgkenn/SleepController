@@ -31,7 +31,7 @@ minute. It is a screening test -- cheap, independent, and unable to be gamed by 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence
 
 #: Labels meaning the estimator thought the user was asleep.
 _ASLEEP = ("light", "deep", "rem")

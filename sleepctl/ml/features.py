@@ -7,7 +7,6 @@ derived per night from the preceding nights + that night's context. Pure stdlib.
 from __future__ import annotations
 
 import statistics
-from typing import Optional
 
 from sleepctl.storage.repository import Repository
 

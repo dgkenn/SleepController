@@ -45,10 +45,6 @@ def _note(ip: str, method: str, path: str, outcome: str) -> None:
                 pass
 
 
-def seen_summary() -> list:
-    return [{"ip": k[0], "method": k[1], "path": k[2], "outcome": k[3]} for k in _seen]
-
-
 def _handler(ingest):
     class Handler(BaseHTTPRequestHandler):
         def do_PUT(self):  # noqa: N802 (http.server naming)

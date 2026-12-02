@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from statistics import fmean, pstdev
-from typing import Optional
 
 from sleepctl.ml.dataset import CONTEXT_FEATURES, OUTCOMES, SETPOINT_FEATURES, FeatureRow
 from sleepctl.ml.linalg import ridge_fit

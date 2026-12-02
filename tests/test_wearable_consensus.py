@@ -97,7 +97,7 @@ def test_source_kinds():
 
 
 def test_consensus_recovers_the_night_and_learns_bevels_habit(repo):
-    t = _night(repo)
+    _night(repo)
     rep = wc.build(repo.conn)
     assert rep["n_nights"] == 1
     eps = wc.consensus_epochs(repo.conn, NIGHT)
