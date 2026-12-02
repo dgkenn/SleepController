@@ -4,9 +4,8 @@ import { useState } from 'react';
 import useSWR from 'swr';
 import { api, fetcher, HueConfig } from '@/lib/api';
 
-/** Philips Hue dawn light: drive your bulbs as a silent sunrise during the wake window —
- *  dim warm at the start, brighter toward your wake time, off once you're up. Works with any
- *  regular Hue bulbs; pick one room or several individual lights. */
+/** Philips Hue room lights for the smart alarm: full on at the wake moment (left on), a dim warm
+ *  sunrise before it. Pick one room (all its lights) or individual bulbs. */
 export default function HueCard() {
   const { data: cfg, mutate } = useSWR<HueConfig>('/api/wake/light/config', fetcher, {
     refreshInterval: 60000,
@@ -75,7 +74,7 @@ export default function HueCard() {
   return (
     <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-3">
       <div className="flex items-center justify-between">
-        <p className="text-xs text-gray-500 uppercase tracking-wider">Dawn light · Hue</p>
+        <p className="text-xs text-gray-500 uppercase tracking-wider">Room lights · Hue</p>
         <button
           onClick={() => save({ enabled: !cfg.enabled })}
           disabled={!cfg.paired || cfg.target_ids.length === 0}
@@ -93,8 +92,9 @@ export default function HueCard() {
       </div>
 
       <p className="text-[11px] text-gray-500 leading-relaxed">
-        A silent sunrise on your regular Hue bulbs during the wake window — dim warm → brighter →
-        off once you&apos;re up. Pairs over your LAN; no cloud account.
+        At your smart-wake moment every light in the room you pick comes on at full brightness and stays
+        on. Before that, a dim warm sunrise in the last 20 minutes. Press the button on the bridge, then
+        Pair, then pick your bedroom under Rooms. Pairs over your home Wi-Fi; no cloud account.
       </p>
 
       {/* Bridge IP + pairing */}

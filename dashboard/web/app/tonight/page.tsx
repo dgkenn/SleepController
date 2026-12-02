@@ -134,7 +134,7 @@ function TonightContent() {
   const [mode, setMode] = useState<'auto' | 'manual' | 'view'>('auto');
   const [targetTemp, setTargetTemp] = useState(70);
   const [wakeTime, setWakeTime] = useState('07:00');
-  const [windowMin, setWindowMin] = useState(0); // 0 = Auto (system chooses an appropriate window)
+  const [windowMin, setWindowMin] = useState(30); // 30 min before the alarm; 0 = Auto
   const [vibration, setVibration] = useState(50);
   const [nightType, setNightType] = useState('auto');
   const [loading, setLoading] = useState<string | null>(null);
@@ -371,6 +371,8 @@ function TonightContent() {
             onChange={handleWakeSave}
             onClear={data?.wake ? handleWakeClear : undefined}
             disabled={mode === 'view'}
+            status={data?.smart_wake}
+            armed={!!data?.wake}
           />
 
           {/* Wake-aware sleep plan (driven by the wake time + night type above) */}
@@ -382,11 +384,13 @@ function TonightContent() {
           {/* The morning therapy lamp: set up from here, then one tap to run a dose. */}
           <WakeLightCard />
 
+          {/* Room lights: on at full at the wake moment. */}
+          <HueCard />
+
           {/* Advisory and setup cards: CBT-I guidance, gym call, dawn light, weather. */}
-          <Disclosure title="More for tonight" summary="CBT-I · gym · dawn light · weather" storageKey="tonight-extras">
+          <Disclosure title="More for tonight" summary="CBT-I · gym · weather" storageKey="tonight-extras">
             <CBTIAdviceCard />
             <GymCard />
-            <HueCard />
             <WeatherCard />
           </Disclosure>
 

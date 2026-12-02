@@ -128,21 +128,6 @@ export default function WakeLightCard() {
         and shuts off after 45 minutes at most.
       </p>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          onClick={() =>
-            run('Starting the wake test…', async () => {
-              await api.wakeTest();
-              setMsg('Wake test sent: the bed vibrates in about a minute, room lights and lamp come on now.');
-            })
-          }
-          disabled={busy}
-          className={`${btn} bg-surface-raised text-gray-200 border border-surface-border`}
-        >
-          Test full wake (vibration + lights)
-        </button>
-      </div>
-
       {ready && (
         <div className="flex flex-wrap items-center gap-2">
           <button

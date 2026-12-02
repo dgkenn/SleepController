@@ -2233,6 +2233,8 @@ class LiveDashboardDaemon:
                       # The phone alarm: ringing or not, backend, sends. No topic, keys or
                       # receipt -- this block reaches the dashboard and diagnostics.
                       "phone_alarm": self._phone_alarm_status(),
+                      # The smart alarm: what fires at the wake and what happened last time.
+                      "smart_wake": self._smart_wake_status(),
                       "preemption": self.cycle.controller.preemption_summary(),
                       "steering": self.cycle.controller.steering_summary(),
                       "data_quality": self.cycle.controller.data_quality_summary(),
@@ -3120,6 +3122,8 @@ class LiveDashboardDaemon:
             "why": why, "power": int(power),
             "min_hold_min": float(min_hold_min if min_hold_min is not None
                                   else self.POD_RING_MIN_HOLD_MIN)})
+        self._smart_wake_last = {"fire": res.get("fire"), "why": why,
+                                 "stage": getattr(self, "_wake_last_stage", None)}
         self._log(f"smart wake: Pod vibration set for {str(res.get('fire'))[11:16]} ({why})")
         self._emit_event("wake", "info", "pod_ring", "Bed vibration started (smart wake).",
                          {"fire": res.get("fire"), "why": why})
@@ -3169,6 +3173,15 @@ class LiveDashboardDaemon:
             return                                # the deadline alarm is about to ring anyway
         await self._ring_pod_now(power, f"{la.get('reason') or 'light sleep'}; "
                                         f"{lead / 60:.0f} min before the alarm")
+
+    def _smart_wake_status(self) -> dict:
+        st = self._pod_ring_state() or {}
+        return {"vibration": not getattr(self, "_alarm_write_denied", False),
+                "ringing_since": st.get("fire"),
+                "room_lights": bool(self.hue_driver and self.hue_driver.targets),
+                "lamp": bool(getattr(self, "plug_driver", None)
+                             or (self.hue_driver and self.hue_driver.therapy_ids)),
+                "last": getattr(self, "_smart_wake_last", None)}
 
     async def _wake_test(self, power=None) -> None:
         """The whole wake sequence now: bed vibration (RISE), room lights full, therapy lamp."""

@@ -1,5 +1,8 @@
 'use client';
 
+import { useState } from 'react';
+import { api, SmartWakeStatus } from '@/lib/api';
+
 interface WakeTimePickerProps {
   value: string; // "HH:MM"
   windowMin?: number;
@@ -8,6 +11,8 @@ interface WakeTimePickerProps {
   onChange: (time: string, windowMin: number, vibration: number, nightType: string) => void;
   onClear?: () => void;
   disabled?: boolean;
+  status?: SmartWakeStatus | null;
+  armed?: boolean;
 }
 
 const VIBE_OPTIONS = [
@@ -31,7 +36,36 @@ export default function WakeTimePicker({
   onChange,
   onClear,
   disabled = false,
+  status,
+  armed = false,
 }: WakeTimePickerProps) {
+  const [testMsg, setTestMsg] = useState('');
+  const [testing, setTesting] = useState(false);
+  const runTest = async () => {
+    setTesting(true);
+    try {
+      await api.wakeTest();
+      setTestMsg('Sent: lights and lamp on now, the bed vibrates in about a minute and stops a couple of minutes later.');
+    } catch {
+      setTestMsg('Could not reach the computer that runs the bed.');
+    } finally {
+      setTesting(false);
+    }
+  };
+  const fmt = (iso?: string | null) =>
+    iso ? new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  const win = windowMin > 0 ? windowMin : 30;
+  const [hh, mm] = value.split(':').map((x) => parseInt(x, 10));
+  const startMin = (((hh * 60 + mm - win) % 1440) + 1440) % 1440;
+  const clock = (m: number) =>
+    `${Math.floor(m / 60) % 12 || 12}:${String(m % 60).padStart(2, '0')}${m < 720 ? ' am' : ' pm'}`;
+  const windowStart = clock(startMin);
+  const windowEnd = Number.isNaN(hh) ? value : clock(hh * 60 + mm);
+  const steps: { on: boolean; label: string }[] = [
+    { on: vibration > 0 && (status?.vibration ?? true), label: 'Bed vibration (starts gentle, builds)' },
+    { on: !!status?.lamp, label: 'Therapy lamp' },
+    { on: !!status?.room_lights, label: 'All room lights to full (Hue)' },
+  ];
   return (
     <div className="bg-surface-raised rounded-2xl p-4 space-y-4">
       <div className="flex items-center justify-between">
@@ -135,16 +169,50 @@ export default function WakeTimePicker({
       </div>
 
       <p className="text-xs text-gray-600 leading-relaxed">
-        Wakes you with warmth{vibration > 0 ? ' + gentle vibration' : ''} during your lightest
-        sleep in the{' '}
-        {windowMin > 0
-          ? `${windowMin}-minute window`
-          : 'window chosen for you'}{' '}
-        before this time
-        {windowMin === 0 &&
-          ' — wider when you’re rested, narrower on short/work nights, in sleep debt, or when the gym call moves it earlier'}
-        . Audio stays off.
+        {windowMin > 0 ? (
+          <>
+            Wakes you at your lightest sleep between <b className="text-gray-400">{windowStart}</b> and{' '}
+            <b className="text-gray-400">{windowEnd}</b>; if you stay in deep sleep, at {windowEnd}.
+          </>
+        ) : (
+          <>
+            Wakes you at your lightest sleep in a window chosen for tonight before {value} (wider when
+            you’re rested, narrower on short nights or in sleep debt).
+          </>
+        )}{' '}
+        The bed warms toward it. Alarms set in the Eight Sleep app are picked up in the evening with a
+        30-minute window. Audio stays off.
       </p>
+
+      <div className="space-y-1">
+        <p className="text-xs text-gray-500">At the wake moment</p>
+        {steps.map((st) => (
+          <p key={st.label} className={`text-xs ${st.on ? 'text-gray-300' : 'text-gray-600'}`}>
+            {st.on ? '✓' : '○'} {st.label}
+            {!st.on && st.label.includes('Hue') && ' — not set up (Room lights card below)'}
+            {!st.on && st.label.includes('lamp') && ' — not set up'}
+          </p>
+        ))}
+        {armed && <p className="text-xs text-success">Armed for {windowEnd}.</p>}
+        {status?.ringing_since && (
+          <p className="text-xs text-amber-400">Vibrating since {fmt(status.ringing_since)}.</p>
+        )}
+        {status?.last && !status.ringing_since && (
+          <p className="text-xs text-gray-500">
+            Last wake: {fmt(status.last.fire)}
+            {status.last.stage ? ` from ${status.last.stage.toLowerCase()} sleep` : ''} ({status.last.why})
+          </p>
+        )}
+      </div>
+
+      <button
+        onClick={runTest}
+        disabled={testing || disabled}
+        className="text-xs px-3 py-2 rounded-lg font-medium bg-surface-card text-gray-200 border border-surface-border disabled:opacity-50"
+      >
+        {testing ? 'Sending…' : 'Test the full wake now'}
+      </button>
+      {testMsg && <p className="text-[11px] text-gray-400">{testMsg}</p>}
     </div>
   );
 }

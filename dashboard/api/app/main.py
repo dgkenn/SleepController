@@ -893,6 +893,7 @@ def tonight(repo=Depends(repo_dep), user: str = AuthDep):
         "power_on": extra.get("power_on", True),
         "away": extra.get("away", False),
         "wake": extra.get("wake"),
+        "smart_wake": extra.get("smart_wake"),
         "session_mode": extra.get("session_mode", "night"),
         "nap": extra.get("nap"),
         "nap_deadline": extra.get("nap_deadline"),

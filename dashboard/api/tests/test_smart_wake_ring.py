@@ -20,6 +20,17 @@ from app.db import get_repo  # noqa: E402
 from live_daemon import LiveDashboardDaemon  # noqa: E402
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_ring_left_behind():
+    yield
+    repo = get_repo()
+    repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_ring_state'")
+    repo.conn.commit()
+
+
 def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 

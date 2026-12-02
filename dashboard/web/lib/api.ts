@@ -147,6 +147,14 @@ export interface ThermalHealth {
   gap: number | null;
 }
 
+export interface SmartWakeStatus {
+  vibration: boolean;
+  ringing_since: string | null;
+  room_lights: boolean;
+  lamp: boolean;
+  last: { fire: string; why: string; stage: string | null } | null;
+}
+
 export interface TonightResponse {
   mode: 'auto' | 'manual' | 'view' | 'paused' | 'away';
   state: string;
@@ -154,6 +162,7 @@ export interface TonightResponse {
   power_on: boolean;
   away: boolean;
   wake: WakeInfo | null;
+  smart_wake?: SmartWakeStatus | null;
   session_mode: 'night' | 'induce' | 'nap';
   nap: NapPlan | null;
   nap_deadline: string | null;
