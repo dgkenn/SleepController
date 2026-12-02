@@ -128,6 +128,17 @@ def _iso(now: datetime | None) -> str:
 #: token-gated /diag keep it whole.
 _PERSONAL_DETAIL_CHECKS = frozenset({"staging_plausibility"})
 
+#: Stage minutes ("rem (196.5 min)", "deep 42 min") are a night's sleep data: never public,
+#: whichever check's text they turn up in.
+_STAGE_MINUTES = re.compile(
+    r"\b(deep|rem|light|core|awake|wake|n1|n2|n3)(\s*\(?\s*)\d+(?:\.\d+)?\s*min\)?", re.I)
+
+
+def _scrub(text):
+    if not isinstance(text, str):
+        return text
+    return _STAGE_MINUTES.sub(lambda m: f"{m.group(1)} (withheld)", text)
+
 
 def _copy_checks(checks) -> list:
     out = []
@@ -137,8 +148,13 @@ def _copy_checks(checks) -> list:
         if not isinstance(c, dict):
             continue
         entry = {k: c.get(k) for k in _CHECK_KEYS}
-        if c.get("id") in _PERSONAL_DETAIL_CHECKS and entry.get("detail"):
-            entry["detail"] = "detail withheld from the public snapshot (personal sleep data)"
+        if c.get("id") in _PERSONAL_DETAIL_CHECKS:
+            if entry.get("detail"):
+                entry["detail"] = "detail withheld from the public snapshot (personal sleep data)"
+            if entry.get("remedy"):
+                entry["remedy"] = "see the dashboard's diagnostics (personal sleep data)"
+        for k in ("title", "detail", "remedy"):
+            entry[k] = _scrub(entry.get(k))
         out.append(entry)
     return out
 
@@ -372,8 +388,8 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "schema": SCHEMA,
         "generated_utc": generated,
         "verdict": diag.get("verdict"),
-        "headline": diag.get("headline"),
-        "primary_remedy": diag.get("primary_remedy"),
+        "headline": _scrub(diag.get("headline")),
+        "primary_remedy": _scrub(diag.get("primary_remedy")),
         "version": {"sha": version.get("sha"), "branch": version.get("branch")},
         "checks": _copy_checks(diag.get("checks")),
         "playbook_matches": _copy_playbook_matches(diag.get("playbook_matches")),
