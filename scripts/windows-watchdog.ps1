@@ -1078,6 +1078,18 @@ function Ensure-LanAccess {
             Log "lan: the port-3000 firewall rule was DISABLED -- re-enabled it"
         }
     } catch { Log "lan: could not ensure the port-3000 firewall rule: $_" }
+    # The HDS watch app's default port (Apple Watch heart rate over Wi-Fi). Ensured here, not only
+    # at startup: a self-update restarts the API (which listens on 3476) but not this script.
+    try {
+        $h = Get-NetFirewallRule -DisplayName "SleepController HDS 3476" -ErrorAction SilentlyContinue
+        if (-not $h) {
+            New-NetFirewallRule -DisplayName "SleepController HDS 3476" -Direction Inbound `
+                -LocalPort 3476 -Protocol TCP -Action Allow -Profile Private,Domain -ErrorAction Stop | Out-Null
+            Log "lan: added the inbound firewall rule for port 3476 (HDS, Apple Watch heart rate)"
+        } elseif ("$($h.Enabled)" -ne "True") {
+            Enable-NetFirewallRule -DisplayName "SleepController HDS 3476" -ErrorAction SilentlyContinue
+        }
+    } catch { Log "lan: could not ensure the port-3476 firewall rule: $_" }
 
     if ($isPublic) {
         # Scoped to LocalSubnet: this opens 3000 to devices on the same network only, never to
