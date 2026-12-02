@@ -257,6 +257,11 @@ class Tunables:
     #: Share of pre-empt EPISODES withheld at random (logged as maneuver "preempt", applied=0),
     #: so the ledger can measure whether pre-empting prevents the awakening. Capped at 0.5.
     preempt_withhold_frac: float = 0.3
+    #: Read by getattr with these defaults and never declared, so not tunable (2026-12 audit):
+    #: the hours a wearable-only bed entry may start a session, and a nap's onset grace.
+    presence_entry_start_h: int = 19
+    presence_entry_end_h: int = 5
+    nap_onset_grace_min: float = 22.0
     #: WAKE PREVENTION (docs/WAKE_PREVENTION.md). Heart-rate and movement signs of an arousal
     #: lead it by seconds (Bonnet & Arand 1997; Sforza 2000) while the water takes ~15 min to
     #: reach the skin, so a one-tick blip is no reason to move the bed: an evidence-based
@@ -908,9 +913,10 @@ class ThermalTrialConfig:
     wakefulness, the opposite of this controller's default cool bias -- we don't know this
     user's personal dose-response, so the trial has to be able to test both directions.
 
-    OFF by default: unlike the efficacy micro-trial (which only toggles active/sham CONTROL,
-    never the temperature itself), this changes what temperature the bed actually runs at
-    overnight, so it must be explicitly opted into.
+    ON since 2026-09-20 (see ``enabled``), and it STANDS DOWN while Autopilot is on
+    (learning.autopilot learns per phase and adopts what works; this trial's recorded nights
+    seed it). Unlike the efficacy micro-trial (which only toggles active/sham CONTROL), it
+    changes the temperature the bed runs at overnight.
     """
 
     # ON since 2026-09-20, at the user's explicit request. The question it answers is the one

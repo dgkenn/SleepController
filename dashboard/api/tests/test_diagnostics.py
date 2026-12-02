@@ -836,7 +836,7 @@ def test_arrival_timing_is_moot_while_pre_emption_does_not_cool(repo, monkeypatc
     monkeypatch.setattr(pt, "from_repo", lambda *a, **k: _timing_report(last_failure_days_ago=1))
     assert diagnostics._settle_cooling_allowed() is False
     c = diagnostics._check_prevention_timing(repo)
-    assert c["status"] == "info" and "moot" in c["detail"]
+    assert c["status"] == "info" and "pre-emption warms" in c["detail"]
 
 
 def test_a_long_resolved_pre_emption_problem_stops_pinning_the_verdict(repo, monkeypatch):

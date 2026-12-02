@@ -46,7 +46,7 @@ import json
 import math
 import random
 from datetime import datetime, timedelta
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 PHASES = ("early", "middle", "late")
 LADDER = (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0)

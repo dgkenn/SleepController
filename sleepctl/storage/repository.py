@@ -21,12 +21,10 @@ from sleepctl.models import (
     CorrectionAction,
     Decision,
     Intervention,
-    NightObjective,
     NightSummary,
     SensorFrame,
     SetpointProfile,
     SleepStage,
-    ThermalIntent,
 )
 from sleepctl.storage import schema
 
