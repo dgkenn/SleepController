@@ -179,6 +179,8 @@ def test_the_ack_endpoint_records_a_health_ack_and_ignores_ordinary_alerts(auth_
 @pytest.fixture(params=["Etc/GMT+12", "Etc/GMT-14"])
 def far_tz(request, monkeypatch):
     """A zone whose local date differs from the UTC date for half of every day."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("switching the process time zone needs time.tzset (POSIX only)")
     monkeypatch.setenv("TZ", request.param)
     time.tzset()
     yield

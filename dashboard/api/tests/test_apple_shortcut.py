@@ -8,6 +8,13 @@ from app import apple_health
 
 @pytest.fixture()
 def eastern(monkeypatch):
+    if not hasattr(time, "tzset"):     # Windows: the process zone can't be switched mid-run
+        machine_is_eastern = (time.localtime(1768478400).tm_gmtoff,          # 2026-01-15: EST
+                              time.localtime(1784116800).tm_gmtoff) == (-18000, -14400)  # EDT
+        if not machine_is_eastern:
+            pytest.skip("needs the process zone set to US/Eastern; time.tzset is POSIX only")
+        yield
+        return
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
     yield

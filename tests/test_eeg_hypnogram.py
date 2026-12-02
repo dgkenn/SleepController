@@ -21,11 +21,24 @@ NIGHT = "2026-09-24"
 @pytest.fixture()
 def eastern(monkeypatch):
     """Run with the machine in US/Eastern so naive-local and UTC genuinely differ."""
+    if not hasattr(time, "tzset"):     # Windows: the process zone can't be switched mid-run
+        yield
+        return
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.fixture()
+def eastern_only(eastern):
+    """For assertions that hold only in US/Eastern. Without time.tzset (Windows) the zone can't
+    be switched, so these run only if the machine already keeps Eastern time."""
+    machine_is_eastern = (time.localtime(1768478400).tm_gmtoff,          # 2026-01-15: EST
+                          time.localtime(1784116800).tm_gmtoff) == (-18000, -14400)  # 07-15: EDT
+    if not hasattr(time, "tzset") and not machine_is_eastern:
+        pytest.skip("needs the process zone set to US/Eastern; time.tzset is POSIX only")
 
 
 @pytest.fixture()
@@ -59,7 +72,7 @@ def test_numeric_code_four_depends_on_the_scheme():
 
 
 # --------------------------------------------------------------------------- formats
-def test_csv_with_offset_timestamps_is_exact_whatever_the_machine_zone(eastern):
+def test_csv_with_offset_timestamps_is_exact_whatever_the_machine_zone(eastern_only):
     h = hi.parse_hypnogram("timestamp,stage\n2026-09-25T03:00:00Z,W\n"
                            "2026-09-25T03:00:30Z,N2\n2026-09-25T03:01:00Z,N3\n")
     assert [s for _, s, _ in h.epochs] == ["awake", "light", "deep"]
@@ -195,7 +208,7 @@ def _raw_rows(repo, night, start_local: datetime, n: int, stage_fn=lambda i: "li
     repo.conn.commit()
 
 
-def test_import_infers_the_controller_night_and_replaces_on_reimport(repo, eastern):
+def test_import_infers_the_controller_night_and_replaces_on_reimport(repo, eastern_only):
     # A day sleeper: 04:00-05:00 local sits under the PREVIOUS date by the noon cutoff, but
     # the controller filed this session under NIGHT.
     _raw_rows(repo, NIGHT, datetime(2026, 9, 25, 4, 0), 120)
@@ -221,7 +234,7 @@ def test_kappa_and_confusion():
     assert ea.cohen_kappa(t, ["light"] * 20) == pytest.approx(0.0)
 
 
-def test_agreement_report_aligns_local_ticks_with_utc_epochs(repo, eastern):
+def test_agreement_report_aligns_local_ticks_with_utc_epochs(repo, eastern_only):
     start = datetime(2026, 9, 24, 23, 0)
     truth = (["awake"] * 10 + ["light"] * 40 + ["deep"] * 30 + ["awake"] * 6
              + ["rem"] * 30 + ["light"] * 20)

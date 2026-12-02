@@ -116,6 +116,11 @@ class SleepController:
         self._arch_light_min = 0.0
         self._arch_last_ts: Optional[datetime] = None
         self._deepen_active = False         # edge-trigger for steer-event logging
+        self._deficit_since: Optional[datetime] = None   # persistence clock for a new deficit
+        #: Trust gate for acting on stage labels (set nightly by the daemon from the morning
+        #: Apple / Eight Sleep comparison; see wearable_consensus.staging_trust).
+        self.labels_trusted = False
+        self.labels_trust_reason: Optional[str] = None
         self.last_steer = None              # last SteerDecision (telemetry)
         self.pending_steer_event = None     # consumed + logged by the cycle
         self.pending_preempt_event = None   # consumed + logged by the cycle (maneuver "preempt")
@@ -1244,6 +1249,7 @@ class SleepController:
         elif state is ControllerState.WAKE_RECOVERY:
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
             self._deepen_active = False     # an awakening breaks any active deepen maneuver
+            self._deficit_since = None
             # Recovery IS a settle, so the quiet clock restarts here too -- otherwise the bed
             # would release the moment recovery handed back to maintenance.
             self._last_settle_at = now
@@ -1780,6 +1786,34 @@ class SleepController:
         if est_sleep_min is not None:
             self.est_sleep_min = float(est_sleep_min)
 
+    def available_sleep_min(self, required_wake=None) -> Optional[float]:
+        """Minutes from detected sleep ONSET to the wake deadline: the length of tonight's ideal
+        night. None when either end is unknown (the plan's estimate stands in).
+
+        This replaces the plan's estimate as soon as onset is known. The plan is made when the
+        alarm is set, which for an alarm adopted from the Eight Sleep app is early evening, so
+        its "bedtime -> alarm" window could be 13 hours."""
+        onset = self._sleep_onset_time
+        if onset is None or required_wake is None:
+            return None
+        try:
+            mins = (required_wake - onset).total_seconds() / 60.0
+        except TypeError:
+            return None
+        return mins if 0.0 < mins <= 16 * 60 else None
+
+    def ideal_night(self, required_wake=None) -> Optional[dict]:
+        """Tonight's ideal architecture from onset to the deadline (dashboard/telemetry)."""
+        if self.night_targets is None:
+            return None
+        avail = self.available_sleep_min(required_wake)
+        if avail is None:
+            avail = self.est_sleep_min
+        try:
+            return self.steering.build_template(self.night_targets, available_min=avail).summary()
+        except Exception:
+            return None
+
     def _evaluate_steering(self, now, frame, wake_detected, minutes_in_bed,
                            required_wake=None) -> bool:
         """Run the in-night steerer (MAINTENANCE only). Returns True to nudge deeper this tick.
@@ -1814,20 +1848,36 @@ class SleepController:
         risk_low = (not wake_detected) and (not getattr(self, "_preempt_cool", False))
         mins_to_wake = ((required_wake - now).total_seconds() / 60.0
                         if required_wake is not None else None)
+        self._last_required_wake = required_wake
         steer = self.steering.evaluate(
             minutes_since_onset=mso, est_sleep_min=est,
             deep_min_so_far=self._arch_deep_min, rem_min_so_far=self._arch_rem_min,
             current_stage=frame.stage, targets=self.night_targets, risk_low=risk_low,
-            minutes_to_wake=mins_to_wake, wake_window_min=self.effective_wake_window_min())
+            minutes_to_wake=mins_to_wake, wake_window_min=self.effective_wake_window_min(),
+            available_min=self.available_sleep_min(required_wake),
+            latched=bool(self._deepen_active))
         self.last_steer = steer
-        deepen = steer.deepen
+        # PERSISTENCE: a fresh deficit verdict has to hold for ``steer_deepen_persist_min``
+        # before it becomes a maneuver. Once latched, the evaluator's hysteresis keeps it.
+        if steer.deepen and not self._deepen_active:
+            if self._deficit_since is None or now < self._deficit_since:
+                self._deficit_since = now
+            held = (now - self._deficit_since).total_seconds() / 60.0
+            deepen = held >= float(getattr(cfg.tunables, "steer_deepen_persist_min", 0.0) or 0.0)
+        else:
+            deepen = steer.deepen
+            if not steer.deepen:
+                self._deficit_since = None
         # n-of-1 control: ACTUATE only on 'act' nights; on 'observe'/disabled nights the steerer
         # still judges + logs a SHADOW event (applied=0) but does NOT cool — that's the control arm
         # the deepening-response learner compares against (does cooling beat the natural base rate?).
-        # With stage-label actuation off, every deepen verdict is a shadow event (applied=0):
-        # the maintenance routine does not act on it, and the ledger must say so.
-        actuate = (deepen and self.steer_actuate
-                   and bool(getattr(cfg.tunables, "stage_label_actuation", True)))
+        # Acting on a stage label also needs labels worth acting on: either the label mapping is
+        # on by hand, or the TRUST GATE is open (our stager has agreed with the Apple/Eight Sleep
+        # consensus over enough recent nights; set by the daemon from the morning comparison).
+        # Otherwise every deepen verdict is a shadow event (applied=0), and the ledger says so.
+        labels_ok = (bool(getattr(cfg.tunables, "stage_label_actuation", True))
+                     or bool(getattr(self, "labels_trusted", False)))
+        actuate = deepen and self.steer_actuate and labels_ok
         # Edge-trigger the steer-event ledger when the deepen VERDICT first starts (either arm), so
         # the learner scores stage response + any awakening for both actuated and control nights.
         if deepen and not self._deepen_active:
@@ -2027,6 +2077,7 @@ class SleepController:
         self._arch_deep_min = self._arch_rem_min = self._arch_light_min = 0.0
         self._arch_last_ts = None
         self._deepen_active = False
+        self._deficit_since = None
         self.last_steer = None
 
     def _accrue_architecture(self, now: datetime, stage) -> None:
@@ -2081,6 +2132,9 @@ class SleepController:
             "deep_min_so_far": round(self._arch_deep_min, 1),
             "rem_min_so_far": round(self._arch_rem_min, 1),
             "reason": s.reason if s else None,
+            "ideal_night": self.ideal_night(getattr(self, "_last_required_wake", None)),
+            "labels_trusted": bool(getattr(self, "labels_trusted", False)),
+            "labels_trust_reason": getattr(self, "labels_trust_reason", None),
         }
 
     def set_settle_nudge(self, nudge_f: float) -> None:

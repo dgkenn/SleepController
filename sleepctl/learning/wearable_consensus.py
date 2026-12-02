@@ -260,6 +260,29 @@ def _segments(conn, lo: float, hi: float) -> Dict[str, List[Tuple[float, float, 
     return out
 
 
+def _unstaged_kinds(conn, lo: float, hi: float) -> set:
+    """Source kinds with Health sleep samples overlapping [lo, hi) that carry NO sleep stage
+    (only "asleep" / "in bed"). AutoSleep writes its nights to Health this way, so it has
+    nothing to compare epoch by epoch; the gate says so instead of a bare 0 nights."""
+    lo_s = datetime.fromtimestamp(lo - 86400, timezone.utc).isoformat()
+    hi_s = datetime.fromtimestamp(hi + 86400, timezone.utc).isoformat()
+    try:
+        rows = conn.execute("SELECT start, end, stage, source FROM health_sleep "
+                            "WHERE end > ? AND start < ?", (lo_s, hi_s)).fetchall()
+    except Exception:
+        return set()
+    seen, staged = set(), set()
+    for st, en, stage, src in rows:
+        kind = source_kind(src)
+        a, b = _iso_unix(st), _iso_unix(en)
+        if kind is None or a is None or b is None or not (b > lo and a < hi):
+            continue
+        seen.add(kind)
+        if _HEALTH_STAGE.get(str(stage or "").lower()):
+            staged.add(kind)
+    return seen - staged
+
+
 def _label_at(segs: Sequence[Tuple[float, float, str]], t: float) -> Optional[str]:
     for a, b, c in segs:
         if a <= t < b:
@@ -501,6 +524,15 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
     # OV_MIN_NIGHTS nights first; until then it is reported, not counted.
     refs = set(REFERENCES)
     gates = {src: _earned_gate(assembled, src) for src in GATED}
+    unstaged: Dict[str, int] = {}
+    for a in assembled:
+        if a.get("times"):
+            for kind in _unstaged_kinds(conn, a["times"][0], a["times"][-1] + EPOCH_S):
+                unstaged[kind] = unstaged.get(kind, 0) + 1
+    for src, g in gates.items():
+        if g["nights"] == 0 and unstaged.get(src):
+            g["why"] = (f"present on {unstaged[src]} compared night(s) but writes only "
+                        f"asleep / in-bed to Apple Health, no stages: nothing to compare")
     for src, g in gates.items():
         if not g["votes"]:
             refs.discard(src)
@@ -679,6 +711,46 @@ def run(repo, **kw) -> dict:
     return out
 
 
+#: Trust gate for acting on our own stage labels in the night (the deepen maneuver). Consumer
+#: staging agrees with PSG at kappa ~0.2-0.5; acting on a label needs this stager to have done
+#: at least as well as the bar the other raters must clear to vote, on enough recent nights.
+TRUST_MIN_KAPPA = OV_MIN_KAPPA
+TRUST_MIN_NIGHTS = 3
+TRUST_WINDOW_NIGHTS = 7
+_TRUST_PAIRS = ("ours~consensus", "apple~ours", "eightsleep~ours")
+
+
+def staging_trust(conn) -> dict:
+    """Is our live stager good enough to steer the bed by? Reads the last morning comparison:
+    of the latest ``TRUST_WINDOW_NIGHTS`` compared nights, at least ``TRUST_MIN_NIGHTS`` must
+    agree with the reference (the Apple/Bevel consensus, else Apple, else Eight Sleep) at kappa
+    >= ``TRUST_MIN_KAPPA``, and the pooled agreement over those nights must clear it too.
+    Returns ``{"trusted", "reason", "nights", "passing"}`` (no stage data)."""
+    rep = load_report(conn) or {}
+    rows = []
+    for n in rep.get("nights") or []:
+        kap = n.get("kappa") or {}
+        for pair in _TRUST_PAIRS:
+            if kap.get(pair) is not None:
+                rows.append((str(n.get("night_date") or ""), float(kap[pair]), pair))
+                break
+    rows.sort()
+    rows = rows[-TRUST_WINDOW_NIGHTS:]
+    passing = sum(1 for _, k, _ in rows if k >= TRUST_MIN_KAPPA)
+    mean = (sum(k for _, k, _ in rows) / len(rows)) if rows else None
+    trusted = passing >= TRUST_MIN_NIGHTS and mean is not None and mean >= TRUST_MIN_KAPPA
+    if not rows:
+        reason = "no night compared against Apple / Eight Sleep yet"
+    elif trusted:
+        reason = (f"stager agreed with the reference on {passing}/{len(rows)} recent nights "
+                  f"(mean kappa {mean:.2f})")
+    else:
+        reason = (f"stager agreed on {passing}/{len(rows)} recent nights (need "
+                  f"{TRUST_MIN_NIGHTS} at kappa >= {TRUST_MIN_KAPPA}; mean {mean:.2f})")
+    return {"trusted": bool(trusted), "reason": reason, "nights": len(rows),
+            "passing": passing, "mean_kappa": None if mean is None else round(mean, 3)}
+
+
 def snapshot(conn) -> dict:
     """Agreement figures only -- no stage minutes or times (the health branch is public)."""
     rep = load_report(conn)
@@ -697,5 +769,5 @@ def snapshot(conn) -> dict:
     return out
 
 
-__all__ = ["source_kind", "assemble_night", "dawid_skene", "build", "consensus_epochs",
+__all__ = ["staging_trust", "source_kind", "assemble_night", "dawid_skene", "build", "consensus_epochs",
            "consensus_nights", "calibrate", "run", "snapshot", "load_report", "CONF_MIN"]

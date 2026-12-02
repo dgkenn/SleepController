@@ -17,6 +17,9 @@ START = datetime(2026, 11, 21, 23, 0, 0)   # naive local
 
 @pytest.fixture()
 def eastern(monkeypatch):
+    if not hasattr(time, "tzset"):     # Windows: the process zone can't be switched mid-run
+        yield
+        return
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
     yield

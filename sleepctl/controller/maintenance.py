@@ -28,6 +28,11 @@ class MaintenanceRoutine:
             # awakening is brewing, the schedule when it has been quiet, otherwise hold.
             if preempt_cool:
                 return ThermalIntent.SETTLE_COOL
+            if deepen:
+                # Only reaches here when the controller ACTUATES a deepen, which with label
+                # actuation off requires the staging trust gate to be open. The thermal resolver
+                # bounds it to ``steer_deepen_max_drop_f`` below neutral.
+                return ThermalIntent.DEEP_BIAS_COOL
             return ThermalIntent.NEUTRAL if release else ThermalIntent.STABILIZE
         if frame.stage is SleepStage.DEEP:
             # Never disturb deep sleep with proactive moves; the deep-bias cool already runs.

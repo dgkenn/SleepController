@@ -7,6 +7,7 @@ file with the dashboard tables applied, isolated per test.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -142,7 +143,7 @@ def test_write_exports_writes_one_file_per_recent_night(tmp_path):
     out_dir = str(tmp_path / "out")
     paths = night_export.write_exports(db_path, out_dir, nights=14)
     assert len(paths) == 2
-    names = {p.split("/")[-1] for p in paths}
+    names = {os.path.basename(p) for p in paths}      # str paths; "\\"-separated on Windows
     assert names == {"night-2026-08-22.json", "night-2026-08-23.json"}
     for p in paths:
         with open(p) as fh:

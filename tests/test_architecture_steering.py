@@ -36,7 +36,7 @@ def _steer(cfg=None):
 def test_deepen_fires_when_light_and_behind_the_deep_curve_and_risk_low():
     s = _steer()
     tgt = targets_for(NightMode.NORMAL)
-    d = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    d = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                    rem_min_so_far=4.0, current_stage=SleepStage.LIGHT, targets=tgt, risk_low=True)
     assert d.maneuver == "deepen" and d.deepen is True
     assert d.deep_deficit_min > 8.0
@@ -45,7 +45,7 @@ def test_deepen_fires_when_light_and_behind_the_deep_curve_and_risk_low():
 def test_no_deepen_when_risk_not_low():
     s = _steer()
     tgt = targets_for(NightMode.NORMAL)
-    d = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    d = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                    rem_min_so_far=4.0, current_stage=SleepStage.LIGHT, targets=tgt, risk_low=False)
     assert d.maneuver == "hold"   # maintenance first — never steer into a brewing arousal
 
@@ -54,7 +54,7 @@ def test_no_deepen_when_on_the_deep_curve():
     s = _steer()
     tgt = targets_for(NightMode.NORMAL)
     # plenty of deep already -> no deficit -> hold
-    d = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=40.0,
+    d = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=40.0,
                    rem_min_so_far=4.0, current_stage=SleepStage.LIGHT, targets=tgt, risk_low=True)
     assert d.maneuver == "hold" and d.on_deep_curve is True
 
@@ -73,10 +73,10 @@ def test_never_pulls_out_of_rem_or_deep_to_chase_deep():
     tgt = targets_for(NightMode.NORMAL)
     # In DEEP early we DEFEND (hold), never acquire; in REM early we just hold (REM defend is
     # back-half). Either way we never emit a 'deepen' that would pull you out of a good state.
-    deep = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    deep = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                       rem_min_so_far=4.0, current_stage=SleepStage.DEEP, targets=tgt, risk_low=True)
     assert deep.maneuver == "defend_deep" and deep.deepen is False
-    rem = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    rem = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                      rem_min_so_far=4.0, current_stage=SleepStage.REM, targets=tgt, risk_low=True)
     assert rem.deepen is False
 
@@ -86,12 +86,12 @@ def test_stands_down_for_the_wakeup_trajectory_near_the_deadline():
     tgt = targets_for(NightMode.NORMAL)
     # Same deep deficit + light + risk low, but the wake deadline is close -> DO NOT deepen; hand
     # off to the wake-up ramp so we don't wake you out of freshly-induced deep sleep (inertia).
-    near = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    near = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                       rem_min_so_far=4.0, current_stage=SleepStage.LIGHT, targets=tgt,
                       risk_low=True, minutes_to_wake=40)
     assert near.maneuver == "hold" and "wake" in near.reason
     # plenty of time left -> deepen normally
-    far = s.evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    far = s.evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                      rem_min_so_far=4.0, current_stage=SleepStage.LIGHT, targets=tgt,
                      risk_low=True, minutes_to_wake=300)
     assert far.maneuver == "deepen"
@@ -133,7 +133,7 @@ def test_rem_unblock_is_off_by_default_and_gated_on():
 def test_disabled_steering_always_holds():
     cfg = AppConfig.default()
     cfg.tunables.inight_steering_enabled = False
-    d = _steer(cfg).evaluate(minutes_since_onset=30, est_sleep_min=420, deep_min_so_far=2.0,
+    d = _steer(cfg).evaluate(minutes_since_onset=60, est_sleep_min=420, deep_min_so_far=2.0,
                              rem_min_so_far=4.0, current_stage=SleepStage.LIGHT,
                              targets=targets_for(NightMode.NORMAL), risk_low=True)
     assert d.maneuver == "hold"
@@ -173,9 +173,14 @@ def test_controller_accrues_architecture_and_logs_a_deepen_edge():
         ctrl._accrue_architecture(onset + timedelta(minutes=i), SleepStage.LIGHT)
     assert ctrl._arch_light_min > 4.0 and ctrl._arch_deep_min == 0.0
 
-    now = onset + timedelta(minutes=30)
+    # PERSISTENCE: the first deficit verdict starts a clock; the bed acts once it has held.
+    first = onset + timedelta(minutes=50)
+    assert ctrl._evaluate_steering(first, _frame(first, SleepStage.LIGHT), wake_detected=False,
+                                   minutes_in_bed=55) is False
+    assert ctrl.last_steer.maneuver == "deepen" and ctrl.pending_steer_event is None
+    now = onset + timedelta(minutes=60)
     light = _frame(now, SleepStage.LIGHT)
-    deepen = ctrl._evaluate_steering(now, light, wake_detected=False, minutes_in_bed=35)
+    deepen = ctrl._evaluate_steering(now, light, wake_detected=False, minutes_in_bed=65)
     assert deepen is True
     assert ctrl._deepen_active is True
     assert ctrl.pending_steer_event is not None         # edge-triggered ledger entry

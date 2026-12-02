@@ -81,9 +81,10 @@ def test_controller_observe_night_logs_shadow_and_does_not_cool():
     ctrl.set_steer_policy(actuate=False)                 # a control/observe night
     onset = datetime(2026, 6, 24, 0, 30)
     ctrl._sleep_onset_time = onset
-    now = onset + timedelta(minutes=30)
-    out = ctrl._evaluate_steering(now, _frame(now, SleepStage.LIGHT),
-                                  wake_detected=False, minutes_in_bed=35)
+    for m in (50, 60):                                   # the deficit must persist first
+        now = onset + timedelta(minutes=m)
+        out = ctrl._evaluate_steering(now, _frame(now, SleepStage.LIGHT),
+                                      wake_detected=False, minutes_in_bed=m + 5)
     assert out is False                                  # did NOT actuate (no cooling)
     assert ctrl.pending_steer_event is not None
     assert ctrl.pending_steer_event["applied"] == 0      # logged as the control arm

@@ -681,7 +681,21 @@ class Tunables:
     inight_steering_enabled: bool = True
     steer_deepen_max_fraction: float = 0.6   # only deepen in the front ~60% of the night (SWS is
                                              # front-loaded; deep is barely steerable late)
-    steer_deepen_min_deficit_min: float = 8.0  # require a real deep deficit before nudging
+    #: ...and only within this many cycles of ONSET: about 80% of a night's N3 falls in cycles
+    #: 1-2 whatever the night's length (docs/IDEAL_NIGHT.md).
+    steer_deepen_max_cycles: float = 2.0
+    #: The deficit band. Night-to-night N3 varies by about 15 min, so a smaller gap is noise;
+    #: a running maneuver continues until the deficit is under half of this (hysteresis).
+    steer_deepen_min_deficit_min: float = 12.0
+    #: The deficit verdict must hold this long before the bed acts (labels flicker epoch to
+    #: epoch; the cool takes 5-15 min to reach the skin anyway).
+    steer_deepen_persist_min: float = 10.0
+    #: Deepening never takes the bed more than this far below the (phase-adjusted) neutral
+    #: while stage-label actuation is off: the trust gate (validated staging) lets deepen act,
+    #: not the full label-driven deep setpoint. This user's awakenings are cold ones.
+    steer_deepen_max_drop_f: float = 1.0
+    #: Cycle length for the ideal-night template (median adult cycle ~90-96 min).
+    cycle_len_min: float = 90.0
     steer_response_horizon_min: float = 20.0   # window to score the maneuver's stage response
     steer_deep_front_p: float = 0.6          # deep cumulative-ideal exponent (<1 = front-loaded)
     steer_rem_back_q: float = 1.6            # REM cumulative-ideal exponent (>1 = back-loaded)

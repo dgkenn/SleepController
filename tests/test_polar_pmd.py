@@ -1147,13 +1147,14 @@ def test_the_scan_reports_what_it_actually_saw(tmp_path, monkeypatch):
     assert "SomeTV" in joined
 
 
-def test_remembering_an_address_never_raises_on_an_unwritable_root(monkeypatch):
+def test_remembering_an_address_never_raises_on_an_unwritable_root(monkeypatch, tmp_path):
     """Runs on the reconnect path, so a filesystem problem must degrade to "no cached address"
-    rather than taking the forwarder down. /dev/null/... cannot be created even as root, unlike
-    a merely-absent path."""
-    from pathlib import Path
+    rather than taking the forwarder down. A "root" that is a regular file can't hold a folder
+    on any OS, even as root (unlike /dev/null/..., which Windows happily creates on C:)."""
     fwd = _fwd()
-    monkeypatch.setattr(fwd, "_repo_root", lambda: Path("/dev/null/nope"))
+    not_a_dir = tmp_path / "root-is-a-file"
+    not_a_dir.write_text("x")
+    monkeypatch.setattr(fwd, "_repo_root", lambda: not_a_dir / "nope")
     fwd._remember_address("AA:BB")           # must not raise
     assert fwd._recall_address() is None
 

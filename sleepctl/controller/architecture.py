@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from sleepctl.controller.ideal_night import CYCLE_MIN, build_template
 from sleepctl.models import SleepStage
 
 # Stages we treat as "steerable toward deep" — we only ever nudge from light/unknown; we never
@@ -104,6 +105,8 @@ class ArchitectureSteering:
         self.cfg = cfg
 
     def build_trajectory(self, targets, est_sleep_min: float) -> IdealTrajectory:
+        """The legacy whole-night power curve. Kept for callers and tests that want it; the
+        steerer itself now uses ``build_template`` (anchored to onset, truncated by the alarm)."""
         t = self.cfg.tunables
         est = max(1.0, _f(est_sleep_min, 0.0)
                   or _f(getattr(targets, "total_sleep_target_min", 0), 480.0))
@@ -116,6 +119,15 @@ class ArchitectureSteering:
             deep_front_p=_f(t.steer_deep_front_p, 0.6),
             rem_back_q=_f(t.steer_rem_back_q, 1.6),
         )
+
+    def build_template(self, targets, available_min: Optional[float] = None):
+        """Tonight's ideal (``ideal_night.NightTemplate``): deep and REM accrue against minutes
+        since ONSET on a full night's schedule (the sleep need); the deadline only decides where
+        the night stops. A short night keeps its deep and loses late REM, as real short nights do.
+        """
+        t = self.cfg.tunables
+        return build_template(targets, available_min=available_min,
+                              cycle_min=_f(getattr(t, "cycle_len_min", CYCLE_MIN), CYCLE_MIN))
 
     def prewake_standoff_min(self, wake_window_min: Optional[float] = None) -> float:
         """How long before the wake deadline the steerer stops deepening and yields to the wake-up
@@ -138,6 +150,8 @@ class ArchitectureSteering:
         risk_low: bool,
         minutes_to_wake: Optional[float] = None,
         wake_window_min: Optional[float] = None,
+        available_min: Optional[float] = None,
+        latched: bool = False,
     ) -> SteerDecision:
         """Decide whether to nudge deeper (the workhorse), warm for a late REM-unblock (optional,
         off by default), or hold. This is the in-night thermal arbiter, with a strict precedence
@@ -152,9 +166,12 @@ class ArchitectureSteering:
           3. only then DEEPEN (or the off-by-default REM-unblock); else hold.
         """
         t = self.cfg.tunables
-        traj = self.build_trajectory(targets, est_sleep_min)
+        # ``available_min`` is onset -> deadline when both are known; otherwise the plan's
+        # estimate of tonight's sleep stands in for it.
+        avail = available_min if available_min is not None else (_f(est_sleep_min, 0.0) or None)
+        traj = self.build_template(targets, available_min=avail)
         mso = max(0.0, _f(minutes_since_onset, 0.0))
-        frac = traj._frac(mso)
+        frac = traj.frac(mso)
         deep_def = traj.deep_by(mso) - max(0.0, _f(deep_min_so_far, 0.0))
         rem_def = traj.rem_by(mso) - max(0.0, _f(rem_min_so_far, 0.0))
         on_curve = deep_def <= 0.0
@@ -180,9 +197,23 @@ class ArchitectureSteering:
                 f"wake-up ramp (avoid deep-sleep inertia)")
 
         # --- (3a) ACQUIRE: the deepen workhorse. Light-but-should-be-deep, early, real deficit. -
-        if (current_stage in _LIGHTISH
-                and frac <= _f(t.steer_deepen_max_fraction, 0.6)
-                and deep_def >= _f(t.steer_deepen_min_deficit_min, 8.0)):
+        # Deep is paid out in the first cycles whatever the night's length, so the window is
+        # bounded in CYCLES since onset as well as in fraction of tonight.
+        deepen_cycles = _f(getattr(t, "steer_deepen_max_cycles", 2.0), 2.0)
+        band = _f(t.steer_deepen_min_deficit_min, 12.0)
+        in_window = (frac <= _f(t.steer_deepen_max_fraction, 0.6)
+                     and mso <= deepen_cycles * traj.cycle_min)
+        if latched:
+            # HYSTERESIS: a maneuver already running continues until the deficit is below half
+            # the band, and it does not drop on a one-epoch stage flicker (labels are noisy at
+            # 30-60 s). It still ends on deep (the goal), on wake risk and at the standoff above.
+            if (in_window and current_stage is not SleepStage.DEEP
+                    and current_stage is not SleepStage.AWAKE
+                    and deep_def >= 0.5 * band):
+                return SteerDecision(
+                    "deepen", deep_def, rem_def, frac, on_curve, risk_low,
+                    f"deep still {deep_def:.0f} min behind -> keep cooling (hysteresis)")
+        elif (current_stage in _LIGHTISH and in_window and deep_def >= band):
             return SteerDecision(
                 "deepen", deep_def, rem_def, frac, on_curve, risk_low,
                 f"deep {deep_def:.0f} min behind the ideal curve at "
@@ -203,7 +234,7 @@ class ArchitectureSteering:
         # ships per person once A/B proves it helps. Never reduces deep below its floor. ----------
         if (t.steer_rem_unblock_enabled and frac >= 0.66 and on_curve
                 and current_stage is SleepStage.LIGHT
-                and rem_def >= _f(t.steer_deepen_min_deficit_min, 8.0)):
+                and rem_def >= _f(t.steer_deepen_min_deficit_min, 12.0)):
             return SteerDecision(
                 "rem_warm", deep_def, rem_def, frac, on_curve, risk_low,
                 f"back third, deep on-curve, REM {rem_def:.0f} min behind -> small warm bias")

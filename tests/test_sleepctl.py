@@ -377,6 +377,7 @@ def test_controller_uses_injected_setpoint():
     from sleepctl.models import NightObjective, SetpointProfile, ThermalIntent
 
     cfg = AppConfig.default()
+    cfg.tunables.stage_label_actuation = True   # the full label-era deep setpoint (unbounded)
     # a custom profile with a much cooler deep target should change the effective target
     custom = SetpointProfile(neutral_f=70, deep_bias_f=60, rem_warm_offset_f=1.5,
                              wake_ramp_f=74, composite_bed_weight=0.75, version=9)

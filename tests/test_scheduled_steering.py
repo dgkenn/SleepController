@@ -20,7 +20,9 @@ def test_labels_do_not_move_the_bed_by_default():
     obj = NightObjective.OPTIMIZE
     for st in (SleepStage.DEEP, SleepStage.REM, SleepStage.LIGHT):
         assert m.step(_frame(st), obj) is ThermalIntent.STABILIZE
-        assert m.step(_frame(st), obj, deepen=True) is ThermalIntent.STABILIZE
+        # An ACTUATED deepen is honoured: the controller only passes one when the staging
+        # trust gate is open (tests/test_ideal_night.py), and the resolver bounds it.
+        assert m.step(_frame(st), obj, deepen=True) is ThermalIntent.DEEP_BIAS_COOL
         assert m.step(_frame(st), obj, release=True) is ThermalIntent.NEUTRAL
         assert m.step(_frame(st), obj, preempt_cool=True) is ThermalIntent.SETTLE_COOL
 

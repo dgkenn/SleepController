@@ -234,6 +234,7 @@ class LiveDashboardDaemon:
                               hint=getattr(self.context, "night_type", None) or "auto",
                               repo=self.repo)
             ctrl.set_night_targets(plan.targets, plan.est_sleep_min)
+            self._apply_staging_trust()
             est = plan.est_sleep_min
             self._log(f"night targets planned at {why}: {plan.mode.value}, est sleep "
                       f"{est:.0f} min" if est else
@@ -693,8 +694,9 @@ class LiveDashboardDaemon:
             # next "Auto:" experiment, judged on the Apple-measured recovery score. Never touches
             # an experiment started by hand.
             try:
+                from sleepctl.learning.auto_experiments import labels_actionable
                 from sleepctl.learning.auto_experiments import tick as _auto_tick
-                auto = _auto_tick(self.repo)
+                auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg))
                 if auto.get("action") not in ("off", "waiting", "running"):
                     self._log(f"experiment program: {auto}")
             except Exception as exc:
@@ -723,6 +725,23 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._log(f"efficacy-trial apply skipped: {exc}")
 
+    def _apply_staging_trust(self) -> None:
+        """Open or close tonight's trust gate for acting on stage labels (the deepen maneuver),
+        from the last morning comparison with Apple / Eight Sleep. Closed on any error."""
+        ctrl = self.cycle.controller
+        try:
+            from sleepctl.learning.wearable_consensus import staging_trust
+            gate = staging_trust(self.repo.conn)
+        except Exception as exc:
+            gate = {"trusted": False, "reason": f"trust check failed: {exc!r}"[:160]}
+        changed = bool(gate.get("trusted")) != bool(getattr(ctrl, "labels_trusted", False))
+        ctrl.labels_trusted = bool(gate.get("trusted"))
+        ctrl.labels_trust_reason = gate.get("reason")
+        if changed or getattr(self, "_trust_logged", None) is None:
+            self._trust_logged = True
+            self._log(f"staging trust gate {'OPEN' if ctrl.labels_trusted else 'closed'}: "
+                      f"{gate.get('reason')}")
+
     def _apply_night_type(self, hint: str) -> None:
         try:
             from sleepctl.benchmarks import NightMode
@@ -734,6 +753,7 @@ class LiveDashboardDaemon:
             self.context.sleep_opportunity_min = plan.sleep_opportunity_min
             # Hand tonight's PERSONALIZED ideal architecture to the in-night steerer.
             self.cycle.controller.set_night_targets(plan.targets, plan.est_sleep_min)
+            self._apply_staging_trust()
         except Exception as exc:
             self._skip("night-type planning", exc)
         # Randomized CONTROLLER-POLICY arm for tonight. Applied here because the trial

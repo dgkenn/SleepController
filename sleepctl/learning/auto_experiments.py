@@ -50,12 +50,15 @@ PROGRAM = (
     {"key": "cooler_deep", "name": "Cooler during deep sleep",
      "hypothesis": "Extra cooling while in deep sleep lengthens deep sleep further.",
      "evidence": "extension of the heat-loss trials to stage-timed cooling; no direct trial",
-     "variable": "deep_bias_f", "param": "deep_bias_delta_f", "delta": -1.5},
+     "variable": "deep_bias_f", "param": "deep_bias_delta_f", "delta": -1.5,
+     "stage_timed": True},
     {"key": "warmer_rem", "name": "Warmer during REM",
      "hypothesis": "A little warmth in REM (thermoregulation is suspended in REM) reduces REM "
                    "awakenings and improves recovery.",
-     "evidence": "physiological rationale only (REM poikilothermia); no trial",
-     "variable": "rem_warm_offset_f", "param": "rem_warm_offset_delta_f", "delta": 1.0},
+     "evidence": "physiological rationale only (REM poikilothermia); no trial. The one "
+                 "stage-timed PSG study cooled in REM instead (Kim 2025), so this is open",
+     "variable": "rem_warm_offset_f", "param": "rem_warm_offset_delta_f", "delta": 1.0,
+     "stage_timed": True},
 )
 #: Considered and left out: a warmer bed all night. It runs against the heat-loss trials above;
 #: warmth helps at sleep ONSET (Raymann 2005; Fronczek 2008), which the onset program already does.
@@ -86,14 +89,36 @@ def _reference_nights(repo) -> int:
         return 0
 
 
-def _next_entry(repo) -> dict:
+def labels_actionable(repo, cfg=None) -> bool:
+    """Do stage-timed setpoints (deep bias, REM warmth) reach the bed tonight? Only when the
+    label mapping is on, or the staging trust gate is open. Otherwise the bed follows a schedule
+    and a stage-timed arm changes nothing: the experiment would run for weeks on a knob that is
+    never applied and conclude "no difference"."""
+    try:
+        if cfg is None:
+            from sleepctl.config import AppConfig
+            cfg = AppConfig.default()
+        if bool(getattr(cfg.tunables, "stage_label_actuation", False)):
+            return True
+        from sleepctl.learning.wearable_consensus import staging_trust
+        return bool(staging_trust(repo.conn).get("trusted"))
+    except Exception:
+        return False
+
+
+def _program(actionable: bool):
+    return [e for e in PROGRAM if actionable or not e.get("stage_timed")]
+
+
+def _next_entry(repo, actionable: bool = True) -> dict:
+    program = _program(actionable)
     done = [e["name"] for e in ex.list_experiments(repo) if e["name"].startswith(PREFIX)]
-    for entry in PROGRAM:                         # first entry never run
+    for entry in program:                         # first entry never run
         if PREFIX + entry["name"] not in done:
             return entry
     # all run: start over with the one run longest ago
     last_run = {n: i for i, n in enumerate(reversed(done))}     # list is newest first
-    return max(PROGRAM, key=lambda e: last_run.get(PREFIX + e["name"], -1))
+    return max(program, key=lambda e: last_run.get(PREFIX + e["name"], -1))
 
 
 def _adopt(repo, exp: dict, result: dict) -> Optional[dict]:
@@ -116,15 +141,25 @@ def _adopt(repo, exp: dict, result: dict) -> Optional[dict]:
     return knobs
 
 
-def tick(repo) -> dict:
-    """Run once per night before the arm is applied. Returns what it did (for the log)."""
+def tick(repo, actionable: Optional[bool] = None) -> dict:
+    """Run once per night before the arm is applied. Returns what it did (for the log).
+    ``actionable``: whether stage-timed arms reach the bed (default: ``labels_actionable``)."""
     if not enabled():
         return {"action": "off"}
+    if actionable is None:
+        actionable = labels_actionable(repo)
+    stage_timed = {PREFIX + e["name"] for e in PROGRAM if e.get("stage_timed")}
     active = ex.list_experiments(repo, status="active")
     if active:
         exp = active[0]
         if not exp["name"].startswith(PREFIX):
             return {"action": "manual experiment running", "name": exp["name"]}
+        if not actionable and exp["name"] in stage_timed:
+            # Its knob is not applied while the bed follows the schedule: stop it rather than
+            # let it "conclude" no difference. It is picked up again once labels are trusted.
+            ex.stop_experiment(repo, exp["id"], complete=False)
+            return {"action": "stopped", "name": exp["name"],
+                    "why": "stage-timed arm has no effect until the staging trust gate opens"}
         res = ex.analyze_experiment(repo, exp["id"]) or {}
         n, ci = int(res.get("n_cycles") or 0), res.get("ci")
         decided = bool(ci and (ci[0] > 0 or ci[1] < 0))
@@ -142,7 +177,7 @@ def tick(repo) -> dict:
     if _reference_nights(repo) < MIN_REFERENCE_NIGHTS:
         return {"action": "waiting", "why": f"needs {MIN_REFERENCE_NIGHTS} nights with an "
                                             f"Apple-measured recovery score"}
-    entry = _next_entry(repo)
+    entry = _next_entry(repo, actionable)
     exp = ex.create_experiment(repo, _spec(entry))
     return {"action": "started", "name": exp["name"]}
 
@@ -162,4 +197,4 @@ def snapshot(repo) -> dict:
     return {"enabled": enabled(), "experiments": out}
 
 
-__all__ = ["PROGRAM", "tick", "snapshot", "enabled"]
+__all__ = ["PROGRAM", "tick", "snapshot", "enabled", "labels_actionable"]

@@ -559,6 +559,13 @@ def _controller_block(repo) -> dict:
     except Exception as exc:
         out["steering_policy"] = {"error": repr(exc)}
     try:
+        # Whether the live stager has earned the right to move the bed (agreement with the
+        # Apple / Eight Sleep consensus over recent nights). Counts and kappas only.
+        from sleepctl.learning.wearable_consensus import staging_trust
+        out["staging_trust"] = staging_trust(repo.conn)
+    except Exception as exc:
+        out["staging_trust"] = {"error": repr(exc)}
+    try:
         from sleepctl.learning.wake_truth import wake_truth_profile
         from sleepctl.learning.hypnogram_priors import learn_transitions
         from sleepctl.controller.state_estimator import _get_stager

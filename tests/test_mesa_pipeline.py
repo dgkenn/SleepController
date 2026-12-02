@@ -443,9 +443,10 @@ def test_an_error_quoting_the_download_url_is_scrubbed(run_dir, monkeypatch):
 
 
 def test_token_file_lookup(tmp_path, monkeypatch):
-    for var in P.TOKEN_ENV + (P.TOKEN_FILE_ENV,):
+    for var in P.TOKEN_ENV + (P.TOKEN_FILE_ENV, "SLEEPCTL_NETRC_HOME"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))   # Windows: "~" is USERPROFILE, not HOME
     monkeypatch.setattr(P, "_SECRETS", [])
     assert P.load_token()[0] is None
     (tmp_path / ".nsrr_token").write_text("# from sleepdata.org/token\n  " + TOKEN + "  \n")

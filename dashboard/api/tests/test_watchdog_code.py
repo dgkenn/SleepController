@@ -16,7 +16,8 @@ def _box(tmp_path, *, script="param()\n# v1\n", marker=None, started="2026-09-01
          heartbeat=True):
     root = tmp_path / "repo"
     (root / "scripts").mkdir(parents=True)
-    (root / "scripts" / "windows-watchdog.ps1").write_text(script, encoding="utf-8")
+    # bytes, not write_text: on Windows text mode turns \n into \r\n and the hash would differ
+    (root / "scripts" / "windows-watchdog.ps1").write_bytes(script.encode("utf-8"))
     run = tmp_path / ".run"
     run.mkdir()
     if heartbeat:

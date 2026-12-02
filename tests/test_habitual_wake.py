@@ -12,8 +12,10 @@ from sleepctl.storage.repository import Repository
 
 @pytest.fixture()
 def repo(tmp_path, monkeypatch):
-    monkeypatch.setenv("TZ", "America/New_York")
-    time.tzset()
+    has_tzset = hasattr(time, "tzset")     # POSIX only; on Windows run in the machine zone
+    if has_tzset:
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
     r = Repository(str(tmp_path / "w.db"))
     r.conn.executescript(
         "CREATE TABLE IF NOT EXISTS health_sleep (start TEXT NOT NULL, end TEXT NOT NULL,"
@@ -21,7 +23,8 @@ def repo(tmp_path, monkeypatch):
         " PRIMARY KEY (start, end, stage, source));")
     yield r
     monkeypatch.undo()
-    time.tzset()
+    if has_tzset:
+        time.tzset()
 
 
 def _wake(repo, local_wake: datetime, source="Apple Watch"):

@@ -16,8 +16,10 @@ from sleepctl.storage.repository import Repository
 
 @pytest.fixture()
 def repo(tmp_path, monkeypatch):
-    monkeypatch.setenv("TZ", "America/New_York")
-    time.tzset()
+    has_tzset = hasattr(time, "tzset")     # POSIX only; on Windows run in the machine zone
+    if has_tzset:
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
     r = Repository(str(tmp_path / "r.db"))
     r.conn.executescript(
         "CREATE TABLE IF NOT EXISTS health_sleep (start TEXT NOT NULL, end TEXT NOT NULL,"
@@ -27,7 +29,8 @@ def repo(tmp_path, monkeypatch):
         " value REAL, extra TEXT, received TEXT NOT NULL, PRIMARY KEY (ts, metric));")
     yield r
     monkeypatch.undo()
-    time.tzset()
+    if has_tzset:
+        time.tzset()
 
 
 def _u(local: datetime) -> str:
@@ -145,8 +148,22 @@ def test_the_program_starts_runs_concludes_and_adopts(repo):
     new = repo.latest_setpoints()
     assert new.neutral_f == pytest.approx(base.neutral_f - 1.0)
     assert new.source == "experiment"
-    nxt = ae.tick(repo)
+    # With stage labels actionable the next is the stage-timed arm...
+    nxt = ae.tick(repo, actionable=True)
     assert nxt["action"] == "started" and "Cooler during deep sleep" in nxt["name"]
+    # ...which is stopped, not run to a false "no difference", while labels are untrusted.
+    stopped = ae.tick(repo, actionable=False)
+    assert stopped["action"] == "stopped" and "Cooler during deep sleep" in stopped["name"]
+
+
+def test_untrusted_labels_skip_the_stage_timed_arms(repo):
+    repo.save_setpoints(AppConfig.default().default_setpoints())
+    _scored_nights(repo, ae.MIN_REFERENCE_NIGHTS)
+    assert ae.labels_actionable(repo) is False           # no comparison yet -> gate closed
+    for e in ae.PROGRAM:
+        if not e.get("stage_timed"):
+            continue
+        assert ae._next_entry(repo, actionable=False)["key"] != e["key"]
 
 
 def test_a_control_win_keeps_the_setting(repo):

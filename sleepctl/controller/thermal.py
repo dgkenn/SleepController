@@ -170,6 +170,11 @@ class ThermalController:
             target = neutral - 2.0  # short cool dip to help onset
         elif intent is ThermalIntent.DEEP_BIAS_COOL:
             target = p.deep_bias_f + bias
+            if not bool(getattr(t, "stage_label_actuation", True)):
+                # Scheduled mode: deep bias only arrives as a trust-gated deepen maneuver, and
+                # it is a nudge, not a jump to the label-era deep setpoint.
+                drop = max(0.0, float(getattr(t, "steer_deepen_max_drop_f", 1.0) or 0.0))
+                target = max(target, neutral - drop)
         elif intent is ThermalIntent.REM_NEUTRAL:
             # Evidence (Eight Sleep Autopilot RCT, SLEEP 2024): warmth promotes REM. Apply
             # a SMALL warm offset above neutral -- kept gentle + slew-limited to protect the
