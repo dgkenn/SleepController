@@ -1552,7 +1552,10 @@ if (-not $script:deployBranch) {
 if (-not $script:deployBranch) { $script:deployBranch = "main" }
 Log "auto-update: deploy branch = $($script:deployBranch)$(if ($env:DEPLOY_BRANCH) { ' (from DEPLOY_BRANCH)' } else { ' (from current checkout)' })"
 $script:autoUpdateEnabled = ($env:SLEEPCTL_AUTO_UPDATE -ne "0")
-$script:autoUpdateEveryMin = 10
+# 2 min, not 10: a remote/cloud Claude session's only way to act on this box is to push, so this
+# interval IS its round-trip latency. The check is one small `git fetch`; the induction guard and
+# the failed-deploy hold below still decide whether anything actually restarts.
+$script:autoUpdateEveryMin = 2
 $script:autoUpdateAt = (Get-Date).AddMinutes(3)
 
 function Check-AutoUpdate {
