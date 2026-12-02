@@ -97,10 +97,8 @@ def test_calibration_is_provisional_then_validated(tmp_path):
         r3 = oc.calibrate(conn, replay=fake_replay, classes=classes)
         assert r3["mode"] == "validated" and r3["kappa_tuned"] > r3["kappa_raw"]
         assert "kappa_tuned" in oc.snapshot(conn)
-        # a night with Apple Health's sparse heart rate is not used for tuning
-        wc.night_hr = lambda c, lo, hi: [(lo + 300.0 * i, 60.0) for i in range(int((hi - lo) / 300))]
-        conn.execute("DELETE FROM ov_replay")
-        assert oc.calibrate(conn, replay=fake_replay, classes=classes)["mode"] == "none"
+        # the deep offset never goes below its floor (Apple under-calls N3)
+        assert r3["offsets"]["deep"] >= oc.DEEP_OFFSET_FLOOR
     finally:
         wc.night_hr = orig
 

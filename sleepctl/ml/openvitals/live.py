@@ -121,9 +121,11 @@ def replay_causal(hr: Sequence[Tuple[float, float]], start: float, end: float,
 
 
 def fit_offsets(probs: Sequence[Sequence[float]], labels: Sequence[str],
-                classes: Optional[Sequence[str]] = None, kappa_fn=None) -> Dict[str, float]:
+                classes: Optional[Sequence[str]] = None, kappa_fn=None,
+                lower: Optional[Dict[str, float]] = None) -> Dict[str, float]:
     """Per-class log offsets maximising Cohen's kappa against ``labels`` (coordinate search on a
-    grid, a few sweeps). Small and bounded on purpose: four numbers, |w| <= 2."""
+    grid, a few sweeps). Small and bounded on purpose: four numbers, |w| <= 2, and no lower than
+    ``lower[class]`` where given (see ``ov_calibration.DEEP_OFFSET_FLOOR``)."""
     if kappa_fn is None:
         from sleepctl.learning.wearable_consensus import cohen_kappa as kappa_fn
     classes = list(classes or _classes())
@@ -140,7 +142,10 @@ def fit_offsets(probs: Sequence[Sequence[float]], labels: Sequence[str],
     for _ in range(4):
         moved = False
         for j in range(len(classes)):
+            lo_j = max(-2.0, float((lower or {}).get(classes[j], -2.0)))
             for dv in np.linspace(-2.0, 2.0, 21):
+                if dv < lo_j - 1e-9:
+                    continue
                 w2 = w.copy()
                 w2[j] = dv
                 s = score(w2)

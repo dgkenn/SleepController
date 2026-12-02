@@ -27,8 +27,12 @@ KV_KEY = "ov_live_calibration"
 MIN_VALIDATE_NIGHTS = 3
 MAX_NIGHTS = 14
 MIN_EPOCHS = 120
-#: Heart-rate density (readings per minute) a night needs to be used for tuning.
-MIN_HR_PER_MIN = 1.0
+#: The deep-sleep offset may not go below this. Apple misses about half of true N3 (it calls it
+#: "core"; PMC11511193), so fitting all the way to Apple's deep labels would copy that blind spot
+#: into the live stager. At -0.5 the night-one deep total sat just above Apple's for a kappa
+#: cost of 0.02 (0.50 vs 0.52).
+DEEP_OFFSET_FLOOR = -0.5
+_LOWER = {"deep": DEEP_OFFSET_FLOOR}
 
 
 def _kv_set(conn, key: str, value) -> None:
@@ -51,15 +55,67 @@ def active_offsets(conn) -> Optional[Dict[str, float]]:
 
 
 def _apple_nights(conn) -> Dict[str, Dict[float, str]]:
+    """Apple's hypnogram per night as {epoch_start_unix: stage}, from every night Apple staged
+    (``health_sleep``) -- not only the nights the comparison covers -- plus any consensus-grid
+    nights. 30 s epochs; a night is keyed by the date it started (noon-to-noon)."""
     out: Dict[str, Dict[float, str]] = {}
+    stage_map = {"core": "light", "light": "light", "deep": "deep", "rem": "rem",
+                 "awake": "awake", "wake": "awake"}
+    try:
+        from datetime import timezone as _tz
+        from sleepctl.learning.wearable_consensus import source_kind
+        rows = conn.execute("SELECT start, end, stage, source FROM health_sleep").fetchall()
+        segs: Dict[str, list] = {}
+        for st, en, stage, src in rows:
+            lab = stage_map.get(str(stage or "").lower())
+            if lab is None or source_kind(src) != "apple":
+                continue
+            a = datetime.fromisoformat(str(st).replace("Z", "+00:00"))
+            b = datetime.fromisoformat(str(en).replace("Z", "+00:00"))
+            if a.tzinfo is None:
+                a, b = a.replace(tzinfo=_tz.utc), b.replace(tzinfo=_tz.utc)
+            nd = datetime.fromtimestamp(a.timestamp() - 43200).date().isoformat()
+            segs.setdefault(nd, []).append((a.timestamp(), b.timestamp(), lab))
+        for nd, ss in segs.items():
+            ss.sort()
+            # keep the main sleep period: split at gaps over 3 h (a nap or a stray segment the
+            # same day) and take the longest cluster
+            clusters, cur = [], [ss[0]]
+            for seg in ss[1:]:
+                if seg[0] - max(b for _, b, _ in cur) > 3 * 3600:
+                    clusters.append(cur)
+                    cur = [seg]
+                else:
+                    cur.append(seg)
+            clusters.append(cur)
+            ss = max(clusters, key=lambda c: max(b for _, b, _ in c) - c[0][0])
+            lo, hi = ss[0][0], max(b for _, b, _ in ss)
+            if hi - lo > 14 * 3600:
+                continue
+            ep, t, i = {}, lo, 0
+            while t < hi:
+                mid = t + 15.0
+                while i < len(ss) and ss[i][1] <= mid:
+                    i += 1
+                lab = next((l for a, b, l in ss[i:i + 3] if a <= mid < b), None)
+                if lab:
+                    ep[round(t)] = lab
+                t += 30.0
+            out[nd] = ep
+    except Exception:
+        pass
     try:
         rows = conn.execute("SELECT night_date, epoch_unix, apple FROM consensus_hypnogram "
                             "WHERE apple IS NOT NULL AND apple != '' ORDER BY night_date, "
                             "epoch_unix").fetchall()
+        grid: Dict[str, Dict[float, str]] = {}
+        for nd, t, a in rows:
+            grid.setdefault(str(nd), {})[round(float(t))] = str(a)
+        for nd, ep in grid.items():
+            if len(ep) > len(out.get(nd, {})):
+                out[nd] = ep
     except Exception:
-        return out
-    for nd, t, a in rows:
-        out.setdefault(str(nd), {})[round(float(t))] = str(a)
+        pass
     return {nd: v for nd, v in out.items() if len(v) >= MIN_EPOCHS}
 
 
@@ -69,11 +125,11 @@ def _replayed(conn, night_date: str, epochs: Dict[float, str], replay=None) -> D
     from sleepctl.learning.wearable_consensus import night_hr
     lo, hi = min(epochs), max(epochs) + 30.0
     hr = night_hr(conn, lo - 1800.0, hi + 600.0)
-    # Only nights with heart rate as dense as the live feed (>= 1 a minute): a night staged from
-    # Apple Health's reading-every-few-minutes is a different input, and offsets fitted on it
-    # would mis-tune the live stager (2026-12-02: 5 of 6 Apple nights were that sparse).
-    span_min = max(1.0, (hi - lo) / 60.0)
-    if len(hr) < 30 or len([t for t, _ in hr if lo <= t <= hi]) < MIN_HR_PER_MIN * span_min:
+    # Nights with Apple Health's sparse heart rate (a reading every ~4 min) ARE used: tested
+    # 2026-12-02, offsets fitted on 8 such nights alone lifted the held-out live-density night
+    # from kappa 0.42 to 0.51 -- the stager's bias for this sleeper (over-calling wake and deep)
+    # is the same on both inputs.
+    if len(hr) < 30:
         return {}
     conn.execute("CREATE TABLE IF NOT EXISTS ov_replay (night_date TEXT PRIMARY KEY, data TEXT)")
     row = conn.execute("SELECT data FROM ov_replay WHERE night_date = ?", (night_date,)).fetchone()
@@ -130,7 +186,7 @@ def calibrate(conn, replay=None, classes=None) -> dict:
         return result
     allP = [p for _, P, _ in data for p in P]
     ally = [l for _, _, y in data for l in y]
-    full = fit_offsets(allP, ally, classes)
+    full = fit_offsets(allP, ally, classes, lower=_LOWER)
     raw_k = _kappa(allP, ally, None, classes)
     if n < MIN_VALIDATE_NIGHTS:
         shrink = n / (n + 2.0)
@@ -144,7 +200,7 @@ def calibrate(conn, replay=None, classes=None) -> dict:
         for i, (_, P, y) in enumerate(data):
             trP = [p for j, (_, Q, _) in enumerate(data) if j != i for p in Q]
             trY = [l for j, (_, _, Y) in enumerate(data) if j != i for l in Y]
-            w = fit_offsets(trP, trY, classes)
+            w = fit_offsets(trP, trY, classes, lower=_LOWER)
             held_raw.append(_kappa(P, y, None, classes) or 0.0)
             held_tuned.append(_kappa(P, y, w, classes) or 0.0)
         mr, mt = sum(held_raw) / n, sum(held_tuned) / n
