@@ -1067,7 +1067,7 @@ sleep.local {
 | Device returns out-of-range level | `ThermalController.to_level()` clamps to [-100, 100] | `target_level` in runtime_state is always bounded; never shown OOB to user |
 | Hot sleeper overcooling (temp too aggressive) | Slew ≤ 2°F/step; variability cap ≤ 3°F window; REM stays neutral | Settings page shows current limits; user can increase `neutral_temp_f` to pull the setpoint warm |
 | Smart wake fires too early (deep sleep) | `SmartWakeRoutine.step()` checks stage: only fires on `LIGHT` or `AWAKE` within window | Tonight page shows "Smart wake: waiting for light sleep (window open)" |
-| Smart wake audio | `WakeAlarmSpec.audio = False` always; `alarm_vibration_enabled` default is False in config (vibration only if explicitly enabled) | Settings shows "audio: always OFF"; vibration power = 0 disables all wake disturbance |
+| Smart wake audio | `WakeAlarmSpec.audio = False` always. Vibration is ON (`wake_vibration_enabled = True`; verified on the bed 2026-12-01) and rings at the lightest moment in the wake window. `alarm_vibration_enabled` (False) is an unused legacy flag | Audio is always off; the Smart Wake card sets the vibration level, and 0 turns the vibration off |
 | Emergency Stop not applied | Commands table is the only path; daemon always drains pending before ticking | Command stays `pending` and is visible in Admin. Daemon crash + container restart will drain the stop command as the first action. |
 | `--dry-run` mode active | `actuator.set_level()` is a no-op | Admin health shows "dry_run: true" in daemon extra state |
 

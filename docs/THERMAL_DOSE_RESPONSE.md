@@ -1,9 +1,12 @@
 # The n-of-1 thermal dose-response trial — what maintenance temperature actually works for YOU
 
-`sleepctl/ml/thermal_trial.py` + `GET /thermal/dose-response`. **Disabled by default**
-(`ThermalTrialConfig.enabled = False`) — unlike the efficacy micro-trial (`sleepctl/ml/efficacy_trial.py`,
-which only toggles active-vs-sham *control*), this trial changes what temperature the bed actually
-runs at overnight, so it must be explicitly opted into.
+`sleepctl/ml/thermal_trial.py` + `GET /thermal/dose-response`. **On since 2026-09-20**
+(`ThermalTrialConfig.enabled = True`, at the user's request; the Settings page toggle,
+settings_kv `thermal_trial`, turns it off without a deploy). It **stands down while Autopilot is
+on**: Autopilot changes the same temperatures, and the trial's recorded nights seed it at half
+weight (see [AUTOPILOT.md](AUTOPILOT.md)). Unlike the efficacy micro-trial
+(`sleepctl/ml/efficacy_trial.py`, which only toggles active-vs-sham *control*), this trial changes
+what temperature the bed actually runs at overnight, which is why it has its own off switch.
 
 ## The scientific motivation
 

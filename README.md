@@ -180,11 +180,12 @@ all chase the same numbers.
   **wake-causation audit** checks every adjustment against the base wake rate (netting out "you'd
   have woken anyway") and never blames a confounded reactive maneuver.
 
-**Personal n-of-1 thermal dose-response trial (disabled by default).** Separate from the learners
+**Personal n-of-1 thermal dose-response trial (on since 2026-09-20; stands down while Autopilot
+is on, see [docs/AUTOPILOT.md](docs/AUTOPILOT.md)).** Separate from the learners
 above: a randomized, block-balanced trial of the maintenance-temperature offset itself — including
 *warming* arms, motivated by a published result that mild warming can suppress awakenings in some
 sleepers — to find *this* user's personal optimum rather than assume the population hot-sleeper
-default. Opt-in because it changes what the bed does overnight. See
+default. It changes what the bed does overnight, so the Settings page can turn it off. See
 **[docs/THERMAL_DOSE_RESPONSE.md](docs/THERMAL_DOSE_RESPONSE.md)**.
 
 **Advisory-only CBT-I sleep-window guidance.** A side feature that never touches control: sleep
