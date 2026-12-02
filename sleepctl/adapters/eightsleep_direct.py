@@ -795,6 +795,7 @@ class EightSleepDirectClient:
                         "to": (now.date() + timedelta(days=1)).isoformat(),
                         "include-all-sessions": "true", "model-version": "v2"})
             days = (data or {}).get("days") or []
+            self.history_days = days            # the daemon keeps each night (eight_nights)
             self.sensor_inventory["nights_7d"] = [
                 {"day": (d or {}).get("day"), "sessions": len((d or {}).get("sessions") or [])}
                 for d in days]
@@ -825,6 +826,29 @@ class EightSleepDirectClient:
             self.sensor_inventory["away"] = await self.is_away()
         except Exception:
             pass
+
+    async def backfill_history(self, days_back: int = 365, chunk_days: int = 30) -> list:
+        """Every night Eight Sleep has for this account, ``days_back`` days back, in
+        ``chunk_days`` windows (sessions with their heart rate / HRV / breathing series and
+        stages). Returns the day records; also refreshes ``pod_hypnogram``. Never raises."""
+        out = []
+        end = datetime.now().date() + timedelta(days=1)
+        start = end - timedelta(days=days_back)
+        cur = start
+        while cur < end:
+            nxt = min(end, cur + timedelta(days=chunk_days))
+            try:
+                data = await self._request(
+                    "GET", f"{CLIENT_API_URL}/users/{self._user_id}/trends",
+                    params={"tz": self.timezone, "from": cur.isoformat(), "to": nxt.isoformat(),
+                            "include-all-sessions": "true", "model-version": "v2"})
+                out += [d for d in (data or {}).get("days") or [] if d and d.get("sessions")]
+            except Exception as exc:
+                _LOGGER.info("Eight Sleep history backfill %s..%s failed: %r", cur, nxt, exc)
+            cur = nxt
+        if out:
+            self.pod_hypnogram = session_segments(out)
+        return out
 
     async def update_physiology(self, force: bool = False) -> None:
         """Throttled trends GET (~60s cadence by default; batch/processed, lags minutes).

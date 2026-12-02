@@ -1850,6 +1850,48 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("pod hypnogram", exc)
 
+    def _store_eight_nights(self) -> None:
+        """Each night Eight Sleep recorded, kept whole (``eight_nights``) whenever the trends
+        history is re-read: its 5-min heart rate / HRV / breathing series and stages."""
+        days = getattr(self.client, "history_days", None)
+        if not days or days is getattr(self, "_eight_days_seen", None):
+            return
+        self._eight_days_seen = days
+        try:
+            from sleepctl.learning.wearable_consensus import store_eight_nights
+            n = store_eight_nights(self.repo.conn, days)
+            if n:
+                self._log(f"Eight Sleep: kept {n} night(s) with their heart rate/HRV/breathing series")
+        except Exception as exc:
+            self._skip("eight nights", exc)
+
+    #: one-time pull of every night Eight Sleep has (it only serves what is asked for)
+    EIGHT_BACKFILL_KEY = "eight_history_backfilled"
+
+    async def _eight_backfill(self) -> None:
+        fn = getattr(self.client, "backfill_history", None)
+        if fn is None or getattr(self, "_eight_backfill_done", False):
+            return
+        self._eight_backfill_done = True
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.EIGHT_BACKFILL_KEY,)).fetchone()
+            if row:
+                return
+            days = await fn()
+            from sleepctl.learning.wearable_consensus import store_eight_nights, store_pod_hypnogram
+            n = store_eight_nights(self.repo.conn, days)
+            segs = store_pod_hypnogram(self.repo.conn, getattr(self.client, "pod_hypnogram", None))
+            self.repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
+                                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                   (self.EIGHT_BACKFILL_KEY, datetime.now().isoformat()))
+            self.repo.conn.commit()
+            self._log(f"Eight Sleep history backfill: {len(days)} recorded night(s) found, "
+                      f"{n} kept, {segs} stage segment(s) added")
+        except Exception as exc:
+            self._eight_backfill_done = False          # try again next tick
+            self._skip("eight history backfill", exc)
+
     def _log_sensor_inventory(self) -> None:
         """Log what Eight Sleep's sleep-data feed returns, whenever that changes (a
         subscription bought or lapsed shows up as one line in the published daemon log)."""
@@ -1857,6 +1899,7 @@ class LiveDashboardDaemon:
         if not isinstance(inv, dict) or not inv.get("checked"):
             return
         self._store_pod_hypnogram()
+        self._store_eight_nights()
         self._note_pod_model(inv.get("device_model"))
         choice = (inv.get("device_choice"), inv.get("device_model"))
         if inv.get("device_choice") and choice != getattr(self, "_device_choice_sig", None):
@@ -3039,6 +3082,7 @@ class LiveDashboardDaemon:
         now = self.client.now()
         self._record_thermal(frame, now)
         await self._watch_sync_backfill()
+        await self._eight_backfill()
         self._note_eight_session_gap()
         self._watch_level_dips(frame, now)
         self._handle_pod_gestures()

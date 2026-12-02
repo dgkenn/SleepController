@@ -106,6 +106,12 @@ CREATE TABLE IF NOT EXISTS consensus_hypnogram (
     PRIMARY KEY (night_date, epoch_unix)
 );
 -- the Pod's own hypnogram (Eight Sleep trends), kept apart from Apple Health's uploads
+CREATE TABLE IF NOT EXISTS eight_nights (
+    day TEXT PRIMARY KEY,          -- Eight Sleep's night label (local wake date)
+    fetched TEXT,
+    n_sessions INTEGER,
+    data TEXT                      -- the day's JSON: sessions with heart rate/HRV/breathing series, stages, scores
+);
 CREATE TABLE IF NOT EXISTS pod_sleep (
     start TEXT NOT NULL, end TEXT NOT NULL, stage TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'eightsleep', received TEXT,
@@ -176,6 +182,32 @@ def recent_nights(conn, limit: int = MAX_NIGHTS) -> List[Tuple[str, float, float
         if a is not None and b is not None and b > a:
             out.append((str(nd), a, b))
     return out
+
+
+def store_eight_nights(conn, days) -> int:
+    """Keep each night Eight Sleep recorded, whole (private DB, never published): the per-5-min
+    heart rate / HRV / breathing series and the stages are training data for the personal
+    stager, and Eight Sleep only serves a rolling window. A night still being processed is
+    replaced as it grows. Returns how many nights were new or changed."""
+    import json as _json
+    from datetime import datetime as _dt
+    ensure_schema(conn)
+    n = 0
+    for d in days or []:
+        day = (d or {}).get("day")
+        if not day or not d.get("sessions"):
+            continue
+        blob = _json.dumps(d, separators=(",", ":"))
+        row = conn.execute("SELECT data FROM eight_nights WHERE day=?", (day,)).fetchone()
+        if row and row[0] == blob:
+            continue
+        conn.execute("INSERT INTO eight_nights (day, fetched, n_sessions, data) VALUES (?,?,?,?) "
+                     "ON CONFLICT(day) DO UPDATE SET fetched=excluded.fetched, "
+                     "n_sessions=excluded.n_sessions, data=excluded.data",
+                     (day, _dt.now().isoformat(timespec="seconds"), len(d["sessions"]), blob))
+        n += 1
+    conn.commit()
+    return n
 
 
 def store_pod_hypnogram(conn, segments) -> int:

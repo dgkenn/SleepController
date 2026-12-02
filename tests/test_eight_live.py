@@ -283,3 +283,30 @@ def test_the_app_alarm_is_read_and_its_pattern_kept_for_the_smart_wake():
     assert a["time"] == "07:30" and a["vibration"]["powerLevel"] == 100
     asyncio.run(c.set_wake_alarm(SimpleNamespace(time="07:30", vibration_power=60, window_min=30)))
     assert puts[-1]["vibration"]["pattern"] == "RISE" and puts[-1]["time"] == "07:30:00"
+
+
+def test_eight_sleep_history_is_backfilled_in_chunks_and_kept_whole(tmp_path):
+    import asyncio
+    import sqlite3
+    from sleepctl.learning.wearable_consensus import store_eight_nights
+    c = _client()
+    c._user_id = "u"
+    windows = []
+    night = {"day": "2026-12-01", "sessions": [{"ts": "2026-12-01T04:01:00.000Z",
+              "stages": [{"stage": "light", "duration": 600}],
+              "timeseries": {"heartRate": [["2026-12-01T04:30:00.000Z", 70]]}}]}
+
+    async def fake(method, url, params=None, **kw):
+        windows.append((params["from"], params["to"]))
+        return {"days": [night] if params["from"] <= "2026-12-01" < params["to"] else
+                [{"day": params["from"], "sessions": []}]}
+
+    c._request = fake
+    days = asyncio.run(c.backfill_history(days_back=90, chunk_days=30))
+    assert len(windows) == 3 and [d["day"] for d in days] == ["2026-12-01"]
+    assert c.pod_hypnogram and c.pod_hypnogram[0]["stage"]
+    conn = sqlite3.connect(str(tmp_path / "e.db"))
+    assert store_eight_nights(conn, days) == 1 and store_eight_nights(conn, days) == 0
+    night["sessions"][0]["timeseries"]["heartRate"].append(["2026-12-01T04:35:00.000Z", 71])
+    assert store_eight_nights(conn, days) == 1                  # the night grew: replaced
+    assert conn.execute("SELECT n_sessions FROM eight_nights").fetchone()[0] == 1
