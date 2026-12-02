@@ -1,44 +1,10 @@
 [
  {
-  "id": "ping-001",
-  "cmd": "ping",
-  "payload": {},
-  "issued": "2026-12-02T02:02:24+00:00"
- },
- {
-  "id": "update-001",
-  "cmd": "update",
-  "payload": {},
-  "issued": "2026-12-02T02:23:28+00:00"
- },
- {
-  "id": "update-002",
-  "cmd": "update",
-  "payload": {},
-  "issued": "2026-12-02T02:23:51+00:00"
- },
- {
-  "id": "update-003",
-  "cmd": "update",
-  "payload": {},
-  "issued": "2026-12-02T02:33:50+00:00"
- },
- {
-  "id": "update-004",
-  "cmd": "update",
-  "payload": {},
-  "issued": "2026-12-02T02:40:17+00:00"
- },
- {
-  "id": "update-005",
-  "cmd": "update",
-  "payload": {},
-  "issued": "2026-12-02T02:45:29+00:00"
- },
- {
-  "id": "update-006",
-  "cmd": "update",
-  "payload": {},
-  "issued": "2026-12-02T02:59:06+00:00"
+  "id": "mode-001",
+  "cmd": "set_mode",
+  "payload": {
+   "mode": "auto"
+  },
+  "issued": "2026-12-02T13:57:40+00:00"
  }
 ]
