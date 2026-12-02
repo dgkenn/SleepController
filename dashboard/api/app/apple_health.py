@@ -654,6 +654,18 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
                     "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature",
                     "got": kind[:30]}
+    if kind in ("sleep", "sleep_analysis"):
+        # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the
+        # Source property blank for sleep) is classed as Apple's by default. Once the same span
+        # and stage has arrived with a real source, the blank copy is a duplicate: drop it.
+        try:
+            gone = conn.execute(
+                "DELETE FROM health_sleep WHERE COALESCE(source, '') = '' AND EXISTS ("
+                "SELECT 1 FROM health_sleep h2 WHERE h2.start = health_sleep.start "
+                "AND h2.end = health_sleep.end AND h2.stage = health_sleep.stage "
+                "AND COALESCE(h2.source, '') != '')").rowcount
+        except Exception:
+            gone = 0
     conn.commit()
     out: dict = {"ok": stored > 0, "kind": kind, "stored": stored, "skipped": skipped}
     if skipped:

@@ -137,3 +137,15 @@ def test_every_upload_is_recorded_even_when_nothing_is_kept(auth_client):
         assert "recent_uploads" in apple_health.summary(repo.conn)
     finally:
         repo.close()
+
+
+def test_a_blank_source_copy_is_dropped_once_the_sourced_one_arrives(tmp_path):
+    from app import db as app_db
+    from app.apple_health import ingest_shortcut
+    conn = app_db.connect(str(tmp_path / "s.db"))
+    seg = {"kind": "sleep", "start": ["2026-12-02T03:30:00+00:00"],
+           "end": ["2026-12-02T04:00:00+00:00"], "value": ["Core"]}
+    ingest_shortcut(conn, dict(seg, source=[""]))
+    ingest_shortcut(conn, dict(seg, source=["Apple Watch"]))
+    rows = conn.execute("SELECT source FROM health_sleep").fetchall()
+    assert [r[0] for r in rows] == ["Apple Watch"]
