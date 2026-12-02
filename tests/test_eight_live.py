@@ -233,3 +233,29 @@ def test_a_fifteen_minute_old_point_is_still_current():
     f = c.read_frame()
     assert PHYSIOLOGY_STALE_S >= 15 * 60 and f.heart_rate == 70.0 and f.hrv == 15.0
     assert f.hr_history == [(1.0, 70.0), (2.0, 71.0)]
+
+
+def test_autopilot_off_also_switches_off_the_pod3_level_suggestions():
+    import asyncio
+    c = _client()
+    c._user_id = "u"
+    calls = []
+    state = {"autopilotMode": "automatic", "autopilotEnabled": True, "autopilotOptions": {"a": 1}}
+
+    async def fake(method, url, params=None, json_body=None, **kw):
+        calls.append((method, url.rsplit("/", 1)[-1], json_body))
+        if url.endswith("level-suggestions-mode"):
+            if method == "GET":
+                return dict(state)
+            state.update(json_body)
+            return {}
+        if url.endswith("temperature") and method == "GET":
+            return {"smart": {"bedTimeLevel": 50}}
+        return {}
+
+    c._request = fake
+    asyncio.run(c.set_autopilot(False))
+    put = [b for m, u, b in calls if m == "PUT" and u == "level-suggestions-mode"]
+    assert put == [{"autopilotMode": "automatic", "autopilotEnabled": False,
+                    "autopilotOptions": {"a": 1}}]                  # mode and options kept
+    assert asyncio.run(c.set_level_suggestions(False)) is False     # already off: no write

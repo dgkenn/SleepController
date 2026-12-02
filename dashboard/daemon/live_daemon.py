@@ -1133,6 +1133,15 @@ class LiveDashboardDaemon:
                         and (last_try is None or (now - last_try).total_seconds() > 3600.0)):
                     self._guard_schedule_try_at = now
                     await self.client.set_schedule_enabled(False)
+                # ...and Autopilot, in case the Eight Sleep app switched it back on: only the
+                # controller sets the temperature (its sleep tracking is left alone).
+                fn = getattr(self.client, "set_level_suggestions", None)
+                last_ap = getattr(self, "_guard_autopilot_try_at", None)
+                if fn is not None and (last_ap is None or (now - last_ap).total_seconds() > 3600.0):
+                    self._guard_autopilot_try_at = now
+                    if await fn(False):
+                        self._log("pod guard: Eight Sleep's Autopilot had been switched back on -- "
+                                  "off again (only the controller sets the temperature)")
             except Exception:
                 pass
             return True

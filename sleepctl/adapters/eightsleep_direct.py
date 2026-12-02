@@ -1124,11 +1124,37 @@ class EightSleepDirectClient:
         Stage levels are preserved (we GET the current ``smart`` object and only flip
         ``enabled``), so re-enabling restores the user's Autopilot exactly.
         """
+        errors = []
         url = f"{APP_API_URL}/users/{self._user_id}/temperature"
-        data = await self._request("GET", url)
-        smart = dict((data or {}).get("smart", {}) or {})
-        smart["enabled"] = bool(enabled)
-        await self._request("PUT", url, json_body={"smart": smart})
+        try:
+            data = await self._request("GET", url)
+            smart = dict((data or {}).get("smart", {}) or {})
+            smart["enabled"] = bool(enabled)
+            await self._request("PUT", url, json_body={"smart": smart})
+        except Exception as exc:
+            errors.append(exc)
+        # The Pod 3's Autopilot is a separate switch (``level-suggestions-mode``): with the one
+        # above already off, it still moved the level every 20-30 min all night (2026-12-01,
+        # temp-events "autopilot-update"). Sleep tracking is unaffected by either.
+        try:
+            await self.set_level_suggestions(enabled)
+        except Exception as exc:
+            errors.append(exc)
+        if len(errors) == 2:
+            raise errors[-1]
+
+    async def set_level_suggestions(self, enabled: bool) -> bool:
+        """Turn Eight Sleep's Autopilot level adjustments on/off (``level-suggestions-mode``,
+        the Pod 3 / current-app switch). Keeps the mode and options as they are. Returns True if
+        a change was written, False if it was already in that state."""
+        url = f"{APP_API_URL}/users/{self._user_id}/level-suggestions-mode"
+        cur = await self._request("GET", url) or {}
+        if cur.get("autopilotEnabled") is bool(enabled):
+            return False
+        body = dict(cur)
+        body["autopilotEnabled"] = bool(enabled)
+        await self._request("PUT", url, json_body=body)
+        return True
 
     async def set_schedule_enabled(self, enabled: bool) -> dict:
         """Enable/disable the account's recurring bedtime SCHEDULE for this side -- a mechanism
