@@ -57,7 +57,7 @@ export default function PowerControls({
           aria-label="Toggle bed power"
         >
           <span
-            className={`absolute top-1 w-6 h-6 rounded-full bg-white transition-transform ${
+            className={`absolute top-1 left-0 w-6 h-6 rounded-full bg-white transition-transform ${
               powerOn ? 'translate-x-7' : 'translate-x-1'
             }`}
           />
@@ -85,7 +85,7 @@ export default function PowerControls({
           aria-label="Toggle away mode"
         >
           <span
-            className={`absolute top-1 w-6 h-6 rounded-full bg-white transition-transform ${
+            className={`absolute top-1 left-0 w-6 h-6 rounded-full bg-white transition-transform ${
               away ? 'translate-x-7' : 'translate-x-1'
             }`}
           />

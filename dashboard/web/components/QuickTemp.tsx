@@ -41,8 +41,7 @@ export default function QuickTemp({ targetF, powerOn, step = 1 }: QuickTempProps
   return (
     <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
       <div className="flex items-center justify-between mb-3">
-        <p className="text-xs text-gray-500 uppercase tracking-wider">Adjust Temperature</p>
-        <span className="text-[10px] text-gray-600">realtime</span>
+        <p className="text-xs text-gray-500 uppercase tracking-wider">Bed temperature</p>
       </div>
       <div className="flex items-center justify-between gap-4">
         <button
@@ -58,9 +57,7 @@ export default function QuickTemp({ targetF, powerOn, step = 1 }: QuickTempProps
             {powerOn && shown != null ? shown.toFixed(1) : '--'}
           </span>
           <span className="text-base text-gray-400">°F</span>
-          <p className="text-[11px] text-gray-600 mt-0.5">
-            {powerOn ? (shown != null && shown > 80 ? 'warming' : 'cooling') : 'bed off'}
-          </p>
+          <p className="text-[11px] text-gray-600 mt-0.5">{powerOn ? 'target' : 'bed off'}</p>
         </div>
         <button
           onClick={() => nudge(step)}

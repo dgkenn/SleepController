@@ -15,6 +15,7 @@ export default function ForensicsCard() {
   });
   const [created, setCreated] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false);
 
   if (!data) return null;
 
@@ -89,7 +90,7 @@ export default function ForensicsCard() {
 
       {events.length > 0 ? (
         <div className="divide-y divide-surface-border">
-          {events.map((e, i) => {
+          {events.slice(0, showAll ? events.length : 6).map((e, i) => {
             const cause = e.likely_causes[0];
             return (
               <div key={`${e.night_date}-${e.time}-${i}`} className="py-2.5 space-y-1">
@@ -109,6 +110,11 @@ export default function ForensicsCard() {
               </div>
             );
           })}
+          {events.length > 6 && (
+            <button onClick={() => setShowAll((v) => !v)} className="pt-2 text-xs text-brand">
+              {showAll ? 'Show fewer' : `Show all ${events.length}`}
+            </button>
+          )}
         </div>
       ) : (
         <p className="text-xs text-gray-500">

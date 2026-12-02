@@ -15,12 +15,6 @@ const modeLabels: Record<Mode, string> = {
   view: 'View',
 };
 
-const modeDescriptions: Record<Mode, string> = {
-  auto: 'AI controls temperature',
-  manual: 'You control temperature',
-  view: 'Monitor only',
-};
-
 export default function ModeToggle({ value, onChange, disabled }: ModeToggleProps) {
   return (
     <div className="space-y-2">
@@ -45,7 +39,6 @@ export default function ModeToggle({ value, onChange, disabled }: ModeToggleProp
           </button>
         ))}
       </div>
-      <p className="text-xs text-center text-gray-500">{modeDescriptions[value]}</p>
     </div>
   );
 }

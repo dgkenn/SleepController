@@ -47,7 +47,7 @@ export default function AutopilotCard() {
           aria-pressed={data.enabled}
         >
           <span
-            className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${
+            className={`absolute top-0.5 left-0 w-5 h-5 rounded-full bg-white transition-transform ${
               data.enabled ? 'translate-x-5' : 'translate-x-0.5'
             }`}
           />
@@ -55,9 +55,7 @@ export default function AutopilotCard() {
       </div>
 
       <p className="text-[11px] text-gray-500 leading-relaxed">
-        Starts from the research curve (a touch cooler early, neutral in the middle, warmer before you
-        wake) and learns every night from your awakenings and any change you make to the temperature.
-        Each change starts early enough for the bed to reach you on time.
+        A temperature for each part of the night, learned from your awakenings and your own changes.
       </p>
 
       {data.enabled && tonight && (

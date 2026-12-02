@@ -7,7 +7,6 @@ import StateBadge from '@/components/StateBadge';
 import StatusHero from '@/components/StatusHero';
 import HealthBanner from '@/components/HealthBanner';
 import ArmbandCard from '@/components/ArmbandCard';
-import RecommendationCard from '@/components/RecommendationCard';
 import AlertBanner from '@/components/AlertBanner';
 import EmergencyStop from '@/components/EmergencyStop';
 import QuickTemp from '@/components/QuickTemp';
@@ -19,9 +18,10 @@ import Disclosure from '@/components/Disclosure';
 import { useStatusStream } from '@/lib/useStatusStream';
 import useSWR from 'swr';
 import { CheckInStatus, fetcher } from '@/lib/api';
+import { fmtDuration } from '@/lib/format';
 
 function HomeContent() {
-  const { data, isLive, error } = useStatusStream();
+  const { data, error } = useStatusStream();
   const { data: checkin, mutate: mutateCheckin } = useSWR<CheckInStatus>(
     '/api/checkin/status', fetcher, { refreshInterval: 60000 }
   );
@@ -61,15 +61,7 @@ function HomeContent() {
       <div className="flex-1 overflow-y-auto pb-24">
         {/* Header */}
         <div className="px-4 pt-14 pb-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h1 className="text-xl font-bold text-white">Status</h1>
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`w-2 h-2 rounded-full ${isLive ? 'bg-success' : 'bg-gray-600'}`}
-              />
-              <span className="text-xs text-gray-500">{isLive ? 'Live' : 'Polling'}</span>
-            </div>
-          </div>
+          <h1 className="text-xl font-bold text-white">Status</h1>
           <StateBadge state={data.state} mode={data.mode} stale={data.stale} />
         </div>
 
@@ -79,7 +71,7 @@ function HomeContent() {
               user should see "is it working" before any coaching content. */}
           <HealthBanner />
 
-          {/* Connected / streaming / consumed -- three facts, not one word */}
+          {/* The armband, only while it is being worn (always on Admin) */}
           <ArmbandCard />
 
           {/* Alerts */}
@@ -122,15 +114,18 @@ function HomeContent() {
                 {[
                   {
                     label: 'Sleep',
-                    value: `${Math.floor(data.last_night.total_sleep_min / 60)}h ${data.last_night.total_sleep_min % 60}m`,
+                    value: fmtDuration(data.last_night.total_sleep_min),
                   },
                   {
                     label: 'Efficiency',
-                    value: `${(data.last_night.sleep_efficiency * 100).toFixed(0)}%`,
+                    value:
+                      data.last_night.sleep_efficiency != null
+                        ? `${(data.last_night.sleep_efficiency * 100).toFixed(0)}%`
+                        : '—',
                   },
                   {
-                    label: 'Score',
-                    value: data.last_night.outcome_score.toFixed(0),
+                    label: 'Awakenings',
+                    value: data.last_night.wake_events != null ? String(data.last_night.wake_events) : '—',
                   },
                 ].map((s) => (
                   <div key={s.label}>
@@ -146,7 +141,9 @@ function HomeContent() {
               it: a 20-second form is a lot to put between a half-awake person and "how did I
               sleep", and it only appears on mornings anyway. */}
           {checkin?.due && (
-            <CheckInCard date={checkin.date} onDone={() => mutateCheckin()} />
+            <Disclosure title="How did you sleep?" summary="20-second check-in" storageKey="home-checkin">
+              <CheckInCard date={checkin.date} onDone={() => mutateCheckin()} />
+            </Disclosure>
           )}
 
           {/* Planning -- readiness, shift debt, circadian. Three tall cards of guidance that
@@ -158,11 +155,8 @@ function HomeContent() {
             <CircadianCard />
           </Disclosure>
 
-          {/* Recommendation */}
-          <RecommendationCard recommendation={data.recommendation} />
-
-          {/* Emergency Stop */}
-          <EmergencyStop />
+          {/* Reset (two taps): small here; the full controls are on Tonight */}
+          <EmergencyStop compact />
         </div>
       </div>
 

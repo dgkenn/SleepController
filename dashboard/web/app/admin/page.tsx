@@ -4,6 +4,7 @@ import { useState } from 'react';
 import AuthGuard from '@/components/AuthGuard';
 import BottomNav from '@/components/BottomNav';
 import DataHealthList from '@/components/DataHealthList';
+import ArmbandCard from '@/components/ArmbandCard';
 import useSWR from 'swr';
 import {
   AdminHealth,
@@ -466,6 +467,9 @@ function AdminContent() {
               <p className="text-sm text-gray-600 text-center py-2">Loading…</p>
             )}
           </div>
+
+          {/* Chest-strap armband (Polar): always shown here, hidden elsewhere when not worn */}
+          <ArmbandCard always />
 
           {/* On-bed self-test / thermal calibration */}
           <BedTestCard />

@@ -244,116 +244,15 @@ function TonightContent() {
         <div className="px-4 pt-14 pb-4">
           <h1 className="text-xl font-bold text-white mb-1">Tonight</h1>
           <p className="text-sm text-gray-500">
-            State: <span className="text-white font-medium">{state}</span>
-            {data?.setpoint && (
-              <span className="ml-3 text-gray-500">
-                Setpoint v{data.setpoint.version}
-              </span>
-            )}
+            {state === 'idle' ? 'Not in bed yet' : <>Now: <span className="text-white font-medium">{state}</span></>}
           </p>
         </div>
 
-        <div className="px-4 space-y-5">
-          {/* Mode Toggle */}          {/* Connected / streaming / consumed -- the first thing to check before bed */}
+        <div className="px-4 space-y-4">
+          {/* The armband, only while it is being worn (always on Admin) */}
           <ArmbandCard />
 
-          {/* Mode Toggle */}
-          <div>
-            <p className="text-xs text-gray-500 uppercase tracking-wider mb-2">Mode</p>
-            <ModeToggle value={mode} onChange={handleModeChange} />
-          </div>
-
-          {/* Temperature */}
-          <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
-            <p className="text-xs text-gray-500 uppercase tracking-wider mb-4">
-              Target Temperature
-            </p>
-            <TempStepper
-              value={targetTemp}
-              onChange={handleTempChange}
-              disabled={mode === 'auto' || mode === 'view'}
-            />
-            {mode === 'manual' && (
-              <p className="text-xs text-gray-500 text-center mt-3">
-                Adjusts in realtime · applies within ~1s
-              </p>
-            )}
-            {mode === 'auto' && (
-              <p className="text-xs text-gray-600 text-center mt-3">
-                Auto mode — AI controls temperature
-              </p>
-            )}
-          </div>
-
-          {/* On-demand sleep onset + naps */}
-          <SleepSessionCard
-            sessionMode={data?.session_mode ?? 'night'}
-            nap={data?.nap ?? null}
-            napDeadline={data?.nap_deadline ?? null}
-            controllerState={data?.state ?? null}
-            onChanged={() => mutate()}
-            onToast={showToast}
-          />
-
-          {/* Control Buttons -- used to be the LAST card on a five-screen page, under gym, Hue and
-              the weather. The thing you tap most lives near the top now. */}
-          <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-3">
-            <p className="text-xs text-gray-500 uppercase tracking-wider">Controls</p>
-            <div className="grid grid-cols-2 gap-3">
-              <BigButton
-                variant="primary"
-                disabled={!canStart || !!loading}
-                loading={loading === 'start'}
-                onClick={() => handleControl('start')}
-              >
-                Start
-              </BigButton>
-              <BigButton
-                variant="secondary"
-                disabled={!canPause || !!loading}
-                loading={loading === 'pause'}
-                onClick={() => handleControl('pause')}
-              >
-                Pause
-              </BigButton>
-              <BigButton
-                variant="secondary"
-                disabled={!canResume || !!loading}
-                loading={loading === 'resume'}
-                onClick={() => handleControl('resume')}
-              >
-                Resume
-              </BigButton>
-              <BigButton
-                variant="ghost"
-                disabled={!canStop || !!loading}
-                loading={loading === 'stop'}
-                onClick={() => handleControl('stop')}
-              >
-                Stop
-              </BigButton>
-            </div>
-          </div>
-
-          {/* Pre-emption, safety backstop and device health: worth a glance, not a scroll. */}
-          <Disclosure title="System" summary="pre-emption · safety · device" storageKey="tonight-system">
-            <PreemptionCard />
-            <SafetyGuardrailCard />
-            {data && <DeviceStatusCard data={data} />}
-          </Disclosure>
-
-          {/* Power / Away / Prime */}
-          <PowerControls
-            powerOn={data?.power_on ?? true}
-            away={data?.away ?? false}
-            onChanged={() => mutate()}
-            onToast={showToast}
-          />
-
-          {/* Autopilot: the night's temperature curve, learned every night */}
-          <AutopilotCard />
-
-          {/* Smart Wake */}
+          {/* 1. The alarm: the evening's main job */}
           <WakeTimePicker
             value={wakeTime}
             windowMin={windowMin}
@@ -366,54 +265,114 @@ function TonightContent() {
             armed={!!data?.wake}
           />
 
-          {/* Wake-aware sleep plan (driven by the wake time + night type above) */}
-          {plan && <SleepPlanCard plan={plan} />}
+          {/* 2. Tonight's temperature curve (Autopilot) */}
+          <AutopilotCard />
 
-          {/* The phone alarm: rings at the wake until "I'm awake" (ntfy or Pushover). */}
-          <PhoneAlarmCard />
+          {/* 3. Who controls the bed, and the target */}
+          <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-4">
+            <ModeToggle value={mode} onChange={handleModeChange} />
+            <TempStepper
+              value={targetTemp}
+              onChange={handleTempChange}
+              disabled={mode === 'auto' || mode === 'view'}
+            />
+            <p className="text-xs text-gray-600 text-center">
+              {mode === 'manual'
+                ? 'You set the temperature · applies within a second'
+                : mode === 'auto'
+                ? 'Autopilot sets the temperature · switch to Manual to take over'
+                : 'View only'}
+            </p>
+          </div>
 
-          {/* The morning therapy lamp: set up from here, then one tap to run a dose. */}
-          <WakeLightCard />
+          {/* Everything else, one tap away */}
+          {plan && (
+            <Disclosure
+              title="Tonight's plan"
+              summary={`${({ normal: 'Normal night', constrained: 'Short night', recovery: 'Recovery night' } as Record<string, string>)[plan.mode] ?? 'Targets'}${
+                plan.sleep_debt_min >= 60 ? ` · ${Math.round(plan.sleep_debt_min / 60)}h sleep debt` : ''
+              }`}
+              storageKey="tonight-plan"
+            >
+              <SleepPlanCard plan={plan} />
+            </Disclosure>
+          )}
 
-          {/* Room lights: on at full at the wake moment. */}
-          <HueCard />
+          <Disclosure title="Wake-up extras" summary="lamp · room lights · phone" storageKey="tonight-wake-extras">
+            <WakeLightCard />
+            <HueCard />
+            <PhoneAlarmCard />
+          </Disclosure>
 
-          {/* Advisory and setup cards: CBT-I guidance, gym call, dawn light, weather. */}
-          <Disclosure title="More for tonight" summary="CBT-I · gym · weather" storageKey="tonight-extras">
+          <Disclosure title="Fall asleep & naps" summary="help me fall asleep · nap" storageKey="tonight-session">
+            <SleepSessionCard
+              sessionMode={data?.session_mode ?? 'night'}
+              nap={data?.nap ?? null}
+              napDeadline={data?.nap_deadline ?? null}
+              controllerState={data?.state ?? null}
+              onChanged={() => mutate()}
+              onToast={showToast}
+            />
+          </Disclosure>
+
+          <Disclosure title="Bed controls" summary="power · away · start / stop · reset" storageKey="tonight-controls">
+            <PowerControls
+              powerOn={data?.power_on ?? true}
+              away={data?.away ?? false}
+              onChanged={() => mutate()}
+              onToast={showToast}
+            />
+            <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-3">
+              <p className="text-xs text-gray-500 uppercase tracking-wider">Session</p>
+              <div className="grid grid-cols-2 gap-3">
+                <BigButton
+                  variant="primary"
+                  disabled={!canStart || !!loading}
+                  loading={loading === 'start'}
+                  onClick={() => handleControl('start')}
+                >
+                  Start
+                </BigButton>
+                <BigButton
+                  variant="secondary"
+                  disabled={!canPause || !!loading}
+                  loading={loading === 'pause'}
+                  onClick={() => handleControl('pause')}
+                >
+                  Pause
+                </BigButton>
+                <BigButton
+                  variant="secondary"
+                  disabled={!canResume || !!loading}
+                  loading={loading === 'resume'}
+                  onClick={() => handleControl('resume')}
+                >
+                  Resume
+                </BigButton>
+                <BigButton
+                  variant="ghost"
+                  disabled={!canStop || !!loading}
+                  loading={loading === 'stop'}
+                  onClick={() => handleControl('stop')}
+                >
+                  Stop
+                </BigButton>
+              </div>
+            </div>
+            <EmergencyStop />
+          </Disclosure>
+
+          <Disclosure title="How it's going" summary="wake prevention · safety · device" storageKey="tonight-system">
+            <PreemptionCard />
+            <SafetyGuardrailCard />
+            {data && <DeviceStatusCard data={data} />}
+          </Disclosure>
+
+          <Disclosure title="More" summary="CBT-I · gym · weather" storageKey="tonight-extras">
             <CBTIAdviceCard />
             <GymCard />
             <WeatherCard />
           </Disclosure>
-
-          {/* Setpoint info */}
-          {data?.setpoint && (
-            <Disclosure title="Current setpoint" summary={`neutral ${data.setpoint.neutral_f.toFixed(1)}°F · v${data.setpoint.version}`} storageKey="tonight-setpoint">
-            <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
-              <p className="text-xs text-gray-500 uppercase tracking-wider mb-3">
-                Current Setpoint
-              </p>
-              <div className="grid grid-cols-2 gap-2 text-sm">
-                {[
-                  ['Neutral', `${data.setpoint.neutral_f.toFixed(1)}°F`],
-                  ['Deep bias', `${data.setpoint.deep_bias_f > 0 ? '+' : ''}${data.setpoint.deep_bias_f.toFixed(1)}°F`],
-                  ['REM offset', `${data.setpoint.rem_warm_offset_f > 0 ? '+' : ''}${data.setpoint.rem_warm_offset_f.toFixed(1)}°F`],
-                  ['Wake ramp', `${data.setpoint.wake_ramp_f > 0 ? '+' : ''}${data.setpoint.wake_ramp_f.toFixed(1)}°F`],
-                ].map(([label, val]) => (
-                  <div key={label}>
-                    <p className="text-gray-500 text-xs">{label}</p>
-                    <p className="text-white font-medium">{val}</p>
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs text-gray-600 mt-2">
-                Source: {data.setpoint.source} · v{data.setpoint.version}
-              </p>
-            </div>
-            </Disclosure>
-          )}
-
-          {/* Emergency Stop */}
-          <EmergencyStop />
         </div>
       </div>
 

@@ -61,16 +61,17 @@ export default function WakeTimePicker({
     `${Math.floor(m / 60) % 12 || 12}:${String(m % 60).padStart(2, '0')}${m < 720 ? ' am' : ' pm'}`;
   const windowStart = clock(startMin);
   const windowEnd = Number.isNaN(hh) ? value : clock(hh * 60 + mm);
-  const steps: { on: boolean; label: string }[] = [
-    { on: vibration > 0 && (status?.vibration ?? true), label: 'Bed vibration (starts gentle, builds)' },
-    { on: !!status?.lamp, label: 'Therapy lamp' },
-    { on: !!status?.room_lights, label: 'All room lights to full (Hue)' },
+  const steps: { on: boolean; short: string; label: string }[] = [
+    { on: vibration > 0 && (status?.vibration ?? true), short: 'Vibration', label: 'Bed vibration (starts gentle, builds)' },
+    { on: !!status?.lamp, short: 'Therapy lamp', label: 'Therapy lamp' },
+    { on: !!status?.room_lights, short: 'Room lights', label: 'All room lights to full (Hue)' },
   ];
   return (
     <div className="bg-surface-raised rounded-2xl p-4 space-y-4">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider">
           Smart Wake
+          {armed && <span className="ml-2 normal-case tracking-normal text-[11px] text-success">● on</span>}
         </h3>
         {onClear && (
           <button
@@ -168,49 +169,50 @@ export default function WakeTimePicker({
         </div>
       </div>
 
-      <p className="text-xs text-gray-600 leading-relaxed">
+      <p className="text-xs text-gray-400">
         {windowMin > 0 ? (
           <>
-            Wakes you at your lightest sleep between <b className="text-gray-400">{windowStart}</b> and{' '}
-            <b className="text-gray-400">{windowEnd}</b>; if you stay in deep sleep, at {windowEnd}.
+            Wakes you at your lightest sleep between <b className="text-white">{windowStart}</b> and{' '}
+            <b className="text-white">{windowEnd}</b>.
           </>
         ) : (
-          <>
-            Wakes you at your lightest sleep in a window chosen for tonight before {value} (wider when
-            you’re rested, narrower on short nights or in sleep debt).
-          </>
-        )}{' '}
-        The bed warms toward it. Alarms set in the Eight Sleep app are picked up in the evening with a
-        30-minute window. Audio stays off.
+          <>Wakes you at your lightest sleep in a window chosen for tonight, by {windowEnd}.</>
+        )}
       </p>
 
-      <div className="space-y-1">
-        <p className="text-xs text-gray-500">At the wake moment</p>
+      <div className="flex flex-wrap gap-1.5">
         {steps.map((st) => (
-          <p key={st.label} className={`text-xs ${st.on ? 'text-gray-300' : 'text-gray-600'}`}>
-            {st.on ? '✓' : '○'} {st.label}
-            {!st.on && st.label.includes('Hue') && ' — not set up (Room lights card below)'}
-            {!st.on && st.label.includes('lamp') && ' — not set up'}
-          </p>
+          <span
+            key={st.label}
+            className={`text-[11px] px-2 py-1 rounded-lg border ${
+              st.on ? 'border-success/30 text-gray-200' : 'border-surface-border text-gray-600'
+            }`}
+          >
+            {st.on ? '✓ ' : ''}
+            {st.short}
+          </span>
         ))}
-        {armed && <p className="text-xs text-success">Armed for {windowEnd}.</p>}
-        {status?.ringing_since && (
-          <p className="text-xs text-amber-400">Vibrating since {fmt(status.ringing_since)}.</p>
-        )}
-        {status?.last && !status.ringing_since && (
-          <p className="text-xs text-gray-500">
-            Last wake: {fmt(status.last.fire)}
-            {status.last.stage ? ` from ${status.last.stage.toLowerCase()} sleep` : ''} ({status.last.why})
-          </p>
-        )}
       </div>
+      {steps.some((st) => !st.on) && (
+        <p className="text-[11px] text-gray-600">Grey ones aren&apos;t set up yet (Wake-up extras below).</p>
+      )}
+
+      {status?.ringing_since && (
+        <p className="text-xs text-amber-400">Vibrating since {fmt(status.ringing_since)}.</p>
+      )}
+      {status?.last && !status.ringing_since && (
+        <p className="text-[11px] text-gray-500">
+          Last wake {fmt(status.last.fire)}
+          {status.last.stage ? `, from ${status.last.stage.toLowerCase()} sleep` : ''}
+        </p>
+      )}
 
       <button
         onClick={runTest}
         disabled={testing || disabled}
         className="text-xs px-3 py-2 rounded-lg font-medium bg-surface-card text-gray-200 border border-surface-border disabled:opacity-50"
       >
-        {testing ? 'Sending…' : 'Test the full wake now'}
+        {testing ? 'Sending…' : 'Test the wake now'}
       </button>
       {testMsg && <p className="text-[11px] text-gray-400">{testMsg}</p>}
     </div>

@@ -1,4 +1,5 @@
 import { NightSummary } from '@/lib/api';
+import { fmtDuration as fmtMin } from '@/lib/format';
 
 interface NightCardProps {
   night: NightSummary;
@@ -8,9 +9,11 @@ interface NightCardProps {
 const NO_PHYSIOLOGY_MSG =
   "No HR/HRV/stage data — the Pod or the watch didn't report it for this period.";
 
-function fmtMin(min: number | null | undefined) {
-  if (min == null) return '—';
-  return `${Math.floor(min / 60)}h ${min % 60}m`;
+function fmtDate(d: string) {
+  const dt = new Date(`${d}T12:00:00`);
+  return Number.isNaN(dt.getTime())
+    ? d
+    : dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
 function fmtHrv(hrv: number | null | undefined) {
@@ -27,49 +30,39 @@ function Stat({ label, value }: { label: string; value: string }) {
 }
 
 export default function NightCard({ night, compact = false }: NightCardProps) {
-  const score = night.outcome_score ?? 0;
-  const scoreColor =
-    score >= 80 ? 'text-success' : score >= 60 ? 'text-warning' : 'text-danger';
-
   // Physiology (deep/REM/HRV) is missing when the Pod or the watch didn't report it; when all
   // three are absent, show an explicit message instead of letting the stats read as zeros.
   const noPhysiology = night.deep_min == null && night.rem_min == null && night.avg_hrv == null;
+  const eff = night.sleep_efficiency != null ? `${(night.sleep_efficiency * 100).toFixed(0)}%` : '—';
+  const wakes = night.wake_events != null ? String(night.wake_events) : '—';
+
+  if (compact) {
+    return (
+      <div className="bg-surface-card rounded-xl px-4 py-3 border border-surface-border flex items-center justify-between gap-3">
+        <span className="text-sm text-gray-300">{fmtDate(night.date)}</span>
+        <span className="flex gap-3 text-xs text-gray-400 tabular-nums">
+          <span className="text-white font-medium">{fmtMin(night.total_sleep_min)}</span>
+          <span>{wakes} wakes</span>
+          <span>{eff}</span>
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-3">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-gray-300">{night.date}</span>
-        <span className={`text-xl font-bold ${scoreColor}`}>
-          {score.toFixed(0)}
-          <span className="text-xs text-gray-500 ml-1">/ 100</span>
-        </span>
+      <div className="flex items-baseline justify-between">
+        <span className="text-sm font-medium text-gray-300">{fmtDate(night.date)}</span>
+        <span className="text-xl font-bold text-white tabular-nums">{fmtMin(night.total_sleep_min)}</span>
       </div>
-
-      {!compact && (
-        <>
-          <div className="grid grid-cols-3 gap-3">
-            <Stat label="Total Sleep" value={fmtMin(night.total_sleep_min)} />
-            <Stat label="Deep" value={fmtMin(night.deep_min)} />
-            <Stat label="REM" value={fmtMin(night.rem_min)} />
-            <Stat label="Efficiency" value={`${(night.sleep_efficiency * 100).toFixed(0)}%`} />
-            <Stat label="Wake Events" value={String(night.wake_events)} />
-            <Stat label="Avg HRV" value={fmtHrv(night.avg_hrv)} />
-          </div>
-          {noPhysiology && (
-            <p className="text-xs text-gray-600 leading-relaxed">{NO_PHYSIOLOGY_MSG}</p>
-          )}
-        </>
-      )}
-      {compact && (
-        <div className="flex flex-col gap-1">
-          <div className="flex gap-4 text-xs text-gray-400">
-            <span>{fmtMin(night.total_sleep_min)}</span>
-            <span>Eff {(night.sleep_efficiency * 100).toFixed(0)}%</span>
-            <span>HRV {night.avg_hrv == null ? '—' : `${night.avg_hrv.toFixed(0)}ms`}</span>
-          </div>
-          {noPhysiology && <span className="text-xs text-gray-600">{NO_PHYSIOLOGY_MSG}</span>}
-        </div>
-      )}
+      <div className="grid grid-cols-3 gap-3">
+        <Stat label="Deep" value={fmtMin(night.deep_min)} />
+        <Stat label="REM" value={fmtMin(night.rem_min)} />
+        <Stat label="Avg HRV" value={fmtHrv(night.avg_hrv)} />
+        <Stat label="Efficiency" value={eff} />
+        <Stat label="Awakenings" value={wakes} />
+      </div>
+      {noPhysiology && <p className="text-xs text-gray-600 leading-relaxed">{NO_PHYSIOLOGY_MSG}</p>}
     </div>
   );
 }

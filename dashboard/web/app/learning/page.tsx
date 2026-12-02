@@ -281,15 +281,16 @@ function LearningContent() {
           {/* What's learned across all three phases (onset / maintenance / wake), per night-type */}
           <LearningPhasesCard />
 
-          {/* Meta-learning ledger: every learner's current value/source/maturity/confidence,
-              plus advisory contradiction warnings */}
-          <LearningLedgerSection />
+          {/* Why you woke, and how prevention is doing (the awakening log is long) */}
+          <Disclosure title="Your awakenings" summary="causes · recurring times · prevention" storageKey="learning-awakenings">
+            <MaintenanceCard />
+            <ForensicsCard />
+          </Disclosure>
 
-          {/* Sleep maintenance: prevent + handle awakenings */}
-          <MaintenanceCard />
-
-          {/* Awakening forensics: root-cause attribution */}
-          <ForensicsCard />
+          {/* Every learner's value, source and confidence */}
+          <Disclosure title="What each learner knows" summary="values · confidence" storageKey="learning-ledger">
+            <LearningLedgerSection />
+          </Disclosure>
 
           {/* Trials: self-experiments, the standing efficacy trial, the thermal dose-response
               trial. Three long cards nobody reads nightly. */}
@@ -299,6 +300,10 @@ function LearningContent() {
             <ThermalDoseResponseCard />
           </Disclosure>
 
+          {/* Raw detail -- the recent-actions ledger, the phenotype correlations and the
+              baselines table. The baselines alone were dozens of median/mean cells; this page was
+              seven screens tall on a phone, and most of it was this. */}
+          <Disclosure title="Raw detail" summary="model · actions · phenotype · baselines" storageKey="learning-raw">
           {/* Model confidence */}
           <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-4">
             <p className="text-xs text-gray-500 uppercase tracking-wider">Model Confidence</p>
@@ -329,7 +334,7 @@ function LearningContent() {
           {data.setpoint && (
             <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
               <p className="text-xs text-gray-500 uppercase tracking-wider mb-3">
-                Learned Setpoint
+                Stored setpoint (legacy; Autopilot sets the curve)
               </p>
               <div className="grid grid-cols-2 gap-3">
                 {[
@@ -349,10 +354,6 @@ function LearningContent() {
             </div>
           )}
 
-          {/* Raw detail -- the recent-actions ledger, the phenotype correlations and the
-              baselines table. The baselines alone were dozens of median/mean cells; this page was
-              seven screens tall on a phone, and most of it was this. */}
-          <Disclosure title="Raw detail" summary="actions · phenotype · baselines" storageKey="learning-raw">
           {/* Recent actions */}
           {data.actions && data.actions.length > 0 && (
             <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">

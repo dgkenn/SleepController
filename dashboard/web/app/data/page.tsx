@@ -24,7 +24,7 @@ function DataContent() {
   );
 
   const { data: interventions } = useSWR<Intervention[]>(
-    '/api/interventions?limit=50',
+    '/api/interventions?limit=500',
     fetcher
   );
 
@@ -36,7 +36,24 @@ function DataContent() {
     }).catch(() => setNote(''));
   }, [selectedDate]);
 
-  const lastNight = nights?.[0] ?? null;
+  // Newest first; the page opens on the latest recorded night, not on today's (empty) date.
+  const sorted = [...(nights ?? [])].sort((a, b) => (a.date < b.date ? 1 : -1));
+  const latest = sorted[0]?.date;
+  useEffect(() => {
+    if (latest && selectedDate === today) setSelectedDate(latest);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latest]);
+  const lastNight = sorted.find((n) => n.date === selectedDate) ?? null;
+  const [allInterventions, setAllInterventions] = useState(false);
+  // Only the changes made during the night on screen (a night runs noon to noon). The API
+  // returns the oldest rows first, so the card used to show September with bare times.
+  const nightOf = (ts: string) => {
+    const d = new Date(new Date(ts).getTime() - 12 * 3600 * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const nightChanges = (interventions ?? [])
+    .filter((iv) => iv.ts && nightOf(iv.ts) === selectedDate)
+    .sort((a, b) => ((a.ts ?? '') < (b.ts ?? '') ? -1 : 1));
   const displayDate = selectedDate;
 
   // Format samples for chart
@@ -89,66 +106,59 @@ function DataContent() {
             <NightCard night={lastNight} />
           ) : (
             <div className="bg-surface-card rounded-2xl p-4 border border-surface-border text-center text-gray-500 text-sm">
-              No nights recorded yet
+              No summary for this night
             </div>
           )}
 
-          {/* Sample chart */}
-          <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
-            <p className="text-xs text-gray-500 uppercase tracking-wider mb-3">
-              Heart Rate & Bed Temp — {displayDate}
-            </p>
-            <MetricChart
-              data={chartData}
-              xKey="ts"
-              lines={
-                hasHr
-                  ? [
-                      { key: 'hr', label: 'HR (bpm)', color: '#ef4444' },
-                      { key: 'bed', label: 'Bed Temp °F', color: '#60a5fa' },
-                    ]
-                  : [{ key: 'bed', label: 'Bed Temp °F', color: '#60a5fa' }]
-              }
-              yFormatter={(v) => v.toFixed(0)}
-              height={200}
-            />
-            {!hasHr && chartData.length > 0 && (
-              <p className="text-xs text-gray-600 mt-3 leading-relaxed">{NO_PHYSIOLOGY_MSG}</p>
-            )}
-          </div>
-
-          {/* HRV chart */}
-          {chartData.length > 0 && (
+          {/* The night's curves: shown when there is something to draw */}
+          {(hasHr || chartData.some((d) => d.bed != null)) && (
             <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
               <p className="text-xs text-gray-500 uppercase tracking-wider mb-3">
-                HRV — {displayDate}
+                {hasHr ? 'Heart rate & bed temperature' : 'Bed temperature'}
               </p>
-              {hasHrv ? (
-                <MetricChart
-                  data={chartData}
-                  xKey="ts"
-                  lines={[{ key: 'hrv', label: 'HRV (ms)', color: '#22c55e' }]}
-                  yFormatter={(v) => `${v.toFixed(0)}ms`}
-                  height={160}
-                />
-              ) : (
-                <MetricChart data={[]} lines={[]} height={160} emptyMessage={NO_PHYSIOLOGY_MSG} />
-              )}
+              <MetricChart
+                data={chartData}
+                xKey="ts"
+                lines={
+                  hasHr
+                    ? [
+                        { key: 'hr', label: 'HR (bpm)', color: '#ef4444' },
+                        { key: 'bed', label: 'Bed Temp °F', color: '#60a5fa' },
+                      ]
+                    : [{ key: 'bed', label: 'Bed Temp °F', color: '#60a5fa' }]
+                }
+                yFormatter={(v) => v.toFixed(0)}
+                height={200}
+              />
             </div>
+          )}
+
+          {hasHrv && (
+            <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
+              <p className="text-xs text-gray-500 uppercase tracking-wider mb-3">HRV (ms)</p>
+              <MetricChart
+                data={chartData}
+                xKey="ts"
+                lines={[{ key: 'hrv', label: 'HRV (ms)', color: '#22c55e' }]}
+                yFormatter={(v) => `${v.toFixed(0)}ms`}
+                height={160}
+              />
+            </div>
+          )}
+
+          {!hasHr && !chartData.some((d) => d.bed != null) && (
+            <p className="text-xs text-gray-600 text-center">No heart-rate or bed data recorded for this night.</p>
           )}
 
           {/* Interventions */}
+          {nightChanges.length > 0 && (
           <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
             <p className="text-xs text-gray-500 uppercase tracking-wider mb-3">
-              Recent Interventions
+              What the bed did that night
             </p>
-            {!interventions || interventions.length === 0 ? (
-              <p className="text-sm text-gray-600 text-center py-2">
-                No interventions recorded
-              </p>
-            ) : (
+            {(
               <div className="divide-y divide-surface-border">
-                {interventions.slice(0, 10).map((iv, i) => (
+                {nightChanges.slice(0, allInterventions ? 500 : 5).map((iv, i) => (
                   <div key={i} className="py-2.5 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white capitalize">
@@ -176,7 +186,16 @@ function DataContent() {
                 ))}
               </div>
             )}
+            {nightChanges.length > 5 && (
+              <button
+                onClick={() => setAllInterventions((v) => !v)}
+                className="mt-2 text-xs text-brand"
+              >
+                {allInterventions ? 'Show fewer' : `Show all ${nightChanges.length}`}
+              </button>
+            )}
           </div>
+          )}
 
           {/* Night history */}
           <div>
@@ -184,7 +203,7 @@ function DataContent() {
               Night History
             </p>
             <div className="space-y-2">
-              {(nights ?? []).slice(1, 8).map((n) => (
+              {sorted.filter((n) => n.date !== selectedDate).slice(0, 10).map((n) => (
                 <button
                   key={n.date}
                   onClick={() => setSelectedDate(n.date)}

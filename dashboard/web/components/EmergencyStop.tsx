@@ -5,9 +5,11 @@ import { api } from '@/lib/api';
 
 interface EmergencyStopProps {
   onDone?: () => void;
+  /** A small outlined button (Home): the same two-tap reset, without the big red slab. */
+  compact?: boolean;
 }
 
-export default function EmergencyStop({ onDone }: EmergencyStopProps) {
+export default function EmergencyStop({ onDone, compact = false }: EmergencyStopProps) {
   const [loading, setLoading] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [done, setDone] = useState(false);
@@ -30,6 +32,25 @@ export default function EmergencyStop({ onDone }: EmergencyStopProps) {
       setConfirm(false);
     }
   };
+
+  if (compact) {
+    return (
+      <button
+        onClick={handlePress}
+        disabled={loading || done}
+        className={`w-full py-2.5 rounded-xl text-sm font-medium border transition-colors disabled:opacity-60 ${
+          done
+            ? 'border-success/40 text-success'
+            : confirm
+            ? 'border-danger bg-danger text-white'
+            : 'border-surface-border text-gray-400'
+        }`}
+        aria-label="Reset to safe defaults — does not cut power"
+      >
+        {loading ? 'Resetting…' : done ? 'Safe defaults applied' : confirm ? 'Tap again to reset' : 'Reset bed to safe defaults'}
+      </button>
+    );
+  }
 
   return (
     <div className="space-y-2">

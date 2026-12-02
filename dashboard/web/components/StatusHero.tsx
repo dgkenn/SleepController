@@ -30,22 +30,24 @@ export default function StatusHero({ data }: StatusHeroProps) {
   const primaryWake = armedWake ?? requiredWake ?? null;
   const showShiftNote = !!requiredWake && !!armedWake && requiredWake !== armedWake;
 
+  const hasTemps = data.bed_temp_f != null || data.room_temp_f != null;
+  if (!hasTemps && sleepOpMin == null && !primaryWake && !data.schedule?.is_short_sleep_day) {
+    return null;
+  }
+
   return (
     <div className="bg-surface-card rounded-2xl p-5 space-y-4">
-      {/* Temperatures */}
-      <div className="flex items-center justify-around">
-        <TempDisplay label="Bed" value={data.bed_temp_f} />
-        <div className="flex flex-col items-center gap-1">
-          <span className="text-xs text-gray-500 uppercase tracking-wider">Target</span>
-          <span className="text-2xl font-semibold text-brand tabular-nums">
-            {fmt(data.target_temp_f)}°F
-          </span>
-        </div>
-        <TempDisplay label="Room" value={data.room_temp_f} />
-      </div>
-
-      {/* Divider */}
-      <div className="border-t border-surface-border" />
+      {/* Measured temperatures, only when the bed or room reported one (the target is on the
+          temperature card below) */}
+      {(data.bed_temp_f != null || data.room_temp_f != null) && (
+        <>
+          <div className="flex items-center justify-around">
+            {data.bed_temp_f != null && <TempDisplay label="Bed" value={data.bed_temp_f} />}
+            {data.room_temp_f != null && <TempDisplay label="Room" value={data.room_temp_f} />}
+          </div>
+          <div className="border-t border-surface-border" />
+        </>
+      )}
 
       {/* Sleep info row */}
       <div className="flex items-center justify-between text-sm">
@@ -53,7 +55,7 @@ export default function StatusHero({ data }: StatusHeroProps) {
           <div className="flex flex-col">
             <span className="text-xs text-gray-500">Sleep Opportunity</span>
             <span className="text-white font-medium">
-              {Math.floor(sleepOpMin / 60)}h {sleepOpMin % 60}m
+              {Math.floor(sleepOpMin / 60)}h {Math.round(sleepOpMin % 60)}m
             </span>
           </div>
         )}

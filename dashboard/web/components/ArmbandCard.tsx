@@ -38,13 +38,17 @@ function Chip({ name, ok, sub }: { name: string; ok: boolean; sub: string }) {
  * "streaming" was true for sixteen hours of a link that delivered nothing. Polls every 5 s so a
  * power-cycle shows up while you are still holding the button.
  */
-export default function ArmbandCard() {
+export default function ArmbandCard({ always = false }: { always?: boolean }) {
   const { data, error } = useSWR<WearablePipeline>('/api/wearable/pipeline', fetcher, {
     refreshInterval: 5000, revalidateOnFocus: true,
   });
   const v: WearableVerdict = data?.verdict ?? 'unknown';
   const tone = TONE[v] ?? TONE.unknown;
   const live = v === 'streaming_full' || v === 'streaming_partial' || v === 'streaming_unused';
+  // An armband that has not sent anything for a day is not being worn: no red card on the
+  // everyday pages (it stays on Admin, ``always``).
+  const strapAge = Math.min(data?.ppi?.age_s ?? Infinity, data?.acc?.age_s ?? Infinity);
+  if (!always && !live && (!data || error || strapAge > 24 * 3600)) return null;
   const failing = (data?.used?.checks ?? []).filter((c) => !c.ok);
   const passing = (data?.used?.checks ?? []).filter((c) => c.ok);
 
