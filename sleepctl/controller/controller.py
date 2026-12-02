@@ -120,6 +120,9 @@ class SleepController:
         #: Trust gate for acting on stage labels (set nightly by the daemon from the morning
         #: Apple / Eight Sleep comparison; see wearable_consensus.staging_trust).
         self.labels_trusted = False
+        #: Set by the daemon while it is NOT writing the controller's levels to the bed (manual
+        #: mode, pause, dry run): maneuvers are still judged but logged as not applied.
+        self.actuation_suspended = False
         self.labels_trust_reason: Optional[str] = None
         self.last_steer = None              # last SteerDecision (telemetry)
         self.pending_steer_event = None     # consumed + logged by the cycle
@@ -1060,8 +1063,9 @@ class SleepController:
                                 else _episode_draw(now))
                         act = draw >= frac
                         ep = self._preempt_episode = {"act": act}
+                        suspended = bool(getattr(self, "actuation_suspended", False))
                         self.pending_preempt_event = {
-                            "ts": now, "applied": 1 if act else 0,
+                            "ts": now, "applied": 1 if (act and not suspended) else 0,
                             "stage_before": frame.stage.value if frame.stage else None,
                             "frac_of_night": 0.0, "horizon_min": PREEMPT_EVENT_HORIZON_MIN,
                             "evidence_backed": bool(evidence_backed)}
@@ -1877,7 +1881,10 @@ class SleepController:
         # Otherwise every deepen verdict is a shadow event (applied=0), and the ledger says so.
         labels_ok = (bool(getattr(cfg.tunables, "stage_label_actuation", True))
                      or bool(getattr(self, "labels_trusted", False)))
-        actuate = deepen and self.steer_actuate and labels_ok
+        # ...and only when the daemon is actually writing the bed (not in manual mode): on
+        # 2026-12-01 a manual night logged 25 pre-empts as applied while the bed never moved.
+        actuate = (deepen and self.steer_actuate and labels_ok
+                   and not bool(getattr(self, "actuation_suspended", False)))
         # Edge-trigger the steer-event ledger when the deepen VERDICT first starts (either arm), so
         # the learner scores stage response + any awakening for both actuated and control nights.
         if deepen and not self._deepen_active:

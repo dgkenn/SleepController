@@ -3173,6 +3173,8 @@ class LiveDashboardDaemon:
             if (getattr(self.cycle.controller.sm.state, "value", "idle") != "idle"
                     and getattr(self.cycle.controller, "night_targets", None) is None):
                 self._ensure_night_targets("mid-session")
+            # The ledger must know when the bed is not following the controller (manual mode).
+            self.cycle.controller.actuation_suspended = (self.mode != "auto") or bool(self.dry_run)
             decision = self.cycle.decide(frame, self.context, now)
             self._maybe_replan_nap()
             self._maybe_log_onset()

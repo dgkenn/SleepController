@@ -154,3 +154,12 @@ def test_staging_trust_gate():
     assert staging_trust(_consensus_conn([0.5, 0.45, 0.6]))["trusted"] is True
     # only the latest 7 nights count: old good nights do not carry a bad recent run
     assert staging_trust(_consensus_conn([0.7] * 5 + [0.1] * 7))["trusted"] is False
+
+
+def test_a_manual_night_logs_maneuvers_as_not_applied():
+    ctrl, _ = _ctrl_at_deficit(trusted=True)
+    ctrl.actuation_suspended = True
+    onset = ctrl._sleep_onset_time
+    now = onset + timedelta(minutes=62)
+    assert ctrl._evaluate_steering(now, _frame(now, SleepStage.LIGHT), wake_detected=False,
+                                   minutes_in_bed=67) is False
