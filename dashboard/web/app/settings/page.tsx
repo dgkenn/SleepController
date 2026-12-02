@@ -8,29 +8,31 @@ import PushEnableCard from '@/components/PushEnableCard';
 import useSWR from 'swr';
 import { SettingsResponse, fetcher, api } from '@/lib/api';
 
-interface FieldConfig {
-  key: string;
-  label: string;
-  unit?: string;
-  min?: number;
-  max?: number;
-  step?: number;
-}
-
-const FIELDS: FieldConfig[] = [
-  { key: 'neutral_temp_f', label: 'Neutral Temp', unit: '°F', min: 55, max: 115, step: 0.5 },
-  { key: 'deep_bias_temp_f', label: 'Deep Sleep Bias', unit: '°F', min: -10, max: 10, step: 0.5 },
-  { key: 'wake_ramp_temp_f', label: 'Wake Ramp', unit: '°F', min: -5, max: 15, step: 0.5 },
-  { key: 'wake_window_min', label: 'Wake Window', unit: 'min', min: 1, max: 60, step: 1 },
-  { key: 'wake_vibration_power', label: 'Vibration Power', unit: '%', min: 0, max: 100, step: 1 },
-  { key: 'max_step_f', label: 'Max Step Size', unit: '°F', min: 0.5, max: 5, step: 0.5 },
-  { key: 'hrv_target_ms', label: 'HRV Target', unit: 'ms', min: 10, max: 200, step: 1 },
-  { key: 'wake_events_max', label: 'Max Wake Events', unit: '', min: 0, max: 20, step: 1 },
+// The page used to offer number fields for the neutral, deep bias, wake ramp, wake window,
+// vibration power, max step, HRV target and max wake events. They were saved to settings_kv and
+// nothing read them back, so they changed nothing. Those numbers are learned or set elsewhere;
+// this list says where, instead of offering inputs that do nothing.
+const WHERE_NUMBERS_COME_FROM: { what: string; how: string }[] = [
+  {
+    what: 'Overnight temperature curve',
+    how: 'Autopilot learns it every night (Tonight → Autopilot): early, middle and late offsets around your neutral.',
+  },
+  {
+    what: 'Neutral temperature',
+    how: 'Moved by your morning comfort review (too cold / just right / too warm).',
+  },
+  {
+    what: 'Wake window and vibration',
+    how: 'Set on the Smart Wake card (Tonight) each night you set an alarm.',
+  },
+  {
+    what: 'Step size, HRV target, wake-event target',
+    how: 'Fixed safety limits and benchmarks in the controller config; not editable here.',
+  },
 ];
 
 function SettingsContent() {
   const { data, mutate } = useSWR<SettingsResponse>('/api/settings', fetcher);
-  const [values, setValues] = useState<Record<string, number>>({});
   // Exclusive control: the daemon overwrites any level the Eight Sleep app (or its schedule)
   // sets. Default ON; stored as the boolean setting `pod_guard`.
   const [podGuard, setPodGuard] = useState<boolean>(true);
@@ -41,14 +43,6 @@ function SettingsContent() {
 
   useEffect(() => {
     if (data) {
-      const merged: Record<string, number> = {};
-      const defaults = data.defaults as unknown as Record<string, number>;
-      const stored = data.stored as Record<string, number>;
-      for (const f of FIELDS) {
-        merged[f.key] =
-          (stored[f.key] as number) ?? (defaults[f.key] as number) ?? 0;
-      }
-      setValues(merged);
       const storedGuard = (data.stored as Record<string, unknown>)['pod_guard'];
       setPodGuard(
         typeof storedGuard === 'boolean' ? storedGuard : (data.defaults.pod_guard ?? true),
@@ -69,7 +63,6 @@ function SettingsContent() {
     setSaving(true);
     try {
       await api.saveSettings({
-        ...values,
         pod_guard: podGuard,
         thermal_trial: thermalTrial,
       });
@@ -80,17 +73,6 @@ function SettingsContent() {
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleReset = () => {
-    if (!data) return;
-    const defaults = data.defaults as unknown as Record<string, number>;
-    const reset: Record<string, number> = {};
-    for (const f of FIELDS) {
-      reset[f.key] = defaults[f.key] ?? 0;
-    }
-    setValues(reset);
-    showToast('Reset to defaults (not saved)');
   };
 
   return (
@@ -104,7 +86,7 @@ function SettingsContent() {
       <div className="flex-1 overflow-y-auto pb-24">
         <div className="px-4 pt-14 pb-4">
           <h1 className="text-xl font-bold text-white mb-1">Settings</h1>
-          <p className="text-sm text-gray-500">Controller defaults and preferences</p>
+          <p className="text-sm text-gray-500">Exclusive control, the temperature trial and alerts</p>
         </div>
 
         <div className="px-4 space-y-4">
@@ -150,57 +132,24 @@ function SettingsContent() {
               On eligible nights the maintenance temperature is shifted by a small randomised
               amount, warmer or cooler, inside your comfort band. It is the only way to learn
               whether cooling prevents your awakenings or causes them. Turning this off returns
-              the bed to today&apos;s fixed policy tonight.
+              the bed to today&apos;s fixed policy tonight. While Autopilot is on the trial stands
+              down (Autopilot changes the same temperatures) and its recorded nights seed Autopilot.
             </p>
           </div>
 
-          {/* Settings fields */}
-          <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-4">
-            <p className="text-xs text-gray-500 uppercase tracking-wider">Controller Defaults</p>
-            {FIELDS.map((field) => (
-              <div key={field.key}>
-                <label className="block text-sm text-gray-300 mb-1">
-                  {field.label}
-                  {field.unit ? <span className="text-gray-500 ml-1">({field.unit})</span> : null}
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="number"
-                    value={values[field.key] ?? ''}
-                    min={field.min}
-                    max={field.max}
-                    step={field.step}
-                    onChange={(e) =>
-                      setValues((prev) => ({
-                        ...prev,
-                        [field.key]: parseFloat(e.target.value),
-                      }))
-                    }
-                    className="
-                      flex-1 bg-surface-raised border border-surface-border rounded-xl
-                      px-4 py-2.5 text-white text-sm
-                      focus:outline-none focus:border-brand min-h-[44px]
-                    "
-                  />
-                  {data && (
-                    <span className="text-xs text-gray-600 w-16 text-right">
-                      default: {(data.defaults as unknown as Record<string, number>)[field.key]}
-                    </span>
-                  )}
-                </div>
+          {/* Where the controller's numbers come from (read-only) */}
+          <div className="bg-surface-card rounded-2xl p-4 border border-surface-border space-y-3">
+            <p className="text-xs text-gray-500 uppercase tracking-wider">What the bed learns</p>
+            {WHERE_NUMBERS_COME_FROM.map((row) => (
+              <div key={row.what}>
+                <p className="text-sm text-gray-300">{row.what}</p>
+                <p className="text-xs text-gray-500">{row.how}</p>
               </div>
             ))}
           </div>
 
           {/* Actions */}
           <div className="flex gap-3">
-            <BigButton
-              variant="ghost"
-              onClick={handleReset}
-              className="flex-1"
-            >
-              Reset
-            </BigButton>
             <BigButton
               onClick={handleSave}
               loading={saving}

@@ -1387,6 +1387,15 @@ def _redact_secrets(value, key: str = ""):
 
 @app.put("/settings")
 def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """Store each key in settings_kv (and log the change).
+
+    Only some keys are read back by the daemon: ``pod_guard`` and ``thermal_trial`` (plus the
+    keys other endpoints own). The old Settings-page numbers -- ``neutral_temp_f``,
+    ``deep_bias_temp_f``, ``wake_ramp_temp_f``, ``wake_window_min``, ``wake_vibration_power``,
+    ``max_step_f``, ``hrv_target_ms``, ``wake_events_max`` -- are still accepted so an old client
+    does not fail, but NOTHING APPLIES THEM: the controller runs on its config tunables, the
+    learned neutral (comfort review), Autopilot's curve and the Smart Wake card's window and
+    vibration. The page no longer offers them."""
     for k, v in body.values.items():
         old = repo.conn.execute("SELECT value FROM settings_kv WHERE key=?", (k,)).fetchone()
         repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?,?) "
@@ -1405,6 +1414,8 @@ def _config_defaults() -> dict:
     t = AppConfig.default().tunables
     b = AppConfig.default().benchmarks
     return {
+        # Config defaults, reported for reference only: a stored override of these numbers is not
+        # applied (see put_settings).
         "neutral_temp_f": t.neutral_temp_f, "deep_bias_temp_f": t.deep_bias_temp_f,
         "wake_ramp_temp_f": t.wake_ramp_temp_f, "wake_window_min": t.wake_window_min,
         "wake_vibration_power": t.wake_vibration_power,
