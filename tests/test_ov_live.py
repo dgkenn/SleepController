@@ -86,7 +86,7 @@ def test_calibration_is_provisional_then_validated(tmp_path):
 
     import sleepctl.learning.wearable_consensus as wc
     orig = wc.night_hr
-    wc.night_hr = lambda c, lo, hi: [(lo + i, 60.0) for i in range(100)]
+    wc.night_hr = lambda c, lo, hi: [(lo + 30.0 * i, 60.0) for i in range(int((hi - lo) / 30))]
     try:
         truth.update(add_night("2026-12-01", 1_764_640_000.0))
         r1 = oc.calibrate(conn, replay=fake_replay, classes=classes)
@@ -97,6 +97,10 @@ def test_calibration_is_provisional_then_validated(tmp_path):
         r3 = oc.calibrate(conn, replay=fake_replay, classes=classes)
         assert r3["mode"] == "validated" and r3["kappa_tuned"] > r3["kappa_raw"]
         assert "kappa_tuned" in oc.snapshot(conn)
+        # a night with Apple Health's sparse heart rate is not used for tuning
+        wc.night_hr = lambda c, lo, hi: [(lo + 300.0 * i, 60.0) for i in range(int((hi - lo) / 300))]
+        conn.execute("DELETE FROM ov_replay")
+        assert oc.calibrate(conn, replay=fake_replay, classes=classes)["mode"] == "none"
     finally:
         wc.night_hr = orig
 

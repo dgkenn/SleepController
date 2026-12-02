@@ -27,6 +27,8 @@ KV_KEY = "ov_live_calibration"
 MIN_VALIDATE_NIGHTS = 3
 MAX_NIGHTS = 14
 MIN_EPOCHS = 120
+#: Heart-rate density (readings per minute) a night needs to be used for tuning.
+MIN_HR_PER_MIN = 1.0
 
 
 def _kv_set(conn, key: str, value) -> None:
@@ -62,16 +64,21 @@ def _apple_nights(conn) -> Dict[str, Dict[float, str]]:
 
 
 def _replayed(conn, night_date: str, epochs: Dict[float, str], replay=None) -> Dict[float, list]:
-    """Causal replay of one night (cached in ``ov_replay``: it is a hundred model runs)."""
-    conn.execute("CREATE TABLE IF NOT EXISTS ov_replay (night_date TEXT PRIMARY KEY, data TEXT)")
-    row = conn.execute("SELECT data FROM ov_replay WHERE night_date = ?", (night_date,)).fetchone()
-    if row and row[0]:
-        return {float(k): v for k, v in json.loads(row[0]).items()}
+    """Causal replay of one night (cached in ``ov_replay``: it is a hundred model runs).
+    Empty for a night whose heart rate is sparser than the live feed."""
     from sleepctl.learning.wearable_consensus import night_hr
     lo, hi = min(epochs), max(epochs) + 30.0
     hr = night_hr(conn, lo - 1800.0, hi + 600.0)
-    if len(hr) < 30:
+    # Only nights with heart rate as dense as the live feed (>= 1 a minute): a night staged from
+    # Apple Health's reading-every-few-minutes is a different input, and offsets fitted on it
+    # would mis-tune the live stager (2026-12-02: 5 of 6 Apple nights were that sparse).
+    span_min = max(1.0, (hi - lo) / 60.0)
+    if len(hr) < 30 or len([t for t, _ in hr if lo <= t <= hi]) < MIN_HR_PER_MIN * span_min:
         return {}
+    conn.execute("CREATE TABLE IF NOT EXISTS ov_replay (night_date TEXT PRIMARY KEY, data TEXT)")
+    row = conn.execute("SELECT data FROM ov_replay WHERE night_date = ?", (night_date,)).fetchone()
+    if row and row[0] and row[0] != "{}":
+        return {float(k): v for k, v in json.loads(row[0]).items()}
     if replay is None:
         from sleepctl.ml.openvitals.live import replay_causal as replay
     probs = replay(hr, lo, hi)
