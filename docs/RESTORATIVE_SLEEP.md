@@ -7,6 +7,14 @@ naps), `CONTROL_LAW.md` §1/§4 (per-mode targets, learner priority), `WAKE_SCIE
 Effect sizes come from the cited abstracts. Anything not checked against a source is marked
 [unverified].
 
+> **Applied 2026-12-02** (`sleepctl/benchmarks.py`):
+> - the §4 weights;
+> - stage floors in minutes against the alarm-truncated template (`_stage_minutes_targets`);
+> - a `regularity` component (bed/wake deviation from the prior nights' median);
+> - HRV scored against the personal baseline (`hrv_component`).
+>
+> `STAGE_WEIGHT_TRUST` stays 0.5 until EEG calibration.
+
 ## TL;DR for the controller
 
 1. **Rank by evidence:** total sleep, then continuity, then regularity. Slow-wave sleep (SWS) comes

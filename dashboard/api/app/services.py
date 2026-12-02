@@ -63,7 +63,8 @@ def sleep_plan(repo) -> dict:
     if nights:
         # Score against the night's PERSONALIZED ideal (the same targets the plan/controller
         # chase), so the displayed score and the objective are one and the same.
-        last_index = perfect_sleep_index(nights[-1], plan.mode, targets=plan.targets)
+        last_index = perfect_sleep_index(nights[-1], plan.mode, targets=plan.targets,
+                                         history=_history(repo))
     d = plan.to_dict()
     d["last_night_index"] = last_index
     return d
@@ -153,7 +154,7 @@ def checkin_status(repo) -> dict:
         "due": not done,
         "date": last.date,
         "last_night": _night_brief(last),
-        "perfect_sleep": perfect_sleep_index(last, mode),
+        "perfect_sleep": perfect_sleep_index(last, mode, history=_history(repo)),
     }
 
 
@@ -201,7 +202,7 @@ def submit_checkin(repo, payload: dict) -> dict:
         night.outcome_score = night_outcome_score(
             night, CFG, subjective_quality=rested, grogginess=grog, mode=mode)
         repo.save_night_summary(night)
-        psi = perfect_sleep_index(night, mode)
+        psi = perfect_sleep_index(night, mode, history=_history(repo))
         total = max(1.0, night.total_sleep_min or 0)
         comparison["perfect_sleep"] = psi
         comparison["objective"] = {
@@ -307,11 +308,20 @@ def _status_alerts(repo) -> list[dict]:
     return active_alerts(repo)
 
 
+def _history(repo, n: int = 15):
+    """Recent nights for the score's regularity and personal-HRV components (best-effort)."""
+    try:
+        return repo.recent_nights(n)
+    except Exception:
+        return None
+
+
 def _last_night_brief(repo, last) -> dict:
     """Last-night summary with its mode-appropriate perfect-sleep score attached."""
     d = _night_brief(last)
     try:
-        d["perfect_sleep"] = perfect_sleep_index(last, current_mode(repo))
+        d["perfect_sleep"] = perfect_sleep_index(last, current_mode(repo),
+                                                 history=_history(repo))
     except Exception:
         d["perfect_sleep"] = None
     return d

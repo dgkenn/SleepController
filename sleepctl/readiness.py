@@ -56,7 +56,8 @@ def morning_readiness(last_night, recent_nights, mode: NightMode = NightMode.NOR
     # Score the night against DEBT-AWARE benchmarks (and optionally the user's revealed-preference
     # personalized weights via ``targets``): in debt a good recovery night is deep-heavy + long,
     # so deep/total are rewarded more and onset judged tighter.
-    psi = perfect_sleep_index(last_night, mode, targets=targets, debt_min=debt)
+    psi = perfect_sleep_index(last_night, mode, targets=targets, debt_min=debt,
+                              history=recent_nights)
     quality = float(psi["score"])
 
     tst = float(getattr(last_night, "total_sleep_min", 0) or 0)

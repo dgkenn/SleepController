@@ -6,6 +6,10 @@ take) reconciled?" Every claim here is pinned by `tests/test_control_law.py`.
 
 ## 1. The ideal sleep architecture, per situation (evidence-grounded)
 
+> **Superseded in part (2026-12-02):** the scoring weights, the stage floors (now minutes
+> against tonight's template) and the new regularity / personal-HRV components follow
+> `RESTORATIVE_SLEEP.md` §4. The table below is the original evidence prior.
+
 "Ideal" is mode-specific. `benchmarks.targets_for()` returns literature-anchored targets (Ohayon
 2004 architecture; Ohayon 2017 / NSF continuity), and the per-mode **scoring weights** encode what
 matters most in that situation:

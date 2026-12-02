@@ -93,8 +93,10 @@ def targets_for(mode: NightMode, total_sleep_target_min: int = SLEEP_NEED_MIN) -
             rem_pct_min=0.16, rem_pct_ideal=0.20,
             total_sleep_target_min=total_sleep_target_min,
             hrv_recovery_weighted=False,
-            weights={"waso": 0.28, "awakenings": 0.18, "efficiency": 0.18,
-                     "deep": 0.16, "sol": 0.12, "rem": 0.05, "total": 0.03},
+            # docs/RESTORATIVE_SLEEP.md §4: continuity + onset are what a short night can win;
+            # stages are floors scored against tonight's alarm-truncated template.
+            weights={"waso": 0.26, "awakenings": 0.20, "sol": 0.14, "efficiency": 0.12,
+                     "regularity": 0.10, "deep": 0.10, "total": 0.04, "rem": 0.04},
             rationale="Short night: quality per hour. Protect deep sleep early, fall "
                       "asleep fast, minimise awakenings, wake in light sleep.",
         )
@@ -107,8 +109,10 @@ def targets_for(mode: NightMode, total_sleep_target_min: int = SLEEP_NEED_MIN) -
             rem_pct_min=0.22, rem_pct_ideal=0.26,
             total_sleep_target_min=total_sleep_target_min,
             hrv_recovery_weighted=True,
-            weights={"total": 0.30, "rem": 0.20, "deep": 0.16, "hrv": 0.14,
-                     "waso": 0.10, "efficiency": 0.06, "awakenings": 0.04},
+            # docs/RESTORATIVE_SLEEP.md §4: duration first; REM rebounds on nights 2-3 so a
+            # first recovery night is not punished for it; HRV against the personal baseline.
+            weights={"total": 0.30, "waso": 0.14, "deep": 0.10, "rem": 0.10, "hrv": 0.10,
+                     "regularity": 0.08, "awakenings": 0.08, "efficiency": 0.06, "sol": 0.04},
             rationale="Off day: maximise recovery. Extend sleep to repay debt, support "
                       "REM and deep-sleep rebound, prioritise autonomic recovery.",
         )
@@ -119,8 +123,10 @@ def targets_for(mode: NightMode, total_sleep_target_min: int = SLEEP_NEED_MIN) -
         rem_pct_min=0.20, rem_pct_ideal=0.25,
         total_sleep_target_min=total_sleep_target_min,
         hrv_recovery_weighted=False,
-        weights={"total": 0.18, "efficiency": 0.16, "deep": 0.16, "rem": 0.16,
-                 "waso": 0.18, "awakenings": 0.10, "sol": 0.06},
+        # docs/RESTORATIVE_SLEEP.md §4: total, continuity and regularity lead; stage minutes are
+        # floors (no benefit shown above normal), at half the weight they had.
+        weights={"total": 0.20, "waso": 0.20, "awakenings": 0.14, "efficiency": 0.12,
+                 "regularity": 0.12, "deep": 0.08, "rem": 0.08, "sol": 0.06},
         rationale="Balanced night: meet duration, architecture and continuity targets.",
     )
 
@@ -204,9 +210,84 @@ def _debt_adjust_targets(t: "Targets", df: float, mode: "NightMode" = NightMode.
 STAGE_WEIGHT_TRUST = 0.5
 
 
+def _clock_min(dt) -> Optional[float]:
+    try:
+        m = float(dt.hour * 60 + dt.minute)
+    except Exception:
+        return None
+    return m
+
+
+def _circ_dev(values: list, x: float) -> float:
+    """|x - median(values)| in minutes on a 24 h circle (23:50 and 00:10 are 20 min apart)."""
+    vs = sorted(values)
+    # unwrap around x so the median is taken on the side of the circle x lives on
+    un = [v + 1440 if v - x < -720 else (v - 1440 if v - x > 720 else v) for v in vs]
+    un.sort()
+    n = len(un)
+    med = un[n // 2] if n % 2 else (un[n // 2 - 1] + un[n // 2]) / 2.0
+    return abs(x - med)
+
+
+def regularity_component(summary, history, min_nights: int = 4) -> Optional[float]:
+    """0..1: how close this night's bedtime and wake time sit to the person's own recent
+    pattern (median of the prior nights). 1 within 30 min, 0 at 2 h or more. A practical
+    stand-in for the Sleep Regularity Index (Phillips 2017; Windred 2024), which needs minute
+    states this summary does not carry. None with fewer than ``min_nights`` prior nights."""
+    if not history:
+        return None
+    date = getattr(summary, "date", None)
+    prior = [h for h in history if getattr(h, "date", None) != date]
+    devs = []
+    for attr in ("bedtime", "wake_time"):
+        x = _clock_min(getattr(summary, attr, None)) if getattr(summary, attr, None) else None
+        vals = [_clock_min(getattr(h, attr)) for h in prior if getattr(h, attr, None)]
+        vals = [v for v in vals if v is not None]
+        if x is not None and len(vals) >= min_nights:
+            devs.append(_circ_dev(vals, x))
+    if not devs:
+        return None
+    return _ramp_down(sum(devs) / len(devs), 30.0, 120.0)
+
+
+def hrv_component(summary, history, min_nights: int = 5) -> Optional[float]:
+    """0..1 nightly HRV against the person's OWN baseline (median / MAD of prior nights):
+    0.75 at their usual, 1.0 a robust SD above, 0 three below. Falls back to the old absolute
+    70 ms anchor without enough history (docs/RESTORATIVE_SLEEP.md §4)."""
+    hrv = getattr(summary, "avg_hrv", None)
+    if hrv is None:
+        return None
+    h = _safe_float(hrv)
+    date = getattr(summary, "date", None)
+    vals = sorted(_safe_float(getattr(n, "avg_hrv", None)) for n in (history or [])
+                  if getattr(n, "avg_hrv", None) is not None and getattr(n, "date", None) != date)
+    if len(vals) < min_nights:
+        return max(0.0, min(1.0, h / 70.0))
+    n = len(vals)
+    med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+    mad = sorted(abs(v - med) for v in vals)[n // 2] * 1.4826
+    z = (h - med) / (mad if mad > 1e-6 else max(1.0, 0.1 * med))
+    return max(0.0, min(1.0, 0.75 + z / 4.0))
+
+
+def _stage_minutes_targets(t: "Targets", tst: float):
+    """(deep_floor, deep_ideal, rem_floor, rem_ideal) in MINUTES for a night of ``tst`` minutes
+    asleep, from tonight's template (controller.ideal_night): a short night is not asked for
+    the REM a fixed early wake removes, nor credited for a high N3 percentage."""
+    try:
+        from sleepctl.controller.ideal_night import build_template
+        tmpl = build_template(t, need_min=t.total_sleep_target_min, available_min=tst)
+        d_ideal, r_ideal = tmpl.deep_reachable_min(), tmpl.rem_reachable_min()
+    except Exception:
+        d_ideal, r_ideal = t.deep_pct_ideal * tst, t.rem_pct_ideal * tst
+    d_ratio = t.deep_pct_min / t.deep_pct_ideal if t.deep_pct_ideal else 0.8
+    r_ratio = t.rem_pct_min / t.rem_pct_ideal if t.rem_pct_ideal else 0.8
+    return d_ideal * d_ratio, d_ideal, r_ideal * r_ratio, r_ideal
+
+
 def perfect_sleep_index(summary, mode: NightMode = NightMode.NORMAL,
                         targets: Optional[Targets] = None, debt_min: float = 0.0,
-                        stage_trust: Optional[float] = None) -> dict:
+                        stage_trust: Optional[float] = None, history=None) -> dict:
     """Score a NightSummary 0-100 against the active mode's benchmarks.
 
     Returns {score, mode, components: {metric: 0..1}, targets_met: [...], notes}.
@@ -232,9 +313,20 @@ def perfect_sleep_index(summary, mode: NightMode = NightMode.NORMAL,
     awak = max(0.0, _safe_float(getattr(summary, "wake_events", 0)))
     hrv = getattr(summary, "avg_hrv", None)
 
+    # Stages as FLOORS in minutes against tonight's template (deficits cost, surpluses never
+    # pay; docs/RESTORATIVE_SLEEP.md §1-2). The percentages remain only as a fallback.
+    deep_min_v = max(0.0, _safe_float(getattr(summary, "deep_min", 0)))
+    rem_min_v = max(0.0, _safe_float(getattr(summary, "rem_min", 0)))
+    if tst_raw not in (None, 0):
+        d_lo, d_hi, r_lo, r_hi = _stage_minutes_targets(t, tst)
+        deep_c = _ramp(deep_min_v, d_lo, max(d_lo + 1.0, d_hi))
+        rem_c = _ramp(rem_min_v, r_lo, max(r_lo + 1.0, r_hi))
+    else:
+        deep_c = _ramp(deep_pct, t.deep_pct_min, t.deep_pct_ideal)
+        rem_c = _ramp(rem_pct, t.rem_pct_min, t.rem_pct_ideal)
     comp = {
-        "deep": _ramp(deep_pct, t.deep_pct_min, t.deep_pct_ideal),
-        "rem": _ramp(rem_pct, t.rem_pct_min, t.rem_pct_ideal),
+        "deep": deep_c,
+        "rem": rem_c,
         "efficiency": _ramp(eff, t.efficiency_min, max(t.efficiency_min + 0.01, 0.95)),
         "waso": _ramp_down(max(0.0, _safe_float(waso)), t.waso_max_min, t.waso_max_min + 30),
         "awakenings": _ramp_down(awak, t.awakenings_max, t.awakenings_max + 3),
@@ -243,8 +335,10 @@ def perfect_sleep_index(summary, mode: NightMode = NightMode.NORMAL,
     if sol is not None:
         comp["sol"] = _ramp_down(max(0.0, _safe_float(sol)), t.sol_max_min, t.sol_max_min + 25)
     if hrv is not None and t.hrv_recovery_weighted:
-        # relative: 70 ms is a reasonable healthy nighttime average anchor
-        comp["hrv"] = max(0.0, min(1.0, _safe_float(hrv) / 70.0))
+        comp["hrv"] = hrv_component(summary, history)
+    reg = regularity_component(summary, history)
+    if reg is not None:
+        comp["regularity"] = reg
 
     trust = STAGE_WEIGHT_TRUST if stage_trust is None else max(0.0, min(1.0, float(stage_trust)))
     w = {k: t.weights.get(k, 0) * (trust if k in ("deep", "rem") else 1.0) for k in comp}
