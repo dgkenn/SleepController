@@ -3379,6 +3379,20 @@ class LiveDashboardDaemon:
         """The controller left the session on its own (bed exit, band off the arm, abandon, or
         after the user ended it). An "induce" label left behind was persisted and resurrected
         the session on the next restart, onto an empty bed."""
+        # A manual temperature belonged to the night that just ended. Only "End" on the
+        # dashboard used to clear it, so a night that ended on its own (2026-12-02, bed empty
+        # after the alarm) left manual mode in force for the NEXT night: no automatic control,
+        # no steering, the previous night's 80 F.
+        if self.mode == "manual" or getattr(self, "_user_override", None) is not None:
+            was = self.mode
+            self.mode = "auto"
+            self._user_override = None
+            try:
+                self._persist_power_state()
+            except Exception as exc:
+                self._skip("persist power state", exc)
+            if was == "manual":
+                self._log("night over: manual temperature released, back to automatic control")
         if self.session_mode == "induce":
             self.session_mode = "night"
             self._persist_session_clear()

@@ -952,3 +952,10 @@ def test_a_dashboard_wake_is_never_replaced_by_the_app():
     assert w["source"] is None            # the follow path only re-arms app/usual wakes
     w = cs.build_wake_dict(AppConfig.default(), {"wake_time": "07:00", "source": "eight_sleep_app"})
     assert w["source"] == "eight_sleep_app"
+
+
+def test_a_night_that_ends_on_its_own_releases_manual_mode():
+    d, client, repo = _daemon()
+    d.mode, d.manual_target_f = "manual", 80.0
+    d._session_went_idle()
+    assert d.mode == "auto" and d._user_override is None
