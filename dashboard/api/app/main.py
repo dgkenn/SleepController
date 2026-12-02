@@ -464,6 +464,14 @@ def wake_light(body: LightBody, repo=Depends(repo_dep), user: str = AuthDep):
     return _enqueue(repo, "light_off")
 
 
+@app.post("/wake/test")
+def wake_test(repo=Depends(repo_dep), user: str = AuthDep):
+    """Run the whole smart-wake sequence now: the bed vibrates (the app's pattern, RISE starts
+    gentle and builds) about a minute later, every Hue light in the room goes to full, and the
+    therapy lamp comes on for 5 minutes. The alarm is put back after about 2 minutes."""
+    return _enqueue(repo, "wake_test")
+
+
 @app.get("/wake/light/discover")
 def hue_discover(user: str = AuthDep):
     return services.hue_discover()

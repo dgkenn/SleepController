@@ -1347,6 +1347,7 @@ class EightSleepDirectClient:
         self.app_alarm = None if a is None else {
             "time": str(a.get("time") or "")[:5], "next": a.get("nextTimestamp"),
             "vibration": dict(a.get("vibration") or {}),
+            "smart": dict(a.get("smart") or {}),
             "set_by_us": str(a.get("time") or "")[:5] == getattr(self, "_alarm_written_time", None)}
         if a is not None:
             self._alarm_id = self._alarm_id or a.get("id")
@@ -1499,15 +1500,94 @@ class EightSleepDirectClient:
             alarm_id, enabled=True, time_str=time_str,
             vibration_enabled=spec.vibration_power > 0,
             vibration_power=max(0, min(100, int(spec.vibration_power))),
-            # the pattern chosen in the app (RISE builds up gently); INTENSE only if none known
-            vibration_pattern=getattr(self, "_alarm_pattern", None) or "INTENSE",
+            # the pattern chosen in the app; RISE (starts gentle, builds) if none known
+            vibration_pattern=getattr(self, "_alarm_pattern", None) or "RISE",
             thermal_enabled=False, thermal_level=50,
             audio_enabled=False, audio_level=0, audio_track="futuristic",
-            smart_light_sleep=True, smart_sleep_cap=True,
-            smart_sleep_cap_minutes=spec.window_min,
+            # The Pod's own light-sleep window is OFF: the controller picks the moment inside
+            # the window and rings the Pod then (ring_now); the Pod's alarm is the exact
+            # deadline backstop, not a second smart alarm firing on its own schedule.
+            smart_light_sleep=False, smart_sleep_cap=False,
+            smart_sleep_cap_minutes=0,
         )
         await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{alarm_id}", json_body=payload)
         self._alarm_written_time = time_str[:5]
+
+    #: Server-managed alarm fields that must not be written back.
+    _ALARM_SERVER_FIELDS = ("nextTimestamp", "startTimestamp", "endTimestamp", "dismissedUntil",
+                            "skippedUntil", "snoozedUntil")
+
+    def _local_now(self) -> datetime:
+        """Now in the Pod's timezone (alarm times are local wall-clock)."""
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime.now(ZoneInfo(self.timezone or "UTC"))
+        except Exception:
+            return datetime.now()
+
+    async def ring_now(self, vibration_power: int, lead_s: float = 45.0) -> dict:
+        """Make the Pod vibrate NOW: move its alarm to the next whole minute at least ``lead_s``
+        ahead, exact (no Pod smart window), with the app's pattern (RISE starts gentle and
+        builds). The original alarm is kept in memory for :meth:`restore_alarm`. This is the
+        method verified on the user's bed (the alarm-moved-a-minute-ahead buzz test)."""
+        alarms = ((await self._request("GET", f"{APP_API_URL}/users/{self._user_id}/alarms"))
+                  or {}).get("alarms") or []
+        if not alarms:
+            raise RuntimeError("no alarm slot on the Pod")
+        orig = alarms[0]
+        if getattr(self, "_ring_restore", None) is None:
+            self._ring_restore = {k: v for k, v in orig.items()
+                                  if k not in self._ALARM_SERVER_FIELDS}
+        now = self._local_now()
+        fire = (now + timedelta(seconds=lead_s)).replace(second=0, microsecond=0) \
+            + timedelta(minutes=1)
+        vib = orig.get("vibration") or {}
+        payload = self._full_alarm_payload(
+            orig["id"], enabled=True, time_str=fire.strftime("%H:%M:%S"),
+            vibration_enabled=True,
+            vibration_power=max(10, min(100, int(vibration_power or vib.get("powerLevel") or 50))),
+            vibration_pattern=vib.get("pattern") or getattr(self, "_alarm_pattern", None) or "RISE",
+            thermal_enabled=False, thermal_level=50,
+            audio_enabled=False, audio_level=0, audio_track="futuristic",
+            smart_light_sleep=False, smart_sleep_cap=False, smart_sleep_cap_minutes=0,
+            weekdays=((orig.get("repeat") or {}).get("weekDays")))
+        await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{orig['id']}",
+                            json_body=payload)
+        self._alarm_written_time = fire.strftime("%H:%M")
+        return {"fire": fire.isoformat(), "fire_unix": fire.timestamp(),
+                "orig": dict(self._ring_restore or {})}
+
+    async def restore_alarm(self, skip_today: bool = True,
+                            orig: Optional[dict] = None) -> Optional[dict]:
+        """Put back the alarm :meth:`ring_now` moved. With ``skip_today`` the restored alarm skips
+        its next ring when that ring is still to come TODAY (the sleeper is already up); a time
+        already past today needs no skip (the next ring is tomorrow's)."""
+        # ``orig``: the copy the daemon persisted, so a restart between the ring and the restore
+        # still puts the user's alarm back.
+        orig = orig or getattr(self, "_ring_restore", None)
+        if not orig:
+            return None
+        orig = {k: v for k, v in orig.items() if k not in self._ALARM_SERVER_FIELDS}
+        body = dict(orig)
+        try:
+            await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/"
+                                       f"{orig['id']}/dismiss",
+                                json_body={"ignoreDeviceErrors": False})
+        except Exception:
+            pass                                  # not ringing any more: nothing to dismiss
+        now = self._local_now()
+        skip = False
+        try:
+            hh, mm = (int(x) for x in str(orig.get("time", "00:00"))[:5].split(":"))
+            skip = bool(skip_today and now.replace(hour=hh, minute=mm, second=0) > now)
+        except Exception:
+            skip = False
+        body["skipNext"] = skip
+        await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{orig['id']}",
+                            json_body=body)
+        self._ring_restore = None
+        self._alarm_written_time = str(orig.get("time", ""))[:5] or None
+        return {"time": orig.get("time"), "skip_next": skip}
 
     async def fetch_night_summary(self, date: str) -> NightSummary:  # pragma: no cover
         # Best-effort: leave detailed nightly-metric mapping to the storage/nightly layer,

@@ -1,0 +1,152 @@
+"""The daemon rings the Pod at the orchestrator's smart-wake moment, once, puts the alarm back on
+bed exit (or after the hold), lights the room fully at the wake and leaves it lit."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "dashboard", "daemon"))
+
+from sleepctl.config import AppConfig  # noqa: E402
+from sleepctl.loop.live import SimulatedLiveClient  # noqa: E402
+
+from app import bridge  # noqa: E402
+from app.db import get_repo  # noqa: E402
+from live_daemon import LiveDashboardDaemon  # noqa: E402
+
+
+def _run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+def _daemon():
+    repo = get_repo()
+    repo.conn.execute("UPDATE commands SET status='applied' WHERE status='pending'")
+    repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_ring_state'")
+    repo.conn.commit()
+    client = SimulatedLiveClient(scenario="normal", seed=7)
+    calls = []
+
+    async def ring_now(power):
+        calls.append(("ring", power))
+        fire = datetime.now() + timedelta(minutes=1)
+        return {"fire": fire.isoformat(), "fire_unix": fire.timestamp(),
+                "orig": {"id": "a1", "time": "06:00:00"}}
+
+    async def restore_alarm(skip_today=True, orig=None):
+        calls.append(("restore", skip_today, (orig or {}).get("time")))
+        return {"time": "06:00:00", "skip_next": skip_today}
+    client.ring_now, client.restore_alarm = ring_now, restore_alarm
+    d = LiveDashboardDaemon(AppConfig.default(), client, repo, dry_run=False, verbose=False)
+    d.wake = {"wake_time": "06:00", "vibration_power": 100, "source": "eight_sleep_app"}
+    return d, calls
+
+
+def _decision(should, deadline, phase="gentle"):
+    la = {"should_wake": should, "phase": phase, "target_time": deadline.isoformat(),
+          "reason": "light/surfacing moment in-window", "light_level": 0.5}
+    return SimpleNamespace(log_payload={"wake_action": la})
+
+
+def test_rings_once_at_the_moment_and_restores_on_bed_exit():
+    d, calls = _daemon()
+    now = datetime.now()
+    deadline = now + timedelta(minutes=20)
+    inbed = SimpleNamespace(presence=True)
+    _run(d._tend_pod_ring(_decision(False, deadline, "hold"), inbed, now))
+    assert calls == []                                   # not liftable yet: nothing
+    _run(d._tend_pod_ring(_decision(True, deadline), inbed, now))
+    assert calls == [("ring", 100)]
+    assert d._pod_ring_state()["orig"]["time"] == "06:00:00"    # persisted before anything else
+    _run(d._tend_pod_ring(_decision(True, deadline), inbed, now + timedelta(seconds=30)))
+    assert calls == [("ring", 100)]                      # never twice
+    _run(d._tend_pod_ring(_decision(True, deadline, "done"), SimpleNamespace(presence=False),
+                          now + timedelta(minutes=3)))
+    assert calls[-1] == ("restore", True, "06:00:00")    # up: today's deadline ring skipped
+    assert d._pod_ring_state() is None
+
+
+def test_still_in_bed_after_the_hold_leaves_the_deadline_armed():
+    d, calls = _daemon()
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=25)),
+                          SimpleNamespace(presence=True), now))
+    later = now + timedelta(minutes=d.POD_RING_HOLD_MIN + 2)
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=25)),
+                          SimpleNamespace(presence=True), later))
+    assert calls[-1] == ("restore", False, "06:00:00")
+
+
+def test_no_early_ring_at_the_deadline_or_for_a_warm_up_only_wake():
+    d, calls = _daemon()
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(seconds=60), "fire"),
+                          SimpleNamespace(presence=True), now))
+    assert calls == []                  # the alarm at the deadline rings by itself
+    d, calls = _daemon()
+    d.wake["vibration_power"] = 0
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=20)),
+                          SimpleNamespace(presence=True), now))
+    assert calls == []
+
+
+def test_a_restart_mid_ring_still_restores_from_the_stored_copy():
+    d, calls = _daemon()
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=20)),
+                          SimpleNamespace(presence=True), now))
+    d2 = LiveDashboardDaemon(AppConfig.default(), d.client, d.repo, dry_run=False, verbose=False)
+    _run(d2._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=3)))
+    assert calls[-1] == ("restore", True, "06:00:00")
+
+
+def test_app_alarm_is_not_re_adopted_while_our_ring_is_out():
+    d, calls = _daemon()
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=20)),
+                          SimpleNamespace(presence=True), now))
+    d.client.app_alarm = {"time": "04:41", "next": (now + timedelta(hours=1)).isoformat(),
+                          "vibration": {"enabled": True, "powerLevel": 100}}
+    assert d._adopt_app_alarm(replacing="06:00") is False
+
+
+class _Hue:
+    def __init__(self):
+        self.levels, self.therapy, self.released = [], [], 0
+
+    def set_level(self, v):
+        self.levels.append(v)
+
+    def set_therapy(self, on):
+        self.therapy.append(on)
+
+    def release(self):
+        self.released += 1
+
+
+def test_the_wake_lights_the_whole_room_fully_and_leaves_it_on():
+    d, _ = _daemon()
+    d.hue_driver = _Hue()
+    deadline = datetime.now() + timedelta(minutes=20)
+    d._drive_dawn(_decision(False, deadline, "dawn"))
+    d._drive_dawn(_decision(True, deadline))
+    assert d.hue_driver.levels[-1] == 1.0 and d.hue_driver.released == 1
+    assert d.hue_driver.therapy[-1] is True
+    n = len(d.hue_driver.levels)
+    d._drive_dawn(_decision(True, deadline, "done"))
+    assert len(d.hue_driver.levels) == n              # no further level writes after the wake
+
+
+def test_wake_test_command_runs_the_whole_sequence():
+    d, calls = _daemon()
+    d.hue_driver = _Hue()
+    bridge.enqueue_command(d.repo.conn, "wake_test", {})
+    _run(d._apply_commands())
+    assert calls and calls[0][0] == "ring"
+    assert d.hue_driver.levels[-1] == 1.0
+    assert d._pod_ring_state()["min_hold_min"] == 2.0

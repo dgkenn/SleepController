@@ -1148,6 +1148,7 @@ export const api = {
     apiFetch<{ ok: boolean; backend: string; error?: string | null }>('/api/wake/phone-alarm/test', {
       method: 'POST',
     }),
+  wakeTest: () => apiFetch<{ queued: string }>('/api/wake/test', { method: 'POST' }),
   wakeLight: (on: boolean, minutes?: number) =>
     apiFetch<{ queued: string }>('/api/wake/light', {
       method: 'POST',

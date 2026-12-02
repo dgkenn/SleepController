@@ -130,11 +130,21 @@ class HueDawnDriver:
     def set_level(self, level: float) -> None:
         if not self.targets:
             return
+        if level <= 0.0 and not self._last:
+            # Off only undoes a sunrise THIS driver raised: a restart (``_last`` None) or a
+            # released wake must not switch off room lights someone turned on.
+            self._last = 0.0 if self._last is not None else None
+            return
         if self._last is not None and abs(level - self._last) < self.min_delta and not (
                 level == 0.0 and self._last != 0.0):
             return
         if apply(self.bridge_ip, self.token, self.targets, level, self.kind):
             self._last = level
+
+    def release(self) -> None:
+        """Stop owning the room lights (after the wake turned them on): later level-0 calls no
+        longer switch them off."""
+        self._last = None
 
     def set_therapy(self, on: bool) -> None:
         """Turn the bright therapy lamp on/off (only on a state change)."""

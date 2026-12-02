@@ -121,10 +121,27 @@ export default function WakeLightCard() {
       </div>
 
       <p className="text-[11px] text-gray-500 leading-relaxed">
-        Your therapy lamp comes on for 30 minutes at the alarm time you set in the app, or when you press
+        Your therapy lamp and room lights come on at your smart-wake moment (the lightest sleep in the 30
+        minutes before your alarm), together with the bed’s vibration. The lamp also comes on for 30 minutes
+        at the alarm time you set in the app, or when you press
         “I’m awake” (between 4:30 am and 1 pm), whichever comes first. It never comes on during the night,
         and shuts off after 45 minutes at most.
       </p>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={() =>
+            run('Starting the wake test…', async () => {
+              await api.wakeTest();
+              setMsg('Wake test sent: the bed vibrates in about a minute, room lights and lamp come on now.');
+            })
+          }
+          disabled={busy}
+          className={`${btn} bg-surface-raised text-gray-200 border border-surface-border`}
+        >
+          Test full wake (vibration + lights)
+        </button>
+      </div>
 
       {ready && (
         <div className="flex flex-wrap items-center gap-2">

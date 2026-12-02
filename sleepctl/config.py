@@ -67,6 +67,11 @@ class Tunables:
     min_hold_nights: int = 3  # nights before judging an intervention across nights
     variability_cap_f: float = 3.0  # cap total thermal swing within a window
     wake_window_min: int = 30  # smart-wake window before required wake time
+    # Smart window for an alarm set in the Eight Sleep app (or the dashboard without a pick): the
+    # wake lands at the first light-sleep moment in [alarm - this, alarm]. The user asked for a
+    # fixed 30 min (6:00 -> 5:30-6:00); the learned per-night window does not shrink it. Heavy
+    # sleep debt still narrows it (WakeConfig.debt_window_shrink).
+    smart_wake_window_min: int = 30
     # ...and how long AFTER the required wake time the window stays open. Without this bound the
     # window never closed: `now >= required_wake - wake_window_min` is true for the rest of the
     # day, WAKE_WINDOW is written to hold "until the user leaves the bed", and a bed exit needs

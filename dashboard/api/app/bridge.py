@@ -21,6 +21,8 @@ VALID_COMMANDS = {
     "power_on", "power_off", "away_on", "away_off", "prime",
     # On-demand onset induction + nap sessions
     "induce_sleep", "start_nap", "end_session",
+    # The whole smart-wake sequence now (bed vibration, room lights, therapy lamp)
+    "wake_test",
     # On-bed self-test / thermal calibration battery
     "self_test", "self_test_cancel",
     # Interactive in-bed comfort mapping sweep
