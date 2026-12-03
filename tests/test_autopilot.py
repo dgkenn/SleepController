@@ -126,3 +126,14 @@ def test_scores_a_night_from_apple_awake_segments_and_manual_changes():
     assert by["early"][5] == 0 and by["middle"][5] == 1 and by["late"][5] == 1
     assert by["late"][6] == 1                       # the hand on the dial, in the late phase
     assert all(r[8] == "apple" for r in rows)
+
+
+def test_a_void_night_is_never_scored():
+    c = _conn()
+    nd = sorted(ap.VOID_NIGHTS)[0]
+    _row(c, nd, "early", -0.5, 3.0, 2)
+    c.execute("INSERT INTO settings_kv VALUES ('autopilot_plans', ?)",
+              (json.dumps({nd: {"offsets": ap.RESEARCH_PRESET}}),))
+    ap.update(c)
+    assert c.execute("SELECT COUNT(*) FROM autopilot_nights WHERE night_date=?",
+                     (nd,)).fetchone()[0] == 0

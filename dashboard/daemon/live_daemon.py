@@ -3883,6 +3883,11 @@ class LiveDashboardDaemon:
         # if the previous process was already past sleep onset, resume MAINTENANCE with the
         # recorded onset and architecture instead of running the warm opener on a sleeper.
         self._restore_session_state()
+        # ...and tonight's Autopilot curve. Only night-type planning and "induce" applied it, so
+        # a restart mid-night (a deploy) left the rest of the night on the fixed schedule
+        # (2026-12-02 23:06). The plan is per night and reused, never re-drawn.
+        if self._session_running():
+            self._apply_autopilot()
         # Away mode idles the pod to target 0 (bed does nothing) and poisons side
         # resolution. Something outside our control (Eight Sleep's own app/Autopilot)
         # can enable it -- so the daemon owns this flag: unless the *user* commanded

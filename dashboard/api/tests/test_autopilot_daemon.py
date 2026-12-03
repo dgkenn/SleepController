@@ -46,3 +46,20 @@ def test_the_switch_turns_it_off(daemon):
     autopilot.set_enabled(daemon.repo.conn, False)
     daemon._apply_autopilot()
     assert daemon.cycle.controller.autopilot_offsets is None
+
+
+def test_a_restart_mid_night_reapplies_tonights_plan(daemon):
+    """2026-12-02 23:06: a deploy restarted the daemon mid-night and the rest of the night ran
+    the fixed schedule. Startup now re-applies the (reused) plan when a session is running."""
+    import inspect
+    from live_daemon import LiveDashboardDaemon as D
+    src = inspect.getsource(D.run)
+    i = src.index("self._restore_session_state()")
+    assert "self._apply_autopilot()" in src[i:i + 600]
+    daemon._apply_autopilot()
+    first = daemon.autopilot_plan
+    d2 = D(daemon.cfg, daemon.client, daemon.repo, dry_run=False, verbose=False)
+    assert d2.cycle.controller.autopilot_offsets is None          # a fresh process: nothing yet
+    d2._apply_autopilot()
+    assert d2.cycle.controller.autopilot_offsets == first["offsets"]
+    assert d2.autopilot_plan["planned_at"] == first["planned_at"]  # the same plan, not a new draw

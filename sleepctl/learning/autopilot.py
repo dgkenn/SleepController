@@ -83,6 +83,11 @@ ATTRIBUTION_LAG_MIN = 30.0
 #: Minutes after a manual change excluded from exposure and outcomes (the hold).
 HOLD_EXCLUDE_MIN = 60.0
 
+#: Nights whose plan did not actually run, never scored (their outcome says nothing about the
+#: offsets on record). 2026-12-02: a deploy restarted the daemon mid-night and the plan was not
+#: re-applied, so the bed ran the fixed schedule.
+VOID_NIGHTS = {"2026-12-02"}
+
 KV_PLAN = "autopilot_plan"            # tonight's plan (settings_kv)
 KV_STATE = "autopilot_state"          # last fitted summary (settings_kv)
 KV_ENABLED = "autopilot_enabled"      # dashboard switch (settings_kv), default on
@@ -578,7 +583,12 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
     hist = _kv_get(conn, "autopilot_plans", {}) or {}
     today = datetime.now().date()
     scored = []
+    for nd in VOID_NIGHTS:
+        conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (nd,))
+    conn.commit()
     for nd, rec in sorted(hist.items()):
+        if nd in VOID_NIGHTS:
+            continue
         try:
             age = (today - datetime.fromisoformat(nd).date()).days
         except Exception:
