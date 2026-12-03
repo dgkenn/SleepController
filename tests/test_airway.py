@@ -177,8 +177,8 @@ def test_nights_only_the_watch_measured_also_count(repo):
     recovery.ensure_schema(repo.conn)
     d1 = (date.today() - timedelta(days=3)).isoformat()
     d2 = (date.today() - timedelta(days=40)).isoformat()
-    repo.conn.executemany("INSERT INTO night_reference (date, total_sleep_min) VALUES (?, ?)",
-                          [(d1, 400.0), (d2, 300.0)])
+    repo.conn.executemany("INSERT INTO night_reference (date, total_sleep_min, light_min) "
+                          "VALUES (?, ?, ?)", [(d1, 400.0, 250.0), (d2, 300.0, 200.0)])
     ours = NightSummary(date=(date.today() - timedelta(days=1)).isoformat(), total_sleep_min=470.0)
     out = recovery.watch_measured_nights(repo.conn, [ours])
     assert [n.date for n in out] == [d1, ours.date]           # in date order; old night left out
@@ -248,3 +248,15 @@ def test_months_old_nights_drop_out_of_the_recent_list(repo):
     new = NightSummary(date="2026-12-02", total_sleep_min=480.0, sleep_onset_latency_min=8.1)
     out = recovery.watch_measured_nights(repo.conn, [old, new], add_missing=False)
     assert [n.date for n in out] == ["2026-12-02"]
+
+
+def test_a_partial_unstaged_apple_night_does_not_replace_ours(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    recovery.ensure_schema(repo.conn)
+    repo.conn.execute("INSERT INTO night_reference (date, total_sleep_min, deep_min, rem_min) "
+                      "VALUES ('2026-12-02', 479.0, 0, 0)")
+    repo.conn.execute("UPDATE night_reference SET light_min = 0 WHERE date = '2026-12-02'")
+    n = NightSummary(date="2026-12-02", total_sleep_min=554.0, sleep_onset_latency_min=8.1)
+    out = recovery.watch_measured_nights(repo.conn, [n], add_missing=False)
+    assert out[0].total_sleep_min == 554.0 and out[0].sleep_onset_latency_min == 8.1

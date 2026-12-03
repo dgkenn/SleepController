@@ -351,7 +351,15 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
     nights = _within_days(list(nights or []), days)
     out = []
     try:
-        ref = reference_metric(conn, "total_sleep_min", [n.date for n in nights])
+        dates = [n.date for n in nights]
+        ref = reference_metric(conn, "total_sleep_min", dates)
+        # Only a night Apple STAGED replaces the controller's figures: a partial sync that is
+        # one "asleep" block (2026-12-02: 23:46-07:45, no core/deep/rem) is not a measurement
+        # of when you fell asleep or of the whole night.
+        staged = set()
+        for col in ("deep_min", "rem_min", "light_min"):        # light_min = Apple's core
+            staged |= {d for d, v in reference_metric(conn, col, dates).items() if v}
+        ref = {d: v for d, v in ref.items() if d in staged}
     except Exception:
         ref = {}
     for n in nights:
@@ -388,7 +396,8 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
             from sleepctl.models import NightSummary
             for d, tst in conn.execute(
                     "SELECT date, total_sleep_min FROM night_reference WHERE date >= ? AND "
-                    "total_sleep_min IS NOT NULL", (since,)).fetchall():
+                    "total_sleep_min IS NOT NULL AND (COALESCE(deep_min, 0) > 0 OR "
+                    "COALESCE(rem_min, 0) > 0 OR COALESCE(light_min, 0) > 0)", (since,)).fetchall():
                 if str(d) not in have:
                     out.append(NightSummary(date=str(d), total_sleep_min=float(tst)))
         except Exception:
