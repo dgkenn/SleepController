@@ -55,6 +55,23 @@ def _startup() -> None:
     except Exception as exc:
         print(f"calendar env-seed skipped: {exc}", flush=True)
     _start_health_watchdog()
+    # Wearable rows the old prune deleted and the box archived: merge them back once, off the
+    # startup path (an archive of ~200k rows takes a few seconds).
+    def _restore_archives():
+        try:
+            from app import bridge as _b
+            r = get_repo()
+            try:
+                res = _b.restore_archived_sensor_samples(
+                    r.conn, os.path.join(_b.run_dir(), "archive"))
+                if res.get("restored") or res.get("errors"):
+                    print(f"sensor archive restore: {res}", flush=True)
+            finally:
+                r.close()
+        except Exception as exc:
+            print(f"sensor archive restore skipped: {exc}", flush=True)
+    import threading as _th
+    _th.Thread(target=_restore_archives, name="archive-restore", daemon=True).start()
     # The HDS watch app's own port (3476), so "192.168.1.163" alone works in the watch app too.
     try:
         from app import hds_port
@@ -1882,6 +1899,15 @@ def diag_sensor_history(token: str = "", limit: int = 500, since: str = "", repo
     from app import bridge
     limit = max(1, min(limit, 5000))
     return bridge.recent_sensor_samples(repo.conn, limit=limit, since=since or None)
+
+
+@app.get("/diag/inventory")
+def diag_inventory(request: Request, token: str = "", repo=Depends(repo_dep)):
+    """Row counts per month (and source) of every training-data table, and which archived
+    sensor rows were restored. Token-gated like /diag (404 when missing/wrong)."""
+    if not _diag_token_ok(request, token):
+        raise HTTPException(404, "not found")
+    return bridge.data_inventory(repo.conn)
 
 
 @app.get("/diag/rr-history")

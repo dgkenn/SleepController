@@ -231,7 +231,7 @@ class LiveDashboardDaemon:
                 return
             from sleepctl.controller.sleep_plan import plan_night
             plan = plan_night(datetime.now(), self.context.required_wake_time,
-                              self.repo.recent_nights(14),
+                              self._watch_nights(14),
                               hint=getattr(self.context, "night_type", None) or "auto",
                               repo=self.repo)
             ctrl.set_night_targets(plan.targets, plan.est_sleep_min)
@@ -602,7 +602,9 @@ class LiveDashboardDaemon:
             except Exception as exc:
                 self._skip("habitual wake", exc)
             from sleepctl.benchmarks import sleep_debt_min
-            controller.wake_debt_min = sleep_debt_min(self.repo.recent_nights(14))
+            from sleepctl.learning.recovery import watch_measured_nights
+            controller.wake_debt_min = sleep_debt_min(
+                watch_measured_nights(self.repo.conn, self.repo.recent_nights(14)))
             self._flush_wake_log()        # persist last night's wake conditions
             mode = self._learn_mode()     # constraint-aware: learn for tonight's night-type
             # Personalize the alarm to YOUR grogginess curve (window + lift bar), per night-type.
@@ -767,7 +769,7 @@ class LiveDashboardDaemon:
             from sleepctl.benchmarks import NightMode
             from sleepctl.controller.sleep_plan import plan_night
             plan = plan_night(datetime.now(), self.context.required_wake_time,
-                              self.repo.recent_nights(14), hint=hint, repo=self.repo)
+                              self._watch_nights(14), hint=hint, repo=self.repo)
             self.context.night_type = plan.mode.value
             self.context.is_short_sleep_day = plan.mode == NightMode.CONSTRAINED
             self.context.sleep_opportunity_min = plan.sleep_opportunity_min
@@ -1266,6 +1268,14 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("pod guard", exc)
             return False
+
+    def _watch_nights(self, n: int = 14) -> list:
+        """Recent nightly summaries with Apple's measured total sleep where it has one."""
+        from sleepctl.learning.recovery import watch_measured_nights
+        try:
+            return watch_measured_nights(self.repo.conn, self.repo.recent_nights(n))
+        except Exception:
+            return self.repo.recent_nights(n)
 
     async def _park_phase_levels(self, why: str) -> None:
         """Keep the Pod's own sleep-phase levels at the controller's level, so its phase

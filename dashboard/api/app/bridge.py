@@ -1009,3 +1009,81 @@ def write_heartbeat(name: str) -> None:
             fh.write(datetime.now(timezone.utc).isoformat())
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- archived sensor rows restore
+#: Wearable rows the old 60-day prune deleted (2026-12-01: 193,295 Polar Verity rows from
+#: 2026-08-04..09-26) were archived by the box to ``.run/archive/sensor_samples-*.db``. They are
+#: merged back ONCE per archive file (a settings_kv marker), skipping any row already present
+#: (same ts + source), so a re-run or a partial earlier restore never duplicates anything.
+_ARCHIVE_GLOB = "sensor_samples-*.db"
+
+
+def restore_archived_sensor_samples(conn: sqlite3.Connection, archive_dir: str) -> dict:
+    import glob
+    out: dict = {"archives": 0, "restored": 0, "already": 0, "errors": []}
+    for path in sorted(glob.glob(os.path.join(archive_dir, _ARCHIVE_GLOB))):
+        name = os.path.basename(path)
+        key = f"sensor_archive_restored:{name}"
+        out["archives"] += 1
+        try:
+            if conn.execute("SELECT 1 FROM settings_kv WHERE key = ?", (key,)).fetchone():
+                out["already"] += 1
+                continue
+            live_cols = [r[1] for r in conn.execute("PRAGMA table_info(sensor_samples)")]
+            conn.execute("ATTACH DATABASE ? AS arch", (path,))    # read from, never written
+            try:
+                arch_cols = [r[1] for r in conn.execute("PRAGMA arch.table_info(sensor_samples)")]
+                cols = [c for c in live_cols if c != "id" and c in arch_cols]
+                if "ts" not in cols:
+                    out["errors"].append(f"{name}: no sensor_samples table")
+                    continue
+                collist = ", ".join(cols)
+                before = conn.total_changes
+                conn.execute(
+                    f"INSERT INTO sensor_samples ({collist}) SELECT {collist} FROM "
+                    "arch.sensor_samples s WHERE NOT EXISTS (SELECT 1 FROM sensor_samples m "
+                    "WHERE m.ts = s.ts AND m.source IS s.source)")
+                n = conn.total_changes - before
+                conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) "
+                             "DO UPDATE SET value = excluded.value",
+                             (key, json.dumps({"rows": n, "at": _now()})))
+                conn.commit()
+                out["restored"] += n
+            finally:
+                try:
+                    conn.execute("DETACH DATABASE arch")
+                except Exception:
+                    pass
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            out["errors"].append(f"{name}: {type(exc).__name__}: {exc}")
+    return out
+
+
+def data_inventory(conn: sqlite3.Connection) -> dict:
+    """Row counts per month (and per source where there is one): what training data exists.
+    Counts only."""
+    def q(sql):
+        try:
+            return conn.execute(sql).fetchall()
+        except Exception:
+            return []
+    inv: dict = {"sensor_samples": {}, "rr_intervals": {}, "actigraphy": {}, "raw_samples": {},
+                 "apple_health": {}, "health_sleep": {}}
+    for m, src, n in q("SELECT substr(ts,1,7), COALESCE(source,'?'), COUNT(*) FROM sensor_samples "
+                       "GROUP BY 1, 2 ORDER BY 1"):
+        inv["sensor_samples"].setdefault(m, {})[src] = n
+    for m, src, n in q("SELECT substr(ts,1,7), COALESCE(source,'?'), COUNT(*) FROM rr_intervals "
+                       "GROUP BY 1, 2 ORDER BY 1"):
+        inv["rr_intervals"].setdefault(m, {})[src] = n
+    for table, col in (("actigraphy", "ts"), ("raw_samples", "ts"), ("apple_health", "ts"),
+                       ("health_sleep", "start")):
+        for m, n in q(f"SELECT substr({col},1,7), COUNT(*) FROM {table} GROUP BY 1 ORDER BY 1"):
+            inv[table][m] = n
+    inv["archive_restores"] = {k.split(":", 1)[1]: json.loads(v) for k, v in q(
+        "SELECT key, value FROM settings_kv WHERE key LIKE 'sensor_archive_restored:%'")}
+    return inv

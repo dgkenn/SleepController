@@ -19,6 +19,7 @@ export default function CheckInCard({
   const [awak, setAwak] = useState<number | null>(null);
   const [onset, setOnset] = useState('normal');
   const [more, setMore] = useState(false);
+  const [grogQuick, setGrogQuick] = useState<number | null>(null);
   const [factors, setFactors] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<CheckInResult | null>(null);
@@ -33,7 +34,8 @@ export default function CheckInCard({
         date: date ?? undefined,
         rested,
         // the detail sliders only count when opened: untouched defaults are not answers
-        grogginess: more ? grog : undefined,
+        // grogginess teaches the smart wake (window + lift bar): a quick tap or the slider
+        grogginess: more ? grog : grogQuick ?? undefined,
         daytime_energy: more ? energy : undefined,
         awakenings_felt: awak ?? undefined,
         onset_feel: more ? onset : undefined,
@@ -78,7 +80,7 @@ export default function CheckInCard({
       <div>
         <p className="text-sm font-semibold text-white">How rested do you feel?</p>
         <p className="text-xs text-gray-500">
-          Three taps. It teaches the controller which nights actually feel good to you.
+          A few taps. It teaches the controller which nights and wake-ups feel good to you.
         </p>
       </div>
 
@@ -91,6 +93,20 @@ export default function CheckInCard({
             {label}
           </button>
         ))}
+      </div>
+
+      <div>
+        <p className="text-xs text-gray-500 mb-1.5">On waking</p>
+        <div className="grid grid-cols-3 gap-2">
+          {([[2, 'Sharp'], [5, 'A bit groggy'], [8, 'Foggy']] as [number, string][]).map(([v, label]) => (
+            <button key={v} onClick={() => { setGrogQuick(v); setGrog(v); }}
+              className={`py-2 rounded-xl text-xs font-medium min-h-[40px] ${
+                grogQuick === v ? 'bg-brand text-surface' : 'bg-surface-raised border border-surface-border text-gray-400'
+              }`}>
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div>

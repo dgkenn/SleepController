@@ -1139,11 +1139,22 @@ class SleepController:
                         dose = self._episode_dose(now, cfg)
                         ep = self._preempt_episode = {"act": act, "dose": dose}
                         suspended = bool(getattr(self, "actuation_suspended", False))
-                        self.pending_preempt_event = {
-                            "ts": now, "applied": 1 if (act and not suspended) else 0,
-                            "stage_before": frame.stage.value if frame.stage else None,
-                            "frac_of_night": 0.0, "horizon_min": PREEMPT_EVENT_HORIZON_MIN,
-                            "evidence_backed": bool(evidence_backed), "dose_f": dose}
+                        # An episode raised by a heat sign for a sleeper pre-emption may only warm
+                        # is answered with a HOLD (dose 0, _preempt_nudge_f): logging it as an
+                        # acted dose would teach the dose policy from warmth never delivered.
+                        heat = {"running_warm", "near_personal_warm_threshold", "bed_warming"}
+                        why = set(getattr(getattr(self, "last_wake_risk", None), "reasons",
+                                          None) or []) | set(getattr(getattr(
+                                              self, "last_precursor", None), "reasons", None) or [])
+                        if (why & heat and not bool(getattr(
+                                cfg.tunables, "settle_cooling_allowed", True))):
+                            ep["heat_hold"] = True
+                        else:
+                            self.pending_preempt_event = {
+                                "ts": now, "applied": 1 if (act and not suspended) else 0,
+                                "stage_before": frame.stage.value if frame.stage else None,
+                                "frac_of_night": 0.0, "horizon_min": PREEMPT_EVENT_HORIZON_MIN,
+                                "evidence_backed": bool(evidence_backed), "dose_f": dose}
                     if not ep["act"]:
                         self._preempt_cool = False
                         self.last_preempt_withheld = True

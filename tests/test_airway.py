@@ -156,3 +156,15 @@ def test_wake_times_near_noon_average_sensibly():
     assert airway._clock_mean(["2026-11-01T11:50", "2026-11-02T12:10", "2026-11-03T11:55"]) == "11:58"
     assert airway._clock_sd_min(["2026-11-01T11:50", "2026-11-02T12:10", "2026-11-03T11:55"]) < 15
     assert airway._clock_mean(["2026-11-01T23:30", "2026-11-02T00:30"]) == "00:00"
+
+
+def test_debt_uses_the_watchs_measured_sleep(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    _night(repo, "2026-11-01")                       # Apple: 7 h minus 4 min awake
+    recovery.build(repo.conn)
+    ours = NightSummary(date="2026-11-01", total_sleep_min=560.0)
+    other = NightSummary(date="2026-11-02", total_sleep_min=400.0)
+    out = recovery.watch_measured_nights(repo.conn, [ours, other])
+    assert abs(out[0].total_sleep_min - 416.0) < 1.0 and out[1].total_sleep_min == 400.0
+    assert ours.total_sleep_min == 560.0             # the stored summary is not changed

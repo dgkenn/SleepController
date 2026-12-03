@@ -312,6 +312,28 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None) -> 
             "steer_events_regraded": regraded}
 
 
+def watch_measured_nights(conn, nights):
+    """The controller's nightly summaries with total sleep replaced by Apple's MEASURED total
+    where Apple scored the night. The controller's own estimate counts lying awake as sleep
+    (2026-12-01/02: ~9.3 h against Apple's ~8.0 h), so the sleep debt built on it read 0 while
+    the Watch had you 3.6 h behind. Nights Apple did not score keep the controller's figure."""
+    import dataclasses
+    nights = list(nights or [])
+    if not nights:
+        return nights
+    try:
+        ref = reference_metric(conn, "total_sleep_min", [n.date for n in nights])
+    except Exception:
+        ref = {}
+    out = []
+    for n in nights:
+        v = ref.get(getattr(n, "date", None))
+        if v is not None and dataclasses.is_dataclass(n):
+            n = dataclasses.replace(n, total_sleep_min=float(v))
+        out.append(n)
+    return out
+
+
 def flagged_dates(conn, dates: Sequence[str]) -> set:
     """Nights flagged as strain / possible illness: left out of experiment comparisons."""
     if not dates:

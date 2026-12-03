@@ -51,7 +51,8 @@ def current_plan(repo):
     wake_dt = _wake_dt(wake.get("wake_time"))
     hint = wake.get("night_type") or "auto"
     window = wake.get("window_min") or 30
-    recent = repo.recent_nights(14)
+    from sleepctl.learning.recovery import watch_measured_nights
+    recent = watch_measured_nights(repo.conn, repo.recent_nights(14))
     return plan_night(datetime.now(), wake_dt, recent, hint=hint, base_window_min=window,
                       repo=repo)
 
@@ -1440,7 +1441,8 @@ def wake_readiness(repo, normal: str | None, effective: str | None) -> dict:
     from sleepctl.benchmarks import sleep_debt_min
     debt = 0.0
     try:
-        debt = float(sleep_debt_min(repo.recent_nights(14)))
+        from sleepctl.learning.recovery import watch_measured_nights
+        debt = float(sleep_debt_min(watch_measured_nights(repo.conn, repo.recent_nights(14))))
     except Exception:
         pass
     early_min = _hhmm_delta_min(effective, normal) if (normal and effective) else 0
