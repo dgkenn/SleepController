@@ -114,3 +114,22 @@ def test_the_sunrise_starts_at_the_dimmest_warm_light_and_the_bridge_fades_it(mo
     d.release()
     d.set_level(0.0)                    # after the wake the lights are the user's
     assert len(sent) == 2
+
+
+def test_the_pods_own_phase_levels_are_parked_at_ours_in_one_write():
+    c, calls = _client(datetime(2026, 12, 3, 12, 0))
+    smart = {"enabled": False, "bedTimeLevel": 50, "initialSleepLevel": -20, "finalSleepLevel": 20}
+
+    async def req(method, url, json_body=None, **kw):
+        calls.append((method, url, json_body))
+        if method == "GET":
+            return {"smart": dict(smart)}
+        smart.update(json_body["smart"])
+        return {}
+    c._request = req
+    res = _run(c.park_phase_levels(-41))
+    assert res["changed"] and res["before"]["finalSleepLevel"] == 20
+    put = [b for m, u, b in calls if m == "PUT"][-1]["smart"]
+    assert put == {"enabled": False, "bedTimeLevel": -41, "initialSleepLevel": -41,
+                   "finalSleepLevel": -41}
+    assert _run(c.park_phase_levels(-43))["changed"] is False     # within tolerance: no write

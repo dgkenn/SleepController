@@ -1138,6 +1138,29 @@ class EightSleepDirectClient:
         smart[sleep_stage] = self._clamp(level)
         await self._request("PUT", url, json_body={"smart": smart})
 
+    #: The Pod's own sleep-phase levels: still applied at each phase change with Autopilot off.
+    PHASE_LEVEL_KEYS = ("bedTimeLevel", "initialSleepLevel", "finalSleepLevel")
+
+    async def park_phase_levels(self, level: int, tolerance: int = 3) -> dict:
+        """Set the Pod's three sleep-phase levels to ``level`` in one write (only when one is
+        more than ``tolerance`` away). With Autopilot off the Pod still jumps the bed to these
+        at each phase change: 2026-12-03 00:19 "smart:initial" -> -20 and 04:22 "smart:final"
+        -> +20 (temp-events ``actionType: smart``), each overridden by the pod guard ~50 s
+        later. Parked at the controller's own level, a phase change moves nothing.
+        Returns {"changed", "before", "level"}; ``smart.enabled`` is left as it is."""
+        level = self._clamp(level)
+        url = f"{APP_API_URL}/users/{self._user_id}/temperature"
+        data = await self._request("GET", url)
+        smart = dict((data or {}).get("smart", {}) or {})
+        before = {k: smart.get(k) for k in self.PHASE_LEVEL_KEYS}
+        if all(isinstance(v, (int, float)) and abs(int(v) - level) <= tolerance
+               for v in before.values()):
+            return {"changed": False, "before": before, "level": level}
+        for k in self.PHASE_LEVEL_KEYS:
+            smart[k] = level
+        await self._request("PUT", url, json_body={"smart": smart})
+        return {"changed": True, "before": before, "level": level}
+
     async def set_autopilot(self, enabled: bool) -> None:
         """Enable/disable Eight Sleep's Autopilot schedule for this side.
 

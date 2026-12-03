@@ -1142,6 +1142,7 @@ class LiveDashboardDaemon:
             if last_hf is None or (now - last_hf).total_seconds() > 3600.0:
                 self._guard_hot_flash_at = now
                 await self._disable_hot_flash("hourly check")
+                await self._park_phase_levels("hourly check")
             cmd = getattr(self, "_last_commanded_level", None)
             if cmd is None:
                 # FIRST LOOK after a (re)start: nothing of ours is on the bed yet. A manual
@@ -1265,6 +1266,25 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("pod guard", exc)
             return False
+
+    async def _park_phase_levels(self, why: str) -> None:
+        """Keep the Pod's own sleep-phase levels at the controller's level, so its phase
+        changes (bedtime -> initial -> final, applied even with Autopilot off) move nothing:
+        our last commanded level in a night, else the comfort neutral."""
+        if self.dry_run or not hasattr(self.client, "park_phase_levels"):
+            return
+        try:
+            level = getattr(self, "_last_commanded_level", None)
+            if level is None:
+                from sleepctl.controller.calibration import fahrenheit_to_level
+                level = fahrenheit_to_level(
+                    float(self.cycle.controller.thermal.profile.neutral_f))
+            res = await self.client.park_phase_levels(int(level))
+            if res.get("changed"):
+                self._log(f"Eight Sleep phase levels parked at {res['level']} ({why}); were "
+                          f"{res['before']}")
+        except Exception as exc:
+            self._log(f"could not park Eight Sleep phase levels ({why}): {exc!r}")
 
     async def _disable_hot_flash(self, why: str) -> None:
         """Keep Eight Sleep's Hot Flash mode off (only the controller sets the temperature).
@@ -4153,6 +4173,7 @@ class LiveDashboardDaemon:
             except Exception as exc:  # pragma: no cover - network dependent
                 self._log(f"WARNING: could not disable Autopilot: {exc!r}")
             await self._disable_hot_flash("startup")
+            await self._park_phase_levels("startup")
         # The recurring bedtime SCHEDULE is a SEPARATE mechanism from Autopilot and can hold a
         # target that fights our commanded level even when Autopilot is off/unavailable (seen
         # live via diagnostics_thermal's external_setpoint_conflict on a non-Autopilot account).
