@@ -522,7 +522,18 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
             wake = usual_wake(repo.conn, morning, now)
         except Exception:
             wake = None
-    return schedule_audit.audit(repo.conn, wake_time=wake, wake_is_usual=usual and bool(wake))
+    return schedule_audit.audit(repo.conn, wake_time=wake, wake_is_usual=usual and bool(wake),
+                                latency_fallback_min=_plan_onset_latency(repo))
+
+
+def _plan_onset_latency(repo):
+    """The time to fall asleep the controller's plan uses, so the card and the plan agree."""
+    try:
+        from sleepctl.controller.sleep_plan import median_onset_latency
+        from sleepctl.learning.recovery import watch_measured_nights
+        return median_onset_latency(watch_measured_nights(repo.conn, repo.recent_nights(14)))
+    except Exception:
+        return None
 
 
 @app.get("/outcomes/disruptors")

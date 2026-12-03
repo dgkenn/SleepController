@@ -203,3 +203,14 @@ def test_onset_latency_comes_from_the_watch_too(repo):
         repo.conn, [NightSummary(date="2026-11-01", total_sleep_min=560.0,
                                  sleep_onset_latency_min=82.0)], add_missing=False)
     assert out[0].sleep_onset_latency_min == 20.0     # in bed 22:40, asleep 23:00
+
+
+def test_a_session_far_longer_than_a_night_has_no_onset_latency(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    long = NightSummary(date="2026-12-01", total_sleep_min=564.0, sleep_onset_latency_min=82.0,
+                        bedtime=datetime(2026, 12, 1, 20, 30), wake_time=datetime(2026, 12, 2, 8, 54))
+    ok = NightSummary(date="2026-12-02", total_sleep_min=554.0, sleep_onset_latency_min=8.1,
+                      bedtime=datetime(2026, 12, 2, 22, 44), wake_time=datetime(2026, 12, 3, 8, 24))
+    out = recovery.watch_measured_nights(repo.conn, [long, ok], add_missing=False)
+    assert out[0].sleep_onset_latency_min is None and out[1].sleep_onset_latency_min == 8.1

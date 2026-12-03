@@ -94,7 +94,7 @@ def _hhmm_to_min(s: str) -> Optional[int]:
 
 
 def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN,
-          wake_is_usual: bool = False) -> dict:
+          wake_is_usual: bool = False, latency_fallback_min: Optional[float] = None) -> dict:
     nights = _nights(conn, HORIZON)
     out: Dict = {"nights": len(nights), "need_h": round(need_min / 60.0, 1)}
     if not nights:
@@ -125,7 +125,11 @@ def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN,
     out["social_jetlag_min"] = (round(abs(statistics.fmean(free) - statistics.fmean(work)))
                                 if len(free) >= 2 and len(work) >= 2 else None)
     lat = [n["latency_min"] for n in nights if n["latency_min"] is not None]
-    latency = statistics.median(lat) if len(lat) >= 3 else DEFAULT_LATENCY_MIN
+    # Apple's in-bed-to-asleep when it records in-bed time; else the controller's measured
+    # onset latency (the same the plan uses); else a default.
+    latency = (statistics.median(lat) if len(lat) >= 3 else
+               float(latency_fallback_min) if latency_fallback_min is not None
+               else DEFAULT_LATENCY_MIN)
     out["latency_min"] = round(latency)
 
     findings = []

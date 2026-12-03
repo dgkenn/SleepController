@@ -3638,7 +3638,14 @@ class LiveDashboardDaemon:
         if plan is None or plan[0] != evening or (now - plan[1]).total_seconds() > 1800:
             from sleepctl.learning import schedule_audit
             hhmm = self._tonight_wake_hhmm(now)
-            t = (schedule_audit.audit(self.repo.conn, wake_time=hhmm) or {}).get(
+            lat = None
+            try:
+                from sleepctl.controller.sleep_plan import median_onset_latency
+                lat = median_onset_latency(self._watch_nights(14))
+            except Exception:
+                pass
+            t = (schedule_audit.audit(self.repo.conn, wake_time=hhmm,
+                                      latency_fallback_min=lat) or {}).get(
                 "tonight") if hhmm else None
             at = None
             if t and t.get("lights_down_by"):

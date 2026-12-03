@@ -312,6 +312,10 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None) -> 
             "steer_events_regraded": regraded}
 
 
+#: A session longer than this is not one night's sleep (matches the session_span check).
+MAX_SESSION_H = 11.0
+
+
 def _apple_onset_latency(conn, night_date: str) -> Optional[float]:
     """Minutes from Apple's "in bed" to its first sleep stage for the night starting on
     ``night_date`` (evening to next afternoon), or None."""
@@ -347,6 +351,16 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
     except Exception:
         ref = {}
     for n in nights:
+        # A session far longer than a night (2026-12-01: 12.4 h, the bed conditioned for nobody
+        # for hours) has no meaningful "time to fall asleep": it read 82 min.
+        bt, wt = getattr(n, "bedtime", None), getattr(n, "wake_time", None)
+        if (dataclasses.is_dataclass(n) and bt is not None and wt is not None
+                and getattr(n, "sleep_onset_latency_min", None) is not None):
+            try:
+                if (wt - bt).total_seconds() > MAX_SESSION_H * 3600:
+                    n = dataclasses.replace(n, sleep_onset_latency_min=None)
+            except Exception:
+                pass
         v = ref.get(getattr(n, "date", None))
         if v is not None and dataclasses.is_dataclass(n):
             changes = {"total_sleep_min": float(v)}
