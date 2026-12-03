@@ -1620,7 +1620,23 @@ class LiveDashboardDaemon:
         try:
             fc = self.weather.overnight_forecast(from_dt=now)
             self.precomp = compute_precompensation(fc, self.cfg)
-            self.cycle.controller.thermal.set_ambient_bias(self.precomp.get("bias_f", 0.0))
+            bias = float(self.precomp.get("bias_f", 0.0) or 0.0)
+            # During a night the weather bias may rise but never fall. It is computed from the
+            # hours still AHEAD, which warm toward morning, so on 2026-12-03 it eased from +1.2 F
+            # at 02:00 to +0.5 F by 07:00 while the bedroom held 73.8 F -- the bed cooled into
+            # the wake for a sleeper whose awakenings are cold ones. Reset when the night ends.
+            if self._session_running():
+                held = getattr(self, "_night_bias_floor", None)
+                if held is not None and bias < held:
+                    self.precomp["bias_f_forecast"] = round(bias, 2)
+                    bias = held
+                    self.precomp["bias_f"] = round(bias, 2)
+                    self.precomp["reason"] = (str(self.precomp.get("reason") or "")
+                                              + " Held at tonight's level until morning.")
+                self._night_bias_floor = max(bias, held) if held is not None else bias
+            else:
+                self._night_bias_floor = None
+            self.cycle.controller.thermal.set_ambient_bias(bias)
             # ...and keep the overnight mean on the night's context, which is saved at
             # close-out: the ML dataset and the trials read context.outdoor_temp_f as their
             # ambient covariate, and the production daemon never wrote it (always NULL).

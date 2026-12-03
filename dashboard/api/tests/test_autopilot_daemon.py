@@ -63,3 +63,30 @@ def test_a_restart_mid_night_reapplies_tonights_plan(daemon):
     d2._apply_autopilot()
     assert d2.cycle.controller.autopilot_offsets == first["offsets"]
     assert d2.autopilot_plan["planned_at"] == first["planned_at"]  # the same plan, not a new draw
+
+
+def test_the_weather_bias_never_falls_during_a_night(daemon):
+    """2026-12-03: the cold-night bias eased 1.2 -> 0.5 F toward morning (the forecast hours
+    ahead warm) and the bed cooled into the wake. During a night it may rise, never fall."""
+    from datetime import datetime
+    from sleepctl.models import ControllerState
+    d = daemon
+    d.cycle.controller.sm.state = ControllerState.MAINTENANCE
+    seq = iter([1.2, 0.5, 1.4])
+
+    class W:
+        def overnight_forecast(self, from_dt=None):
+            return {"hours": [{"temp_f": 30.0}], "trend": "warming"}
+    d.weather = W()
+    import live_daemon as LD
+    orig = LD.compute_precompensation
+    LD.compute_precompensation = lambda fc, cfg: {"bias_f": next(seq), "trend": "warming"}
+    try:
+        got = []
+        for _ in range(3):
+            d._precomp_checked = -1e9
+            d._refresh_precomp(datetime.now())
+            got.append(round(d.cycle.controller.thermal.ambient_bias_f, 2))
+    finally:
+        LD.compute_precompensation = orig
+    assert got[0] == 1.2 and got[1] == 1.2 and got[2] == 1.4
