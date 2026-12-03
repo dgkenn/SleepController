@@ -1357,7 +1357,8 @@ class SleepController:
             action = self.wake_orch.evaluate(
                 now, frame, recent, required_wake,
                 hr_base=sleep_hr_base, hrv_base=sleep_hrv_base, data_stale=stale,
-                debt_min=self.wake_debt_min, window_min=wake_window_min)
+                debt_min=self.wake_debt_min, window_min=wake_window_min,
+                fixed_window=self.wake_window_explicit)
             self.last_wake_action = action
             intent, self.should_wake = action.thermal_intent, action.should_wake
             # Program the device's native vibration+heat smart alarm as the hardware backstop.
@@ -2270,7 +2271,11 @@ class SleepController:
         """Arm/disarm tonight's brief onset warm pulse (the induction A/B toggle)."""
         self.induction.set_warm_pulse_arm(on)
 
-    def set_wake_window(self, minutes: int) -> None:
+    #: The window was picked by the user (the app's window, or the Eight Sleep app's smart
+    #: minutes): honoured exactly. An Auto window may still narrow with sleep debt.
+    wake_window_explicit: bool = False
+
+    def set_wake_window(self, minutes: int, explicit: Optional[bool] = None) -> None:
         """The time selector sets the per-night smart-wake window ceiling (choose_wake_window).
 
         Stored on the controller, not only on the orchestrator. It used to set just
@@ -2282,6 +2287,8 @@ class SleepController:
         machine frozen in between. Every consumer now reads ``effective_wake_window_min``."""
         self.wake_window_min = max(1, int(minutes))
         self.wake_orch.cfg.window_min = self.wake_window_min
+        if explicit is not None:
+            self.wake_window_explicit = bool(explicit)
 
     def set_dawn_light(self, enabled: bool) -> None:
         """Tell the orchestrator a smart-bulb sunrise is wired up, so it actually computes a

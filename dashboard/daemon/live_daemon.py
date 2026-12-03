@@ -1339,8 +1339,10 @@ class LiveDashboardDaemon:
                                                          self.cycle.controller.wake_debt_min,
                                                          gym_go=wk < normal_wk,
                                                          base=self._wake_base_window)
-                            self.cycle.controller.set_wake_window(win)
+                            fixed = bool(explicit and int(explicit) > 0)
+                            self.cycle.controller.set_wake_window(win, explicit=fixed)
                             self.wake["window_min"] = win
+                            self.wake["window_explicit"] = fixed
                         except Exception as exc:
                             self._skip("wake window selection", exc)
                     self._persist_wake()
@@ -2534,7 +2536,8 @@ class LiveDashboardDaemon:
             self.context.required_wake_time = wk
             win = (self.wake or {}).get("window_min")
             if win:
-                self.cycle.controller.set_wake_window(int(win))
+                self.cycle.controller.set_wake_window(
+                    int(win), explicit=bool((self.wake or {}).get("window_explicit")))
             self._log(f"restored wake {wk.strftime('%H:%M')} "
                       f"(window {win} min) after daemon restart")
         except Exception as exc:

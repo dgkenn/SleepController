@@ -202,3 +202,21 @@ def test_a_moved_alarm_is_written_again():
     assert cyc.pending_alarm() is not None
     cyc.mark_alarm_sent()
     assert cyc.pending_alarm() is None
+
+
+def test_a_picked_window_is_honoured_exactly_even_in_sleep_debt():
+    """2026-12-03: a 30-minute window ran as 18 on a recovery night (10 h debt); the app showed
+    7:30-8:00 and a light 7:30 went by."""
+    from datetime import datetime, timedelta
+    from sleepctl.controller.wake_orchestrator import WakeOrchestrator, WakeConfig
+    from sleepctl.models import SensorFrame, SleepStage
+    deadline = datetime(2026, 12, 3, 8, 0)
+    now = deadline - timedelta(minutes=29)
+    f = SensorFrame(timestamp=now, stage=SleepStage.LIGHT, stage_confidence=0.9, heart_rate=55,
+                    movement=0.02, presence=True)
+    auto = WakeOrchestrator(WakeConfig()).evaluate(now, f, [f], deadline, debt_min=600,
+                                                  window_min=30)
+    fixed = WakeOrchestrator(WakeConfig()).evaluate(now, f, [f], deadline, debt_min=600,
+                                                   window_min=30, fixed_window=True)
+    assert auto.should_wake is False          # Auto: the debt narrows the window
+    assert fixed.should_wake is True          # picked: 7:31 is inside 7:30-8:00
