@@ -17,7 +17,7 @@ interface SleepAudit {
   social_jetlag_min?: number | null;
   latency_min?: number;
   findings?: string[];
-  tonight?: { wake: string; asleep_by: string; in_bed_by: string; extra_for_debt_min: number; lights_down_by: string };
+  tonight?: { wake: string; asleep_by: string; in_bed_by: string; extra_for_debt_min: number; lights_down_by: string; wake_is_usual?: boolean };
   message?: string;
 }
 
@@ -46,7 +46,7 @@ export default function ScheduleCard() {
             <p className="text-base font-semibold text-brand">{t.in_bed_by}</p>
           </div>
           <div className="rounded-xl bg-surface-raised p-2">
-            <p className="text-[10px] uppercase text-gray-500">Alarm</p>
+            <p className="text-[10px] uppercase text-gray-500">{t.wake_is_usual ? 'Usual wake' : 'Alarm'}</p>
             <p className="text-base font-semibold text-white">{t.wake}</p>
           </div>
         </div>

@@ -497,8 +497,10 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
             wake = wp.get("effective_wake") or wp.get("normal_wake")
         except Exception:
             wake = None
+    usual = False
     if not wake:
         # no alarm yet: the time you usually wake on mornings like the next one
+        usual = True
         try:
             from datetime import timedelta
             from sleepctl.learning.habitual_wake import usual_wake
@@ -507,7 +509,7 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
             wake = usual_wake(repo.conn, morning, now)
         except Exception:
             wake = None
-    return schedule_audit.audit(repo.conn, wake_time=wake)
+    return schedule_audit.audit(repo.conn, wake_time=wake, wake_is_usual=usual and bool(wake))
 
 
 @app.get("/outcomes/disruptors")

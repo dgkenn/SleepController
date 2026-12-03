@@ -10,7 +10,7 @@ def test_the_armed_alarm_sets_tonights_plan(monkeypatch):
     from sleepctl.learning import schedule_audit
     seen = {}
 
-    def audit(conn, wake_time=None):
+    def audit(conn, wake_time=None, wake_is_usual=False):
         seen["w"] = wake_time
         return {"nights": 0}
     monkeypatch.setattr(main.bridge, "read_runtime_state",

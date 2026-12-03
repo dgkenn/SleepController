@@ -93,7 +93,8 @@ def _hhmm_to_min(s: str) -> Optional[int]:
         return None
 
 
-def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN) -> dict:
+def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN,
+          wake_is_usual: bool = False) -> dict:
     nights = _nights(conn, HORIZON)
     out: Dict = {"nights": len(nights), "need_h": round(need_min / 60.0, 1)}
     if not nights:
@@ -144,10 +145,12 @@ def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN) -> 
         in_bed_by = (asleep_by - latency) % 1440
         out["tonight"] = {
             "wake": _fmt(wake), "asleep_by": _fmt(asleep_by), "in_bed_by": _fmt(in_bed_by),
-            "extra_for_debt_min": int(extra),
+            "extra_for_debt_min": int(extra), "wake_is_usual": bool(wake_is_usual),
             "lights_down_by": _fmt(in_bed_by - 60),
         }
-        msg = f"In bed by {_fmt(in_bed_by)} to be asleep by {_fmt(asleep_by)} for your {_fmt(wake)} alarm"
+        what = (f"your usual {_fmt(wake)} wake (no alarm set yet)" if wake_is_usual
+                else f"your {_fmt(wake)} alarm")
+        msg = f"In bed by {_fmt(in_bed_by)} to be asleep by {_fmt(asleep_by)} for {what}"
         if extra:
             msg += f" ({int(extra)} min extra to pay back the debt)"
         out["message"] = msg + "."

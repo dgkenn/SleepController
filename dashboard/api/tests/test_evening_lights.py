@@ -69,7 +69,7 @@ def _dec(state):
 def test_wind_down_fires_once_at_lights_down(monkeypatch):
     d = _daemon(monkeypatch)
     from sleepctl.learning import schedule_audit
-    monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None: {
+    monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None, wake_is_usual=False: {
         "tonight": {"lights_down_by": "21:30", "in_bed_by": "22:30"}})
     d.wake = {"wake_time": "06:30"}
     before = datetime(2026, 12, 3, 21, 0)
@@ -84,7 +84,7 @@ def test_wind_down_fires_once_at_lights_down(monkeypatch):
 def test_no_wind_down_once_asleep(monkeypatch):
     d = _daemon(monkeypatch)
     from sleepctl.learning import schedule_audit
-    monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None: {
+    monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None, wake_is_usual=False: {
         "tonight": {"lights_down_by": "21:30"}})
     d.wake = {"wake_time": "06:30"}
     d._hue_evening(_dec(ControllerState.MAINTENANCE), None, datetime(2026, 12, 3, 21, 40))
