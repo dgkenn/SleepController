@@ -483,11 +483,20 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
     """Sleep debt, regularity (SRI, onset/wake spread, social jet lag) and tonight's bedtime,
     from the Watch's measured sleep."""
     from sleepctl.learning import schedule_audit
+    wake = None
     try:
-        wp = services.wake_plan(repo)
-        wake = wp.get("effective_wake") or wp.get("normal_wake")
+        # the alarm the daemon has armed (the Tonight picker / the Eight Sleep app)
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        w = str(((rt.get("extra") or {}).get("wake") or {}).get("wake_time") or "")
+        wake = (w[11:16] if "T" in w else w[:5]) or None
     except Exception:
         wake = None
+    if not wake:
+        try:
+            wp = services.wake_plan(repo)
+            wake = wp.get("effective_wake") or wp.get("normal_wake")
+        except Exception:
+            wake = None
     if not wake:
         # no alarm yet: the time you usually wake on mornings like the next one
         try:
