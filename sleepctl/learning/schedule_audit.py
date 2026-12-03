@@ -101,7 +101,12 @@ def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN,
         out["message"] = "No nights with Watch sleep yet."
         return out
     tst = [n["tst_min"] for n in nights]
-    debt = max(0.0, sum(need_min - x for x in tst))
+    # The same debt the controller plans with (benchmarks.sleep_debt_min: the last 14 days,
+    # recent nights weighted most), so the card and the plan never show two numbers.
+    from types import SimpleNamespace
+    from sleepctl.benchmarks import sleep_debt_min
+    debt = float(sleep_debt_min([SimpleNamespace(date=n["night"], total_sleep_min=n["tst_min"])
+                                 for n in nights], need_min=int(need_min)))
     out.update({
         "avg_sleep_h": round(statistics.fmean(tst) / 60.0, 2),
         "debt_h": round(debt / 60.0, 1),
@@ -126,7 +131,7 @@ def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN,
     findings = []
     if out["avg_sleep_h"] < need_min / 60.0 - 0.5:
         findings.append(f"You average {out['avg_sleep_h']:.1f} h asleep against an {need_min / 60:.0f} h "
-                        f"need: {out['debt_h']} h behind over {len(nights)} nights.")
+                        f"need: {out['debt_h']} h of sleep debt (recent nights count most).")
     if out["sri"] is not None and out["sri"] < 70:
         findings.append(f"Regularity {out['sri']:.0f}/100: your sleep times move around a lot "
                         "(a steady schedule is one of the strongest levers on how rested you feel).")

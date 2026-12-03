@@ -168,3 +168,38 @@ def test_debt_uses_the_watchs_measured_sleep(repo):
     out = recovery.watch_measured_nights(repo.conn, [ours, other])
     assert abs(out[0].total_sleep_min - 416.0) < 1.0 and out[1].total_sleep_min == 400.0
     assert ours.total_sleep_min == 560.0             # the stored summary is not changed
+
+
+def test_nights_only_the_watch_measured_also_count(repo):
+    from datetime import date, timedelta
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    recovery.ensure_schema(repo.conn)
+    d1 = (date.today() - timedelta(days=3)).isoformat()
+    d2 = (date.today() - timedelta(days=40)).isoformat()
+    repo.conn.executemany("INSERT INTO night_reference (date, total_sleep_min) VALUES (?, ?)",
+                          [(d1, 400.0), (d2, 300.0)])
+    ours = NightSummary(date=(date.today() - timedelta(days=1)).isoformat(), total_sleep_min=470.0)
+    out = recovery.watch_measured_nights(repo.conn, [ours])
+    assert [n.date for n in out] == [d1, ours.date]           # in date order; old night left out
+
+
+def test_sparse_heart_rate_is_not_read_as_no_jumps():
+    pts = [(i * 1800.0, 60.0) for i in range(40)]      # one reading every 30 min
+    jumps, _ = airway.heart_rate_jumps(pts, [(0.0, 40 * 1800.0)])
+    assert jumps is None
+
+
+def test_onset_latency_comes_from_the_watch_too(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    _night(repo, "2026-11-01")
+    t = datetime.fromisoformat("2026-11-01").replace(hour=22, minute=40)
+    repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
+                      (_u(t), _u(t + timedelta(hours=8)), "in_bed", "Apple Watch", "x"))
+    repo.conn.commit()
+    recovery.build(repo.conn)
+    out = recovery.watch_measured_nights(
+        repo.conn, [NightSummary(date="2026-11-01", total_sleep_min=560.0,
+                                 sleep_onset_latency_min=82.0)], add_missing=False)
+    assert out[0].sleep_onset_latency_min == 20.0     # in bed 22:40, asleep 23:00

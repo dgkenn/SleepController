@@ -365,3 +365,36 @@ def test_hot_flash_mode_is_kept_off_by_the_guard():
     _run(d._guard_pod(_frame(-58), now + timedelta(minutes=61)))
     assert calls == [False, False]
     assert d._pod_guard_summary()["mode"] == "auto"
+
+
+# ------------------------------------------- 2026-12-03: the Pod 3 calls everything "schedule"
+def test_on_the_pod3_a_change_that_is_not_a_phase_level_is_the_user(monkeypatch):
+    """The Pod 3 reports a person's change in the Eight Sleep app as activity "schedule" too.
+    With its own phase levels parked at ours (-49), a target of -20 is not the Pod's phase:
+    a person set it, and it is honoured."""
+    d, repo, writes = _armed(commanded=-49, ago_s=600)
+    monkeypatch.setattr(d, "_eight_phase_levels", [-49, -49, -49], raising=False)
+    _schedule(d, -20)
+    now = datetime.now()
+    assert _run(d._guard_pod(_frame(-49), now)) is False
+    assert writes == [] and d._last_commanded_level == -20
+    assert d._user_override_active(now + timedelta(minutes=30))
+    _forget_our_levels(repo)
+
+
+def test_on_the_pod3_its_own_phase_level_is_still_put_back(monkeypatch):
+    """00:19 smart:initial -> -20 while the phase levels were still the app's (-20 / +20)."""
+    d, repo, writes = _armed(commanded=-44, ago_s=600)
+    monkeypatch.setattr(d, "_eight_phase_levels", [50, -20, 20], raising=False)
+    _schedule(d, -20)
+    now = datetime.now()
+    _run(d._guard_pod(_frame(-44), now))
+    assert _run(d._guard_pod(_frame(-44), now + timedelta(seconds=60))) is True
+    assert writes == [-44]
+    _forget_our_levels(repo)
+
+
+def _forget_our_levels(repo):
+    """The database is shared with later test files: our written levels must not linger."""
+    repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_our_levels'")
+    repo.conn.commit()

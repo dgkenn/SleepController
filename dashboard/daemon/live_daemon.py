@@ -1205,6 +1205,14 @@ class LiveDashboardDaemon:
             # reports when a PERSON sets a temperature -- is the user, and the user wins.
             # 2026-09-20 01:03 that person woke cold at 68F and set 80F by hand; a guard that
             # wrote 68F back every two minutes would have fought them all night.
+            # The Pod 3 reports EVERY change as activity "schedule" -- its own phase changes,
+            # our writes, a person in the Eight Sleep app. Its phase levels are parked at ours
+            # (_park_phase_levels), so a foreign target that is NOT one of those phase levels
+            # is a person, not the Pod's schedule: theirs wins. Without known phase levels
+            # (they could not be read) the old rule stands.
+            if foreign and activity == "schedule" and not self._is_pod_phase_level(sched_target):
+                self._adopt_user_override(int(sched_target), int(cmd), now)
+                return False
             if foreign and activity != "schedule":
                 self._adopt_user_override(int(sched_target), int(cmd), now)
                 return False
@@ -1277,6 +1285,17 @@ class LiveDashboardDaemon:
         except Exception:
             return self.repo.recent_nights(n)
 
+    def _is_pod_phase_level(self, level) -> bool:
+        """Is ``level`` one of the Pod's own stored phase levels (its schedule applying a
+        phase)? True when those levels are not known, so the schedule is still fought."""
+        known = getattr(self, "_eight_phase_levels", None)
+        if not known:
+            return True
+        try:
+            return any(abs(int(level) - int(v)) <= 2 for v in known)
+        except Exception:
+            return True
+
     async def _park_phase_levels(self, why: str) -> None:
         """Keep the Pod's own sleep-phase levels at the controller's level, so its phase
         changes (bedtime -> initial -> final, applied even with Autopilot off) move nothing:
@@ -1290,6 +1309,10 @@ class LiveDashboardDaemon:
                 level = fahrenheit_to_level(
                     float(self.cycle.controller.thermal.profile.neutral_f))
             res = await self.client.park_phase_levels(int(level))
+            before = res.get("before") or {}
+            self._eight_phase_levels = (
+                [int(res["level"])] * 3 if res.get("changed") else
+                [int(v) for v in before.values() if isinstance(v, (int, float))])
             if res.get("changed"):
                 self._log(f"Eight Sleep phase levels parked at {res['level']} ({why}); were "
                           f"{res['before']}")
@@ -1657,6 +1680,8 @@ class LiveDashboardDaemon:
             # the wake for a sleeper whose awakenings are cold ones. Reset when the night ends.
             if self._session_running():
                 held = getattr(self, "_night_bias_floor", None)
+                if held is None:
+                    held = self._load_bias_floor(now)       # a restart mid-night keeps it
                 if held is not None and bias < held:
                     self.precomp["bias_f_forecast"] = round(bias, 2)
                     bias = held
@@ -1664,7 +1689,10 @@ class LiveDashboardDaemon:
                     self.precomp["reason"] = (str(self.precomp.get("reason") or "")
                                               + " Held at tonight's level until morning.")
                 self._night_bias_floor = max(bias, held) if held is not None else bias
+                self._save_bias_floor(self._night_bias_floor, now)
             else:
+                if getattr(self, "_night_bias_floor", None) is not None:
+                    self._save_bias_floor(None, now)
                 self._night_bias_floor = None
             self.cycle.controller.thermal.set_ambient_bias(bias)
             # ...and keep the overnight mean on the night's context, which is saved at
@@ -1675,6 +1703,34 @@ class LiveDashboardDaemon:
                 self.context.outdoor_temp_f = round(float(mean_f), 1)
         except Exception as exc:
             self._skip("ambient precompensation", exc)
+
+    BIAS_FLOOR_KV_KEY = "night_bias_floor"
+
+    def _load_bias_floor(self, now) -> Optional[float]:
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.BIAS_FLOOR_KV_KEY,)).fetchone()
+            st = json.loads(row[0]) if row and row[0] else None
+            if not st:
+                return None
+            at = datetime.fromisoformat(str(st.get("at")))
+            if abs((now - at).total_seconds()) > 12 * 3600:
+                return None                     # another night's
+            return float(st["bias"])
+        except Exception:
+            return None
+
+    def _save_bias_floor(self, bias: Optional[float], now) -> None:
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.BIAS_FLOOR_KV_KEY,
+                 json.dumps({"bias": round(float(bias), 3), "at": now.isoformat()})
+                 if bias is not None else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("night bias floor", exc)
 
     def _read_frame(self):
         """Read the Pod frame and fuse a fresh wearable sample over it (if a wearable is

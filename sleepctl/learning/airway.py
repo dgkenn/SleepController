@@ -89,7 +89,7 @@ def heart_rate_jumps(series: Sequence[Tuple[float, float]],
     pts = sorted(series)
     if len(pts) < 30:
         return None, 0.0
-    jumps, covered, last_jump, armed = 0, 0.0, None, True
+    jumps, covered, last_jump, armed, judged = 0, 0.0, None, True, 0
     j = 0
     for i, (t, v) in enumerate(pts):
         while pts[j][0] < t - BASE_MIN * 60:
@@ -99,6 +99,7 @@ def heart_rate_jumps(series: Sequence[Tuple[float, float]],
             covered += pts[i][0] - pts[i - 1][0]
         if len(base) < 5:
             continue
+        judged += 1
         rise = v - statistics.median(base)
         if rise < JUMP_BPM / 2:
             armed = True                    # back near baseline: the next rise is a new jump
@@ -108,6 +109,8 @@ def heart_rate_jumps(series: Sequence[Tuple[float, float]],
                 last_jump is None or t - last_jump >= REFRACTORY_MIN * 60):
             jumps += 1
             last_jump, armed = t, False
+    if judged == 0:
+        return None, covered / 3600.0       # too sparse to judge (e.g. hourly Apple readings)
     return jumps, covered / 3600.0
 
 

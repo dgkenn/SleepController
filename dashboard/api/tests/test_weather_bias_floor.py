@@ -39,3 +39,30 @@ def test_bias_holds_through_the_night_and_resets_after(monkeypatch):
     d._precomp_checked = -1e9
     d._refresh_precomp(datetime(2026, 12, 3, 12, 0))
     assert applied[-1] == 0.2 and d._night_bias_floor is None
+
+
+def test_the_hold_survives_a_restart_mid_night(monkeypatch):
+    import asyncio
+    asyncio.set_event_loop(asyncio.new_event_loop())
+    repo = get_repo()
+    repo.conn.execute("DELETE FROM settings_kv WHERE key = 'night_bias_floor'")
+    repo.conn.commit()
+    g = LiveDashboardDaemon._refresh_precomp.__globals__
+    seq = iter([1.13, 0.47])
+    # the constructor also calls it (with no forecast): only forecast calls take the sequence
+    monkeypatch.setitem(g, "compute_precompensation", lambda fc, cfg: (
+        {"bias_f": 0.0} if fc is None else {"bias_f": next(seq), "trend": "x"}))
+    applied = []
+    t = datetime(2026, 12, 3, 2, 0)
+    for k in range(2):                                  # before and after a restart
+        d = LiveDashboardDaemon(AppConfig.default(), SimulatedLiveClient(scenario="normal", seed=7),
+                                repo, dry_run=True, verbose=False)
+        d.weather = type("W", (), {"overnight_forecast": lambda self, from_dt=None: []})()
+        monkeypatch.setattr(d.cycle.controller.thermal, "set_ambient_bias",
+                            lambda b: applied.append(b))
+        monkeypatch.setattr(d, "_session_running", lambda: True)
+        d._precomp_checked = -1e9
+        d._refresh_precomp(t)
+    assert applied == [1.13, 1.13]
+    repo.conn.execute("DELETE FROM settings_kv WHERE key = 'night_bias_floor'")
+    repo.conn.commit()

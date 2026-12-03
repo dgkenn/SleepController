@@ -312,25 +312,68 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None) -> 
             "steer_events_regraded": regraded}
 
 
-def watch_measured_nights(conn, nights):
+def _apple_onset_latency(conn, night_date: str) -> Optional[float]:
+    """Minutes from Apple's "in bed" to its first sleep stage for the night starting on
+    ``night_date`` (evening to next afternoon), or None."""
+    try:
+        d = datetime.fromisoformat(night_date)
+    except Exception:
+        return None
+    lo = d.replace(hour=16).timestamp()
+    hi = lo + 22 * 3600
+    segs = _apple_segments(conn, lo, hi)
+    sleep = [a for a, _, s in segs if s in ("core", "deep", "rem", "asleep")]
+    if not sleep:
+        return None
+    onset = min(sleep)
+    beds = [a for a, _, s in segs if s == "in_bed" and a <= onset]
+    if not beds:
+        return None
+    lat = (onset - min(beds)) / 60.0
+    return round(lat, 1) if 0.0 <= lat < 120.0 else None
+
+
+def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14):
     """The controller's nightly summaries with total sleep replaced by Apple's MEASURED total
     where Apple scored the night. The controller's own estimate counts lying awake as sleep
     (2026-12-01/02: ~9.3 h against Apple's ~8.0 h), so the sleep debt built on it read 0 while
     the Watch had you 3.6 h behind. Nights Apple did not score keep the controller's figure."""
     import dataclasses
+    from datetime import date as _date, timedelta as _td
     nights = list(nights or [])
-    if not nights:
-        return nights
+    out = []
     try:
         ref = reference_metric(conn, "total_sleep_min", [n.date for n in nights])
     except Exception:
         ref = {}
-    out = []
     for n in nights:
         v = ref.get(getattr(n, "date", None))
         if v is not None and dataclasses.is_dataclass(n):
-            n = dataclasses.replace(n, total_sleep_min=float(v))
+            changes = {"total_sleep_min": float(v)}
+            lat = _apple_onset_latency(conn, str(n.date))
+            if lat is not None:
+                # the controller's own latency counted a long evening session (2026-12-01:
+                # ~80 min) where the Watch had ~15 min from lying down to asleep
+                changes["sleep_onset_latency_min"] = lat
+            n = dataclasses.replace(n, **changes)
         out.append(n)
+    # Nights the Watch measured but the controller kept no summary of (no session that night,
+    # or it never closed out) still count: 2026-11-19..23 were missing, so the plan saw two
+    # nights where the Watch saw seven.
+    if add_missing:
+        try:
+            ensure_schema(conn)
+            have = {str(getattr(n, "date", "")) for n in out}
+            since = (_date.today() - _td(days=days)).isoformat()
+            from sleepctl.models import NightSummary
+            for d, tst in conn.execute(
+                    "SELECT date, total_sleep_min FROM night_reference WHERE date >= ? AND "
+                    "total_sleep_min IS NOT NULL", (since,)).fetchall():
+                if str(d) not in have:
+                    out.append(NightSummary(date=str(d), total_sleep_min=float(tst)))
+        except Exception:
+            pass
+        out.sort(key=lambda n: str(getattr(n, "date", "")))
     return out
 
 

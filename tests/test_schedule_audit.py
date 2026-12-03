@@ -50,14 +50,14 @@ def test_a_regular_but_short_schedule(repo):
         _night(repo, f"2026-11-{i + 1:02d}", onset_h=23.0, hours=7.0)
     a = sa.audit(repo.conn, wake_time="06:30")
     assert a["nights"] == 10 and a["avg_sleep_h"] == 7.0
-    assert a["debt_h"] == 10.0                        # an hour short, ten nights
+    assert a["debt_h"] == 7.3            # an hour short, ten nights, recent ones weighted most
     assert a["sri"] == 100.0 and a["onset_sd_min"] == 0
     assert a["onset_mean"] == "23:00" and a["wake_mean"] == "06:00"
     assert a["latency_min"] == 20
     t = a["tonight"]
     # 06:30 - 8 h - 60 min (debt repaid at most an hour a night) - 20 min to fall asleep
     assert t["asleep_by"] == "21:30" and t["in_bed_by"] == "21:10" and t["extra_for_debt_min"] == 60
-    assert any("behind" in f for f in a["findings"])
+    assert any("sleep debt" in f for f in a["findings"])
 
 
 def test_an_irregular_schedule_scores_low_and_says_so(repo):
