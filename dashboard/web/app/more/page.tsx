@@ -23,6 +23,16 @@ const LINKS: MoreLink[] = [
     ),
   },
   {
+    href: '/report',
+    title: 'Report for my doctor',
+    description: 'Breathing, blood oxygen, awakenings and how rested you felt, printable',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6">
+        <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z" />
+      </svg>
+    ),
+  },
+  {
     href: '/insights',
     title: 'Insights',
     description: 'Why the controller acted, and the parameters it has learned',

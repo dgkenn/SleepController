@@ -41,8 +41,9 @@ QUANTITIES = {
     "HKQuantityTypeIdentifierOxygenSaturation": "blood_oxygen_saturation",
     "HKQuantityTypeIdentifierAppleSleepingWristTemperature": "apple_sleeping_wrist_temperature",
     "HKQuantityTypeIdentifierRestingHeartRate": "resting_heart_rate",
+    "HKQuantityTypeIdentifierAppleSleepingBreathingDisturbances": "breathing_disturbances",
 }
-DAILY = {"resting_heart_rate"}
+DAILY = {"resting_heart_rate", "breathing_disturbances"}
 SLEEP_TYPE = "HKCategoryTypeIdentifierSleepAnalysis"
 STATUS_KEY = "apple_export_status"
 

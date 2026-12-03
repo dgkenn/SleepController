@@ -352,6 +352,8 @@ class HueConfigBody(BaseModel):
     target_ids: list[str] | None = None
     therapy_ids: list[str] | None = None
     kind: str | None = None
+    wind_down: bool | None = None
+    path_light: bool | None = None
 
 
 class HuePairBody(BaseModel):
@@ -465,6 +467,44 @@ def wake_light(body: LightBody, repo=Depends(repo_dep), user: str = AuthDep):
 
 class AutopilotBody(BaseModel):
     enabled: bool = True
+
+
+@app.get("/report/doctor")
+def doctor_report(nights: int = 14, repo=Depends(repo_dep), user: str = AuthDep):
+    """The airway screen as a report for a sleep doctor: per night, blood oxygen, breathing,
+    snoring, heart-rate jumps, awakenings and how rested you felt. Private: login only, never in
+    the health snapshot."""
+    from sleepctl.learning import airway
+    return airway.report(repo.conn, nights=max(3, min(int(nights), 60)))
+
+
+@app.get("/sleep/audit")
+def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
+    """Sleep debt, regularity (SRI, onset/wake spread, social jet lag) and tonight's bedtime,
+    from the Watch's measured sleep."""
+    from sleepctl.learning import schedule_audit
+    try:
+        wp = services.wake_plan(repo)
+        wake = wp.get("effective_wake") or wp.get("normal_wake")
+    except Exception:
+        wake = None
+    return schedule_audit.audit(repo.conn, wake_time=wake)
+
+
+@app.get("/outcomes/disruptors")
+def disruptor_outcomes(repo=Depends(repo_dep), user: str = AuthDep):
+    """Nights with vs without each candidate disruptor (check-in chips, late onset, warm room,
+    short night before), on Watch-measured outcomes and how rested you felt."""
+    from sleepctl.learning import disruptors
+    return disruptors.analyse(repo.conn)
+
+
+@app.get("/outcomes/felt")
+def felt_outcomes(repo=Depends(repo_dep), user: str = AuthDep):
+    """Which measured outcomes track the morning "rested" rating (Spearman, once 8+ nights are
+    rated), and remembered vs measured awakenings."""
+    from sleepctl.learning import felt
+    return felt.analyse(repo.conn)
 
 
 @app.get("/autopilot")

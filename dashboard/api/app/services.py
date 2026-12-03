@@ -189,6 +189,12 @@ def submit_checkin(repo, payload: dict) -> dict:
     if f.get("stress"):
         ctx.stress = 8.0
     repo.save_context(ctx)
+    try:
+        from sleepctl.learning import felt
+        felt.remember_extra(repo.conn, date, payload.get("awakenings_felt"),
+                            payload.get("onset_feel"))
+    except Exception:
+        pass
 
     night = next((n for n in nights if n.date == date), None)
     mode = current_mode(repo)
@@ -1111,7 +1117,11 @@ def _get_hue_config(repo) -> dict:
     return {"enabled": bool(d.get("enabled", False)), "bridge_ip": d.get("bridge_ip"),
             "token": d.get("token"), "target_ids": ids or [],
             "therapy_ids": d.get("therapy_ids") or [],   # smart-plug light ids (10k-lux lamp)
-            "kind": d.get("kind", "lights")}
+            "kind": d.get("kind", "lights"),
+            # evening: dim + warm the room lights that are on, an hour before bedtime
+            "wind_down": bool(d.get("wind_down", True)),
+            # night: the dimmest warm light when you get out of bed, off when you are back
+            "path_light": bool(d.get("path_light", True))}
 
 
 # --------------------------------------------------------------------- wake therapy smart plug
@@ -1311,13 +1321,15 @@ def hue_config_view(repo) -> dict:
     c = _get_hue_config(repo)
     return {"enabled": c["enabled"], "bridge_ip": c["bridge_ip"], "target_ids": c["target_ids"],
             "therapy_ids": c["therapy_ids"], "kind": c["kind"],
+            "wind_down": c["wind_down"], "path_light": c["path_light"],
             "paired": bool(c["token"])}     # token never returned to the client
 
 
 def hue_config_update(repo, values: dict) -> dict:
     import json as _json
     cur = _get_hue_config(repo)
-    for k in ("enabled", "bridge_ip", "target_ids", "therapy_ids", "kind", "token"):
+    for k in ("enabled", "bridge_ip", "target_ids", "therapy_ids", "kind", "token",
+              "wind_down", "path_light"):
         if k in values and values[k] is not None:
             cur[k] = values[k]
     repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES ('hue_config', ?) "

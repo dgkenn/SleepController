@@ -92,10 +92,42 @@ export default function HueCard() {
       </div>
 
       <p className="text-[11px] text-gray-500 leading-relaxed">
-        At your smart-wake moment every light in the room you pick comes on at full brightness and stays
-        on. Before that, a dim warm sunrise in the last 20 minutes. Press the button on the bridge, then
-        Pair, then pick your bedroom under Rooms. Pairs over your home Wi-Fi; no cloud account.
+        At your smart-wake moment the room&apos;s lights run a sunrise: the dimmest warm light, fading
+        to full daylight over 10 minutes, then left on. Press the button on the bridge, then Pair, then
+        pick your bedroom under Rooms. Pairs over your home Wi-Fi; no cloud account.
       </p>
+
+      {cfg.paired && (
+        <div className="space-y-2">
+          {([
+            ['wind_down', 'Evening wind-down', 'An hour before your bedtime, lights that are on fade to warm and dim.'],
+            ['path_light', 'Night path light', 'Up in the night: the dimmest warm light, off a minute after you are back in bed.'],
+          ] as const).map(([key, title, hint]) => {
+            const on = cfg[key] !== false;
+            return (
+              <div key={key} className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs text-white">{title}</p>
+                  <p className="text-[11px] text-gray-500">{hint}</p>
+                </div>
+                <button
+                  onClick={() => save({ [key]: !on })}
+                  className={`relative w-11 h-6 shrink-0 rounded-full transition-colors ${
+                    on ? 'bg-success' : 'bg-surface-raised border border-surface-border'
+                  }`}
+                  aria-label={`Toggle ${title}`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0 w-5 h-5 rounded-full bg-white transition-transform ${
+                      on ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Bridge IP + pairing */}
       <div className="flex items-center gap-2">

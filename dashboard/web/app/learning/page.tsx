@@ -9,6 +9,8 @@ import ForensicsCard from '@/components/ForensicsCard';
 import ExperimentsCard from '@/components/ExperimentsCard';
 import EfficacyCard from '@/components/EfficacyCard';
 import TargetsCard from '@/components/TargetsCard';
+import FeltCard from '@/components/FeltCard';
+import DisruptorsCard from '@/components/DisruptorsCard';
 import LearningPhasesCard from '@/components/LearningPhasesCard';
 import Disclosure from '@/components/Disclosure';
 import Link from 'next/link';
@@ -277,6 +279,12 @@ function LearningContent() {
         <div className="px-4 space-y-4">
           {/* What "perfect sleep" means tonight — targets to hit + personalized weights */}
           <TargetsCard />
+
+          {/* Which measurements follow the morning rating */}
+          <FeltCard />
+
+          {/* What goes with your worse nights */}
+          <DisruptorsCard />
 
           {/* What's learned across all three phases (onset / maintenance / wake), per night-type */}
           <LearningPhasesCard />

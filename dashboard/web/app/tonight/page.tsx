@@ -15,6 +15,7 @@ import SafetyGuardrailCard from '@/components/SafetyGuardrailCard';
 import GymCard from '@/components/GymCard';
 import HueCard from '@/components/HueCard';
 import AutopilotCard from '@/components/AutopilotCard';
+import ScheduleCard from '@/components/ScheduleCard';
 import { stateLabel } from '@/lib/labels';
 import WakeLightCard from '@/components/WakeLightCard';
 import PhoneAlarmCard from '@/components/PhoneAlarmCard';
@@ -265,6 +266,9 @@ function TonightContent() {
             status={data?.smart_wake}
             armed={!!data?.wake}
           />
+
+          {/* When to be in bed for that alarm, from measured sleep, debt and regularity */}
+          <ScheduleCard />
 
           {/* 2. Tonight's temperature curve (Autopilot) */}
           <AutopilotCard />

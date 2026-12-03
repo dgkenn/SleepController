@@ -37,7 +37,13 @@ from typing import Any, Optional
 KEPT = {
     "heart_rate", "resting_heart_rate", "heart_rate_variability", "respiratory_rate",
     "blood_oxygen_saturation", "apple_sleeping_wrist_temperature", "sleeping_wrist_temperature",
-    "walking_heart_rate_average",
+    "walking_heart_rate_average", "breathing_disturbances",
+}
+#: Other spellings of a kept metric (export apps and watchOS versions differ).
+_METRIC_ALIASES = {
+    "apple_sleeping_breathing_disturbances": "breathing_disturbances",
+    "sleeping_breathing_disturbances": "breathing_disturbances",
+    "oxygen_saturation": "blood_oxygen_saturation", "blood_oxygen": "blood_oxygen_saturation",
 }
 _STAGES = {"core": "core", "deep": "deep", "rem": "rem", "awake": "awake", "asleep": "asleep",
            "in bed": "in_bed", "inbed": "in_bed", "in_bed": "in_bed", "unspecified": "asleep"}
@@ -118,7 +124,8 @@ def ingest(conn: sqlite3.Connection, payload: dict) -> dict:
     for m in metrics:
         if not isinstance(m, dict):
             continue
-        name = str(m.get("name") or "").strip().lower()
+        name = str(m.get("name") or "").strip().lower().replace(" ", "_")
+        name = _METRIC_ALIASES.get(name, name)
         points = m.get("data") if isinstance(m.get("data"), list) else []
         if name == "sleep_analysis":
             for p in points:
@@ -145,6 +152,8 @@ def ingest(conn: sqlite3.Connection, payload: dict) -> dict:
                 continue
             if name in _TEMP_METRICS:
                 val = celsius(val, units)
+            if name == "blood_oxygen_saturation" and val <= 1.0:
+                val *= 100.0                    # a fraction: store percent
             extra = {k: _get(p, k) for k in ("min", "max", "source")}
             extra = {k: v for k, v in extra.items() if v is not None}
             if units:
@@ -567,6 +576,7 @@ _NUMERIC_KINDS = {
     "blood_oxygen_saturation": "blood_oxygen_saturation",
     "wrist_temperature": "apple_sleeping_wrist_temperature",
     "sleeping_wrist_temperature": "apple_sleeping_wrist_temperature",
+    "breathing_disturbances": "breathing_disturbances",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.
@@ -658,7 +668,8 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
             stored += 1
         else:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
-                    "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature",
+                    "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature, "
+                    "breathing_disturbances",
                     "got": kind[:30]}
     if kind in ("sleep", "sleep_analysis"):
         # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the

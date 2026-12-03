@@ -2688,6 +2688,8 @@ class LiveDashboardDaemon:
         try:
             from app import services
             c = services._get_hue_config(self.repo)
+            self._hue_flags = {"wind_down": c.get("wind_down", True),
+                               "path_light": c.get("path_light", True)}
             sig = (c["enabled"], c["bridge_ip"], c["token"], tuple(c["target_ids"]),
                    tuple(c["therapy_ids"]), c["kind"])
             if sig == getattr(self, "_hue_sig", None):
@@ -3489,6 +3491,124 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._log(f"wake plug drive skipped: {exc}")
 
+    # ------------------------------------------------ room lights in the evening and at night
+    #: The wind-down fade (bridge-run) and how long a path light may stay on.
+    WIND_DOWN_FADE_S = 900.0
+    PATH_LIGHT_MAX_MIN = 20.0
+    PATH_LIGHT_ABSENT_TICKS = 2
+    PATH_LIGHT_BACK_S = 60.0
+
+    def _hue_evening(self, decision, frame, now) -> None:
+        drv = self.hue_driver
+        if drv is None or not getattr(drv, "targets", None) or decision is None:
+            return
+        flags = getattr(self, "_hue_flags", None) or {}
+        try:
+            if flags.get("wind_down", True):
+                self._maybe_wind_down(decision, now)
+            if flags.get("path_light", True):
+                self._tend_path_light(decision, frame, now)
+        except Exception as exc:
+            self._log(f"evening lights skipped: {exc}")
+
+    def _hue_async(self, fn, what: str) -> None:
+        def _run():
+            try:
+                fn()
+            except Exception as exc:
+                self._log(f"{what} skipped: {exc}")
+        threading.Thread(target=_run, name=f"hue-{what}", daemon=True).start()
+
+    def _tonight_wake_hhmm(self, now) -> Optional[str]:
+        w = (self.wake or {}).get("wake_time")
+        if w:
+            s = str(w)
+            return s[11:16] if "T" in s else s[:5]
+        try:
+            from sleepctl.learning.habitual_wake import usual_wake
+            morning = (now + timedelta(days=1)).date() if now.hour >= 12 else now.date()
+            return usual_wake(self.repo.conn, morning, now)
+        except Exception:
+            return None
+
+    def _maybe_wind_down(self, decision, now) -> None:
+        """An hour before tonight's in-bed time (from the sleep audit: the alarm, your need, the
+        debt and how long you take to fall asleep), fade the room lights that are on to warm and
+        dim. Once per evening; lights that are off stay off."""
+        if not (now.hour >= 17 or now.hour < 2):
+            return
+        if decision.state not in (ControllerState.IDLE, ControllerState.CALIBRATION,
+                                  ControllerState.INDUCTION):
+            return
+        evening = (now - timedelta(hours=2 if now.hour < 2 else 0)).date().isoformat()
+        if self._wake_once("wind_down") == evening:
+            return
+        plan = getattr(self, "_wind_plan", None)
+        if plan is None or plan[0] != evening or (now - plan[1]).total_seconds() > 1800:
+            from sleepctl.learning import schedule_audit
+            hhmm = self._tonight_wake_hhmm(now)
+            t = (schedule_audit.audit(self.repo.conn, wake_time=hhmm) or {}).get(
+                "tonight") if hhmm else None
+            at = None
+            if t and t.get("lights_down_by"):
+                hh, mm = (int(x) for x in t["lights_down_by"].split(":"))
+                base = datetime.fromisoformat(evening)
+                at = base.replace(hour=hh, minute=mm) + (timedelta(days=1) if hh < 12 else
+                                                          timedelta(0))
+            plan = (evening, now, at)
+            self._wind_plan = plan
+        at = plan[2]
+        if at is None or not (at <= now <= at + timedelta(hours=3)):
+            return
+        self._mark_wake_once("wind_down", evening)
+        drv = self.hue_driver
+        self._hue_async(lambda: drv.wind_down(self.WIND_DOWN_FADE_S), "wind-down")
+        self._log(f"room lights: evening wind-down (warm, dim) from {at:%H:%M}")
+        self._emit_event("lights", "info", "wind_down", "Room lights dimmed for bedtime.",
+                         {"at": at.isoformat(timespec="minutes")})
+
+    def _tend_path_light(self, decision, frame, now) -> None:
+        """Out of bed in the night (after falling asleep, two absent readings in a row): the
+        dimmest warm light, only if the room is dark. Off a minute after you are back in bed,
+        or after PATH_LIGHT_MAX_MIN. In the wake window it is left to the sunrise."""
+        drv = self.hue_driver
+        lit = bool(getattr(drv, "_path_on", False))
+        in_night = (bool(getattr(self, "_saw_sleep", False)) and decision.state in (
+            ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY))
+        presence = getattr(frame, "presence", None) if frame is not None else None
+        if lit:
+            if decision.state is ControllerState.WAKE_WINDOW:
+                drv._path_on = False                # the morning's light now
+                return
+            on_for = (now - self._path_on_at).total_seconds() / 60.0
+            if presence is True:
+                self._path_back_since = getattr(self, "_path_back_since", None) or now
+            else:
+                self._path_back_since = None
+            back = (self._path_back_since is not None and
+                    (now - self._path_back_since).total_seconds() >= self.PATH_LIGHT_BACK_S)
+            if back or on_for >= self.PATH_LIGHT_MAX_MIN:
+                self._path_back_since = None
+                self._hue_async(lambda: drv.path_light(False), "path light off")
+                self._log(f"path light off ({'back in bed' if back else 'timed out'})")
+            return
+        if not in_night or presence is not False:
+            self._path_absent = 0
+            return
+        self._path_absent = int(getattr(self, "_path_absent", 0)) + 1
+        if self._path_absent < self.PATH_LIGHT_ABSENT_TICKS:
+            return
+        self._path_absent = 0
+        self._path_on_at = now
+        self._path_back_since = None
+        drv._path_on = False
+
+        def _on():
+            if drv.path_light(True):
+                self._log("path light on (out of bed)")
+                self._emit_event("lights", "info", "path_light", "Path light on.", {})
+        self._hue_async(_on, "path light")
+
     def _capture_wake(self, decision, frame, now) -> None:
         """Record how the user was woken (stage, how early, forced) for the grogginess learner."""
         if decision is None or frame is None:
@@ -3716,6 +3836,7 @@ class LiveDashboardDaemon:
         self._tend_phone_alarm()
         self._expire_passed_wake()        # an alarm that has passed is over, in memory and on disk
         self._drive_dawn(decision)        # push the dawn light level to Hue (best-effort)
+        self._hue_evening(decision, frame, now)   # wind-down before bed, path light at night
         snapshot = self._snapshot(decision, frame)
         bridge.write_runtime_state(self.repo.conn, snapshot)
         self._record_state_history(snapshot)

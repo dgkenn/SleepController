@@ -172,3 +172,23 @@ def test_ticks_are_counted_against_tonights_plan():
     rec = json.loads(c.execute("SELECT value FROM settings_kv WHERE key='autopilot_plans'"
                                ).fetchone()[0])[nd]
     assert rec["maint_ticks"] == 20                     # kept across a re-record
+
+
+def test_a_long_awakening_weighs_more_than_a_brief_one():
+    assert ap.awakening_weight(3) == 1.0
+    assert ap.awakening_weight(20) == 2.0
+    assert ap.awakening_weight(120) == ap.LONG_AWAKE_MAX
+    c = _conn()
+    c.execute("CREATE TABLE health_sleep (start TEXT, end TEXT, stage TEXT, source TEXT)")
+    c.execute("CREATE TABLE events (ts TEXT, code TEXT, data TEXT)")
+    t = datetime(2026, 12, 2, 23, 0)
+    for i in range(40):
+        c.execute("INSERT INTO health_sleep VALUES (?,?,?, 'Apple Watch')",
+                  (t.isoformat(), (t + timedelta(minutes=11)).isoformat(), "core"))
+        t += timedelta(minutes=11.25)
+    a = datetime(2026, 12, 3, 5, 0)                 # 35 min awake in the late phase
+    c.execute("INSERT INTO health_sleep VALUES (?,?, 'awake', 'Apple Watch')",
+              (a.isoformat(), (a + timedelta(minutes=35)).isoformat()))
+    rows = ap.score_night(c, "2026-12-02", {"offsets": ap.RESEARCH_PRESET, "context": "mild"})
+    by = {r[1]: r for r in rows}
+    assert by["late"][5] == 3.0

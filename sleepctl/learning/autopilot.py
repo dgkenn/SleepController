@@ -514,6 +514,17 @@ def _manual_changes(conn, lo: datetime, hi: datetime):
     return out
 
 
+#: Awakening weight by minutes awake: 1 up to SHORT_AWAKE_MIN, +1 per LONG_AWAKE_STEP_MIN more.
+SHORT_AWAKE_MIN = 5.0
+LONG_AWAKE_STEP_MIN = 15.0
+LONG_AWAKE_MAX = 3.0
+
+
+def awakening_weight(minutes_awake: float) -> float:
+    extra = max(0.0, float(minutes_awake) - SHORT_AWAKE_MIN) / LONG_AWAKE_STEP_MIN
+    return min(LONG_AWAKE_MAX, 1.0 + extra)
+
+
 def score_night(conn, night_date: str, plan_rec: dict,
                 lag_min: Optional[float] = None) -> Optional[list]:
     """Write the night's per-phase rows. Returns them, or None when the night has too little
@@ -538,7 +549,11 @@ def score_night(conn, night_date: str, plan_rec: dict,
             merged[-1] = (merged[-1][0], max(merged[-1][1], b))
         else:
             merged.append((a, b))
-    starts = [a for a, b in merged if (b - a).total_seconds() / 60.0 >= MIN_AWAKE_MIN]
+    # Each awakening counts by how long it kept him up: a brief one is 1, every further
+    # LONG_AWAKE_STEP_MIN awake adds 1 (up to LONG_AWAKE_MAX), so an hour lying awake weighs
+    # more than a turn-over he never remembers (what leaves him unrefreshed is time awake).
+    starts = [(a, awakening_weight((b - a).total_seconds() / 60.0)) for a, b in merged
+              if (b - a).total_seconds() / 60.0 >= MIN_AWAKE_MIN]
     manual = _manual_changes(conn, onset, final)
     # After a manual change the bed runs the sleeper's own temperature (held ~an hour), not the
     # phase's offset: that stretch is neither exposure nor outcome for the offset.
@@ -558,7 +573,7 @@ def score_night(conn, night_date: str, plan_rec: dict,
         # An awakening is the water's doing ~30 min earlier (the bed takes 10-15 min to reach
         # the skin): it counts against the phase that was running then.
         lag = timedelta(minutes=ATTRIBUTION_LAG_MIN if lag_min is None else float(lag_min))
-        n = sum(1 for t in starts if a <= t - lag < b and not in_hold(t))
+        n = round(sum(w for t, w in starts if a <= t - lag < b and not in_hold(t)), 2)
         mw = sum(1 for t, w in manual if a <= t < b and w)
         mc = sum(1 for t, w in manual if a <= t < b and not w)
         row = (night_date, p, float(offsets.get(p, 0.0)), plan_rec.get("context"), hrs, float(n),

@@ -113,6 +113,46 @@ def set_power(bridge_ip: str, token: str, ids, on: bool) -> bool:
     return ok
 
 
+#: Evening wind-down: warm (~2200 K) and about 30 % brightness.
+WIND_DOWN_STATE = {"bri": 76, "ct": 454}
+#: Night path light: the dimmest warm light.
+PATH_STATE = {"on": True, "bri": 1, "ct": 454}
+
+
+def _put_state(bridge_ip: str, token: str, targets, kind: str, state: dict) -> bool:
+    ok = False
+    for tid in _as_list(targets):
+        path = (f"http://{bridge_ip}/api/{token}/groups/{tid}/action" if kind == "group"
+                else f"http://{bridge_ip}/api/{token}/lights/{tid}/state")
+        try:
+            _req("PUT", path, state)
+            ok = True
+        except Exception:
+            continue
+    return ok
+
+
+def any_on(bridge_ip: str, token: str, targets, kind: str = "group") -> Optional[bool]:
+    """Is any of the targets on? None when the bridge cannot be read."""
+    seen = False
+    for tid in _as_list(targets):
+        try:
+            if kind == "group":
+                st = (_req("GET", f"http://{bridge_ip}/api/{token}/groups/{tid}") or {}).get(
+                    "state") or {}
+                on = bool(st.get("any_on"))
+            else:
+                st = (_req("GET", f"http://{bridge_ip}/api/{token}/lights/{tid}") or {}).get(
+                    "state") or {}
+                on = bool(st.get("on"))
+        except Exception:
+            continue
+        seen = True
+        if on:
+            return True
+    return False if seen else None
+
+
 class HueDawnDriver:
     """Throttled, best-effort driver the daemon calls each tick. Drives TWO roles:
       • the sunrise bulbs (room/group or individual) via a 0..1 ramp (``set_level``)
@@ -166,6 +206,35 @@ class HueDawnDriver:
         """Stop owning the room lights (after the wake turned them on): later level-0 calls no
         longer switch them off."""
         self._last = None
+
+    def wind_down(self, duration_s: float = 900.0) -> bool:
+        """Dim and warm the room lights over ``duration_s``. Sends no ``on``: lights that are
+        off stay off (the bridge refuses brightness for an off light)."""
+        if not self.targets:
+            return False
+        st = dict(WIND_DOWN_STATE, transitiontime=max(0, min(65535, int(duration_s * 10))))
+        return _put_state(self.bridge_ip, self.token, self.targets, self.kind, st)
+
+    def path_light(self, on: bool) -> bool:
+        """The night path light: on = the dimmest warm light, only when every target is off
+        (a light you put on is yours); off = only the light this driver turned on."""
+        if not self.targets:
+            return False
+        if on:
+            if getattr(self, "_path_on", False):
+                return True
+            if any_on(self.bridge_ip, self.token, self.targets, self.kind) is not False:
+                return False
+            if _put_state(self.bridge_ip, self.token, self.targets, self.kind,
+                          dict(PATH_STATE, transitiontime=10)):
+                self._path_on = True
+                return True
+            return False
+        if not getattr(self, "_path_on", False):
+            return False
+        self._path_on = False
+        return _put_state(self.bridge_ip, self.token, self.targets, self.kind,
+                          {"on": False, "transitiontime": 30})
 
     def set_therapy(self, on: bool) -> None:
         """Turn the bright therapy lamp on/off (only on a state change)."""

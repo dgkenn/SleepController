@@ -13,11 +13,12 @@ export default function CheckInCard({
   date: string | null;
   onDone?: () => void;
 }) {
-  const [rested, setRested] = useState(6);
+  const [rested, setRested] = useState<number | null>(null);
   const [grog, setGrog] = useState(3);
   const [energy, setEnergy] = useState(6);
-  const [awak, setAwak] = useState(1);
+  const [awak, setAwak] = useState<number | null>(null);
   const [onset, setOnset] = useState('normal');
+  const [more, setMore] = useState(false);
   const [factors, setFactors] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<CheckInResult | null>(null);
@@ -25,15 +26,17 @@ export default function CheckInCard({
   const toggle = (k: string) => setFactors((f) => ({ ...f, [k]: !f[k] }));
 
   const submit = async () => {
+    if (rested === null) return;
     setSubmitting(true);
     try {
       const res = await api.submitCheckin({
         date: date ?? undefined,
         rested,
-        grogginess: grog,
-        daytime_energy: energy,
-        awakenings_felt: awak,
-        onset_feel: onset,
+        // the detail sliders only count when opened: untouched defaults are not answers
+        grogginess: more ? grog : undefined,
+        daytime_energy: more ? energy : undefined,
+        awakenings_felt: awak ?? undefined,
+        onset_feel: more ? onset : undefined,
         factors,
       });
       setResult(res);
@@ -57,7 +60,7 @@ export default function CheckInCard({
           )}
         </div>
         <div className="flex items-center gap-3">
-          <Gauge label="You felt" value={rested * 10} />
+          <Gauge label="You felt" value={(rested ?? 0) * 10} />
           <Gauge label="Measured" value={score ?? 0} accent />
         </div>
         {result.insights?.map((t, i) => (
@@ -73,41 +76,39 @@ export default function CheckInCard({
   return (
     <div className="bg-surface-card rounded-2xl p-4 border border-brand/30 space-y-4">
       <div>
-        <p className="text-sm font-semibold text-white">How did you sleep?</p>
+        <p className="text-sm font-semibold text-white">How rested do you feel?</p>
         <p className="text-xs text-gray-500">
-          A 20-second check-in — it trains the model to your felt experience.
+          Three taps. It teaches the controller which nights actually feel good to you.
         </p>
       </div>
 
-      <Slider label="How rested do you feel?" value={rested} set={setRested} lowLabel="Wrecked" highLabel="Fully rested" />
-      <Slider label="Grogginess on waking" value={grog} set={setGrog} lowLabel="Sharp" highLabel="Very foggy" />
-      <Slider label="Expected daytime energy" value={energy} set={setEnergy} lowLabel="Drained" highLabel="Energised" />
-
-      <div>
-        <label className="block text-xs text-gray-500 mb-1.5">
-          Awakenings you remember: <span className="text-white font-medium">{awak}</span>
-        </label>
-        <input type="range" min={0} max={6} step={1} value={awak}
-          onChange={(e) => setAwak(parseInt(e.target.value))}
-          className="w-full accent-brand" />
+      <div className="grid grid-cols-5 gap-2">
+        {RESTED.map(([v, label]) => (
+          <button key={v} onClick={() => setRested(v)}
+            className={`py-2.5 rounded-xl text-xs font-medium min-h-[44px] ${
+              rested === v ? 'bg-brand text-surface' : 'bg-surface-raised border border-surface-border text-gray-400'
+            }`}>
+            {label}
+          </button>
+        ))}
       </div>
 
       <div>
-        <label className="block text-xs text-gray-500 mb-1.5">How fast did you fall asleep?</label>
-        <div className="grid grid-cols-3 gap-2">
-          {['quick', 'normal', 'slow'].map((o) => (
-            <button key={o} onClick={() => setOnset(o)}
-              className={`py-2 rounded-xl text-xs font-medium capitalize min-h-[40px] ${
-                onset === o ? 'bg-brand text-surface' : 'bg-surface-raised border border-surface-border text-gray-400'
+        <p className="text-xs text-gray-500 mb-1.5">Wake-ups you remember</p>
+        <div className="grid grid-cols-4 gap-2">
+          {[0, 1, 2, 3].map((v) => (
+            <button key={v} onClick={() => setAwak(v)}
+              className={`py-2 rounded-xl text-xs font-medium min-h-[40px] ${
+                awak === v ? 'bg-brand text-surface' : 'bg-surface-raised border border-surface-border text-gray-400'
               }`}>
-              {o}
+              {v === 3 ? '3+' : v}
             </button>
           ))}
         </div>
       </div>
 
       <div>
-        <label className="block text-xs text-gray-500 mb-1.5">Anything last night? (helps exclude off-nights)</label>
+        <p className="text-xs text-gray-500 mb-1.5">Anything last night? (optional)</p>
         <div className="flex flex-wrap gap-2">
           {[['caffeine', 'Caffeine late'], ['alcohol', 'Alcohol'], ['late_work', 'Late work'],
             ['stress', 'Stress'], ['illness', 'Illness'], ['travel', 'Travel']].map(([k, label]) => (
@@ -122,13 +123,39 @@ export default function CheckInCard({
         </div>
       </div>
 
-      <button onClick={submit} disabled={submitting}
+      {more ? (
+        <div className="space-y-4">
+          <Slider label="Grogginess on waking" value={grog} set={setGrog} lowLabel="Sharp" highLabel="Very foggy" />
+          <Slider label="Expected daytime energy" value={energy} set={setEnergy} lowLabel="Drained" highLabel="Energised" />
+          <div>
+            <label className="block text-xs text-gray-500 mb-1.5">How fast did you fall asleep?</label>
+            <div className="grid grid-cols-3 gap-2">
+              {['quick', 'normal', 'slow'].map((o) => (
+                <button key={o} onClick={() => setOnset(o)}
+                  className={`py-2 rounded-xl text-xs font-medium capitalize min-h-[40px] ${
+                    onset === o ? 'bg-brand text-surface' : 'bg-surface-raised border border-surface-border text-gray-400'
+                  }`}>
+                  {o}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <button onClick={() => setMore(true)} className="text-xs text-gray-500 underline">
+          More detail
+        </button>
+      )}
+
+      <button onClick={submit} disabled={submitting || rested === null}
         className="w-full py-3 rounded-xl bg-brand text-surface font-semibold active:scale-[0.98] transition disabled:opacity-50">
-        {submitting ? 'Saving…' : 'Submit check-in'}
+        {submitting ? 'Saving…' : 'Save'}
       </button>
     </div>
   );
 }
+
+const RESTED: [number, string][] = [[1, 'Wrecked'], [3, 'Tired'], [5, 'OK'], [7, 'Good'], [9, 'Great']];
 
 function Slider({ label, value, set, lowLabel, highLabel }: {
   label: string; value: number; set: (n: number) => void; lowLabel: string; highLabel: string;

@@ -135,3 +135,23 @@ def test_raw_processor_temperatures_and_movement():
 def test_implausible_temperatures_are_dropped():
     st = PodRawProcessor("right").ingest([{"type": "frzTemp", "right": 99999, "amb": -9999}])
     assert "water_f" not in st and "ambient_f" not in st
+
+
+def test_smart_wake_buzzes_now_and_skips_the_deadline_only_when_up():
+    c = Fake()
+    run = lambda coro: asyncio.new_event_loop().run_until_complete(coro)  # noqa: E731
+    deadline = (datetime.now() + timedelta(minutes=20)).strftime("%H:%M")
+    run(c.set_wake_alarm(SimpleNamespace(time=deadline, vibration_power=80)))
+    res = run(c.ring_now(80))
+    m, p, body = c.calls[-1]
+    assert (m, p) == ("POST", "/api/alarm") and body["vibrationIntensity"] == 80
+    assert res["orig"]["at"] and res["fire_unix"] <= datetime.now().timestamp()
+    # still asleep: the deadline stays armed as the backstop
+    assert run(c.restore_alarm(skip_today=False))["skip_next"] is False
+    assert c._alarm_fired_for is None
+    # up: today's deadline ring is skipped
+    out = run(c.restore_alarm(skip_today=True))
+    assert out["skip_next"] is True and c._alarm_fired_for == c._alarm["at"]
+    # after a restart: the held alarm comes back from the persisted copy
+    d = Fake()
+    assert run(d.restore_alarm(skip_today=True, orig=res["orig"]))["skip_next"] is True

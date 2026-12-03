@@ -1,0 +1,160 @@
+"""Personal sleep disruptors: what goes with YOUR worse nights.
+
+Population advice (no caffeine after noon, keep the room cool) may or may not apply to one
+person. This compares nights with and without each candidate factor, on outcomes measured by the
+Watch (time awake after sleep onset, awakenings, lowest heart rate, HRV) and how rested you felt:
+
+* from the morning check-in chips: caffeine late, alcohol, late work, stress, illness, travel;
+* measured: a late sleep onset (an hour past your usual), a short night before, a warm room
+  (warmer than your median), a weekend night, a work night.
+
+A permutation test (shuffle the labels, how often is the difference as large?) keeps the small
+samples honest, and a factor needs ``MIN_EACH`` nights on each side before it is judged. These
+are associations: a factor can travel with the real cause (alcohol with late nights). Private.
+"""
+
+from __future__ import annotations
+
+import random
+import statistics
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
+
+MIN_EACH = 3
+PERMUTATIONS = 2000
+#: outcome column: (label, +1 if higher is better, unit)
+OUTCOMES = {
+    "waso_min": ("time awake", -1, "min"),
+    "wake_events": ("awakenings", -1, ""),
+    "hr_min": ("lowest heart rate", -1, "bpm"),
+    "hrv_mean": ("HRV", +1, "ms"),
+    "rested": ("how rested you felt", +1, "/10"),
+}
+LABELS = {
+    "caffeine": "Caffeine late", "alcohol": "Alcohol", "late_night_work": "Late work",
+    "stress": "Stress", "illness": "Illness", "travel": "Travel",
+    "late_onset": "Asleep an hour later than usual", "short_before": "Short night before",
+    "warm_room": "Warmer room", "weekend": "Weekend night", "work_night": "Work night",
+}
+
+
+def _rows(conn) -> List[dict]:
+    from sleepctl.learning import recovery
+    recovery.ensure_schema(conn)
+    try:
+        ref = conn.execute("SELECT date, waso_min, wake_events, hr_min, hrv_mean, "
+                           "total_sleep_min FROM night_reference ORDER BY date").fetchall()
+    except Exception:
+        return []
+    ctx: Dict[str, dict] = {}
+    try:
+        for r in conn.execute("SELECT date, caffeine, alcohol, late_night_work, stress, illness, "
+                              "travel, subjective_quality, night_type FROM context").fetchall():
+            ctx[str(r[0])] = {"caffeine": r[1], "alcohol": r[2], "late_night_work": r[3],
+                              "stress": None if r[4] is None else int(float(r[4]) >= 7),
+                              "illness": r[5], "travel": r[6], "rested": r[7],
+                              "night_type": r[8]}
+    except Exception:
+        pass
+    rows = []
+    for date, waso, wakes, hr, hrv, tst in ref:
+        c = ctx.get(str(date), {})
+        rows.append({"date": str(date), "waso_min": waso, "wake_events": wakes, "hr_min": hr,
+                     "hrv_mean": hrv, "tst": tst, "rested": c.get("rested"),
+                     **{k: c.get(k) for k in ("caffeine", "alcohol", "late_night_work", "stress",
+                                              "illness", "travel")},
+                     "work_night": None if c.get("night_type") is None
+                     else int(c.get("night_type") in ("work", "constrained", "short")),
+                     "weekend": int(datetime.fromisoformat(str(date)).weekday() in (4, 5))})
+    _measured(conn, rows)
+    return rows
+
+
+def _measured(conn, rows: List[dict]) -> None:
+    """Late onset, short night before, warm room."""
+    by = {r["date"]: r for r in rows}
+    onsets: Dict[str, float] = {}
+    rooms: Dict[str, float] = {}
+    try:
+        for nd, mn, room in conn.execute(
+                "SELECT night_date, MIN(CASE WHEN stage IN ('light','deep','rem','core') "
+                "THEN COALESCE(sample_ts, ts) END), AVG(room_temp_f) FROM raw_samples "
+                "WHERE night_date IS NOT NULL GROUP BY night_date").fetchall():
+            if mn:
+                d = datetime.fromisoformat(str(mn))
+                onsets[str(nd)] = ((d.hour * 60 + d.minute) - 18 * 60) % 1440
+            if room is not None:
+                rooms[str(nd)] = float(room)
+    except Exception:
+        pass
+    usual = statistics.median(onsets.values()) if len(onsets) >= 5 else None
+    room_mid = statistics.median(rooms.values()) if len(rooms) >= 5 else None
+    for r in rows:
+        o = onsets.get(r["date"])
+        r["late_onset"] = None if usual is None or o is None else int(o >= usual + 60)
+        rm = rooms.get(r["date"])
+        r["warm_room"] = None if room_mid is None or rm is None else int(rm > room_mid + 0.5)
+        prev = by.get((datetime.fromisoformat(r["date"]) - timedelta(days=1)).date().isoformat())
+        r["short_before"] = (None if not prev or prev.get("tst") is None
+                             else int(prev["tst"] < 390))
+
+
+def permutation_p(a: List[float], b: List[float], n: int = PERMUTATIONS,
+                  seed: int = 7) -> float:
+    """Two-sided: how often a random split differs in mean by at least the observed amount."""
+    obs = abs(statistics.fmean(a) - statistics.fmean(b))
+    pool = list(a) + list(b)
+    rng = random.Random(seed)
+    k = len(a)
+    hits = 0
+    for _ in range(n):
+        rng.shuffle(pool)
+        if abs(statistics.fmean(pool[:k]) - statistics.fmean(pool[k:])) >= obs - 1e-12:
+            hits += 1
+    return (hits + 1) / (n + 1)
+
+
+def analyse(conn) -> dict:
+    rows = _rows(conn)
+    out = {"nights": len(rows), "min_each": MIN_EACH, "factors": [], "not_enough": []}
+    for f, label in LABELS.items():
+        yes = [r for r in rows if r.get(f) == 1 or r.get(f) is True]
+        no = [r for r in rows if r.get(f) in (0, False)]
+        if len(yes) < MIN_EACH or len(no) < MIN_EACH:
+            out["not_enough"].append({"factor": f, "label": label, "with": len(yes),
+                                      "without": len(no)})
+            continue
+        effects = []
+        for col, (olabel, good, unit) in OUTCOMES.items():
+            a = [float(r[col]) for r in yes if r.get(col) is not None]
+            b = [float(r[col]) for r in no if r.get(col) is not None]
+            if len(a) < MIN_EACH or len(b) < MIN_EACH:
+                continue
+            diff = statistics.fmean(a) - statistics.fmean(b)
+            p = permutation_p(a, b)
+            effects.append({"outcome": col, "label": olabel, "unit": unit,
+                            "with": round(statistics.fmean(a), 1),
+                            "without": round(statistics.fmean(b), 1),
+                            "diff": round(diff, 1), "p": round(p, 3),
+                            "worse": (diff * good) < 0,
+                            "verdict": "likely" if p < 0.05 else "possible" if p < 0.2
+                            else "no clear link"})
+        if not effects:
+            continue
+        top = min(effects, key=lambda e: e["p"])
+        out["factors"].append({"factor": f, "label": label, "with": len(yes),
+                               "without": len(no), "effects": effects,
+                               "headline": _headline(label, top)})
+    out["factors"].sort(key=lambda x: min(e["p"] for e in x["effects"]))
+    return out
+
+
+def _headline(label: str, e: dict) -> Optional[str]:
+    if e["verdict"] == "no clear link":
+        return None
+    word = "worse" if e["worse"] else "better"
+    return (f"{label}: {e['label']} {e['with']}{e['unit']} vs {e['without']}{e['unit']} "
+            f"({e['verdict']}; {word})")
+
+
+__all__ = ["analyse", "permutation_p"]

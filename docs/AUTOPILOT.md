@@ -18,6 +18,7 @@ The first three nights run the preset exactly. After that, every morning:
 1. **Score the night by phase.**
    - Awakenings come from Apple's awake segments when Apple has staged the night, otherwise from our detector, and must be at least 2 min long.
    - Each awakening is charged to the phase that was running ~26 min earlier, because the water takes that long to act (see below).
+   - Each awakening is weighted by how long it kept you up: 1 for a brief one (up to 5 min awake), +1 for every further 15 min, at most 3. An hour lying awake costs more than a turn-over you never remember, since time awake is what leaves you unrefreshed.
    - A manual change to the dial counts as two awakenings. It also counts as **direction**: turning it warmer rules against every colder offset for that phase, and cooler the opposite.
    - The hour after a manual change is left out, because the bed was running your temperature, not the plan's.
 2. **Fit one curve per phase.**

@@ -879,6 +879,8 @@ export interface HueConfig {
   target_ids: string[];
   therapy_ids: string[];
   kind: string;
+  wind_down?: boolean;
+  path_light?: boolean;
   paired: boolean;
 }
 

@@ -389,6 +389,34 @@ class FreeSleepClient:
                 _LOGGER.warning("free-sleep alarm failed: %r", exc)
                 self._alarm_fired_for = None      # retry next tick
 
+    async def ring_now(self, vibration_power: int, lead_s: int = 45) -> dict:
+        """The smart-wake buzz, now (the cloud client moves its alarm a minute ahead; here the
+        Pod vibrates on request). The deadline alarm stays held as the backstop."""
+        power = max(1, min(100, int(vibration_power)))
+        await self._post("/api/alarm", {"side": self.side, "vibrationIntensity": power,
+                                        "vibrationPattern": "rise", "duration": 120,
+                                        "force": True})
+        now = datetime.now()
+        return {"fire": now.isoformat(timespec="seconds"), "fire_unix": now.timestamp(),
+                "orig": dict(self._alarm or {})}
+
+    async def restore_alarm(self, skip_today: bool = True, orig: Optional[dict] = None) -> dict:
+        """After a smart-wake buzz: when the sleeper is up, today's deadline ring is skipped;
+        still asleep, it stays armed as the backstop."""
+        a = self._alarm or (dict(orig) if orig and orig.get("at") else None)
+        if a and not self._alarm:
+            self._alarm = a
+        skip = False
+        if a and skip_today:
+            try:
+                ahead = datetime.fromisoformat(a["at"]) > datetime.now()
+            except Exception:
+                ahead = False
+            if ahead:
+                self._alarm_fired_for = a["at"]
+                skip = True
+        return {"time": (a or {}).get("at", "")[11:16] or None, "skip_next": skip}
+
     async def fetch_night_summary(self, date: str) -> NightSummary:    # pragma: no cover
         return NightSummary(date=date)
 
