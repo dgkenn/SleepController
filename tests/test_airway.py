@@ -214,3 +214,28 @@ def test_a_session_far_longer_than_a_night_has_no_onset_latency(repo):
                       bedtime=datetime(2026, 12, 2, 22, 44), wake_time=datetime(2026, 12, 3, 8, 24))
     out = recovery.watch_measured_nights(repo.conn, [long, ok], add_missing=False)
     assert out[0].sleep_onset_latency_min is None and out[1].sleep_onset_latency_min == 8.1
+
+
+def test_stored_session_times_as_text_are_read_too(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    n = NightSummary(date="2026-12-01", total_sleep_min=564.0, sleep_onset_latency_min=77.8,
+                     bedtime="2026-12-01T20:28:41", wake_time="2026-12-02T07:45:41")
+    assert recovery.watch_measured_nights(repo.conn, [n], add_missing=False)[0] \
+        .sleep_onset_latency_min is None
+
+
+
+def test_a_long_session_stays_without_latency_even_with_apple_in_bed(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    _night(repo, "2026-12-01")
+    t = datetime.fromisoformat("2026-12-01").replace(hour=20, minute=28)
+    repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
+                      (_u(t), _u(t + timedelta(hours=11)), "in_bed", "Apple Watch", "x"))
+    repo.conn.commit()
+    recovery.build(repo.conn)
+    n = NightSummary(date="2026-12-01", total_sleep_min=564.0, sleep_onset_latency_min=77.8,
+                     bedtime=datetime(2026, 12, 1, 20, 28), wake_time=datetime(2026, 12, 2, 7, 45))
+    assert recovery.watch_measured_nights(repo.conn, [n], add_missing=False)[0] \
+        .sleep_onset_latency_min is None

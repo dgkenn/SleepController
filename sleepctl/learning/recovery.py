@@ -357,6 +357,8 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
         if (dataclasses.is_dataclass(n) and bt is not None and wt is not None
                 and getattr(n, "sleep_onset_latency_min", None) is not None):
             try:
+                bt = bt if isinstance(bt, datetime) else datetime.fromisoformat(str(bt))
+                wt = wt if isinstance(wt, datetime) else datetime.fromisoformat(str(wt))
                 if (wt - bt).total_seconds() > MAX_SESSION_H * 3600:
                     n = dataclasses.replace(n, sleep_onset_latency_min=None)
             except Exception:
@@ -365,7 +367,7 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
         if v is not None and dataclasses.is_dataclass(n):
             changes = {"total_sleep_min": float(v)}
             lat = _apple_onset_latency(conn, str(n.date))
-            if lat is not None:
+            if lat is not None and getattr(n, "sleep_onset_latency_min", 0) is not None:
                 # the controller's own latency counted a long evening session (2026-12-01:
                 # ~80 min) where the Watch had ~15 min from lying down to asleep
                 changes["sleep_onset_latency_min"] = lat
