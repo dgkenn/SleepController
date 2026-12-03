@@ -41,11 +41,15 @@ export default function WakeTimePicker({
 }: WakeTimePickerProps) {
   const [testMsg, setTestMsg] = useState('');
   const [testing, setTesting] = useState(false);
-  const runTest = async () => {
+  const runTest = async (lightsOnly = false) => {
     setTesting(true);
     try {
-      await api.wakeTest();
-      setTestMsg('Sent: lights and lamp on now, the bed vibrates in about a minute and stops a couple of minutes later.');
+      await api.wakeTest(lightsOnly ? { vibration: false, lamp: false } : undefined);
+      setTestMsg(
+        lightsOnly
+          ? 'Sent: the room lights start at their dimmest and brighten to full over 3 minutes.'
+          : 'Sent: the room lights start a 3-minute sunrise and the lamp comes on now; the bed vibrates in about a minute.'
+      );
     } catch {
       setTestMsg('Could not reach the computer that runs the bed.');
     } finally {
@@ -207,13 +211,24 @@ export default function WakeTimePicker({
         </p>
       )}
 
-      <button
-        onClick={runTest}
-        disabled={testing || disabled}
-        className="text-xs px-3 py-2 rounded-lg font-medium bg-surface-card text-gray-200 border border-surface-border disabled:opacity-50"
-      >
-        {testing ? 'Sending…' : 'Test the wake now'}
-      </button>
+      <div className="flex flex-wrap gap-2">
+        <button
+          onClick={() => runTest(false)}
+          disabled={testing || disabled}
+          className="text-xs px-3 py-2 rounded-lg font-medium bg-surface-card text-gray-200 border border-surface-border disabled:opacity-50"
+        >
+          {testing ? 'Sending…' : 'Test the wake now'}
+        </button>
+        {status?.room_lights && (
+          <button
+            onClick={() => runTest(true)}
+            disabled={testing || disabled}
+            className="text-xs px-3 py-2 rounded-lg font-medium bg-surface-card text-gray-200 border border-surface-border disabled:opacity-50"
+          >
+            Test the sunrise only
+          </button>
+        )}
+      </div>
       {testMsg && <p className="text-[11px] text-gray-400">{testMsg}</p>}
     </div>
   );

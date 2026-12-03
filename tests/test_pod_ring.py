@@ -99,3 +99,18 @@ def test_hue_never_switches_off_lights_it_did_not_turn_on(monkeypatch):
     d.release()
     d.set_level(0.0)                  # after the wake: left on
     assert sent == [0.4, 0.0, 1.0]
+
+
+def test_the_sunrise_starts_at_the_dimmest_warm_light_and_the_bridge_fades_it(monkeypatch):
+    import sleepctl.adapters.hue as hue
+    sent = []
+    monkeypatch.setattr(hue, "_req", lambda m, url, body=None, timeout=4.0: sent.append(body))
+    monkeypatch.setattr(hue.time, "sleep", lambda s: None)
+    d = HueDawnDriver("1.2.3.4", "tok", ["1"])
+    assert d.sunrise(600.0)
+    first, second = sent
+    assert first["on"] and first["bri"] == 1 and first["ct"] >= 450 and first["transitiontime"] == 0
+    assert second["bri"] == 254 and second["ct"] == 250 and second["transitiontime"] == 6000
+    d.release()
+    d.set_level(0.0)                    # after the wake the lights are the user's
+    assert len(sent) == 2

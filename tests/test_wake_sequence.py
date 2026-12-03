@@ -139,8 +139,9 @@ def test_without_hue_configured_the_wake_still_works_silently():
 
 # ------------------------------------------------------------------ the daemon's hand-off
 def test_the_daemon_drives_hue_from_the_wake_action():
-    """The bulbs follow light_level and the therapy lamp follows should_wake. Pinned against the
-    source because reproducing it needs a live daemon + bridge."""
+    """The bulbs run the sunrise at the wake moment (2026-12-03: no light before the wake) and
+    the therapy lamp follows should_wake. Pinned against the source because reproducing it
+    needs a live daemon + bridge (the behaviour itself: dashboard tests test_smart_wake_ring)."""
     from pathlib import Path
 
     src = (Path(__file__).resolve().parent.parent
@@ -148,7 +149,7 @@ def test_the_daemon_drives_hue_from_the_wake_action():
     i = src.index("def _drive_dawn")
     j = src.find("\n    def ", i + 1)
     block = src[i:j if j > 0 else None]              # the whole method, however it grows
-    assert "light_level" in block, "the sunrise ramp must drive the bulb level"
+    assert "_start_sunrise" in block, "the wake moment must start the room's sunrise"
     assert "should_wake" in block, "the therapy lamp must fire on the wake signal"
     assert "set_level(0.0)" in block, "outside the window everything must be turned OFF"
 

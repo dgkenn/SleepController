@@ -1354,7 +1354,10 @@ class LiveDashboardDaemon:
                     self._apply_autopilot()
                     self._log(f"autopilot {'on' if self._autopilot_on() else 'off'} (dashboard)")
                 elif t == "wake_test":
-                    await self._wake_test(p.get("vibration_power"))
+                    await self._wake_test(p.get("vibration_power"),
+                                          vibration=bool(p.get("vibration", True)),
+                                          lamp_on=bool(p.get("lamp", True)),
+                                          hue=bool(p.get("hue", True)))
                 elif t == "induce_sleep":
                     self._start_induce()
                 elif t == "start_nap":
@@ -3259,19 +3262,42 @@ class LiveDashboardDaemon:
                              or (self.hue_driver and self.hue_driver.therapy_ids)),
                 "last": getattr(self, "_smart_wake_last", None)}
 
-    async def _wake_test(self, power=None) -> None:
-        """The whole wake sequence now: bed vibration (RISE), room lights full, therapy lamp."""
-        p = int(power or (self.wake or {}).get("vibration_power") or 60)
-        rang = await self._ring_pod_now(p, "wake test", min_hold_min=2.0)
-        lit = False
-        if self.hue_driver:
+    def _start_sunrise(self, duration_s: float) -> None:
+        """Run the Hue sunrise off the control loop (two bridge requests, ~0.5 s apart); fall
+        back to full light if the sunrise request fails."""
+        drv = self.hue_driver
+        if drv is None:
+            return
+
+        def _run():
             try:
-                self.hue_driver.set_level(1.0)
-                self.hue_driver.release()
-                lit = True
+                if not drv.sunrise(duration_s):
+                    drv.set_level(1.0)
             except Exception as exc:
-                self._log(f"hue wake test skipped: {exc}")
-        lamp = self._start_light_dose("wake test", minutes=5, manual=True)
+                self._log(f"hue sunrise skipped: {exc}")
+                try:
+                    drv.set_level(1.0)
+                except Exception:
+                    pass
+            finally:
+                drv.release()
+        threading.Thread(target=_run, name="hue-sunrise", daemon=True).start()
+        self._log(f"room lights: sunrise over {duration_s / 60:.0f} min")
+
+    async def _wake_test(self, power=None, vibration: bool = True, lamp_on: bool = True,
+                         hue: bool = True) -> None:
+        """The wake sequence now: bed vibration (RISE), the room's sunrise, the therapy lamp --
+        each can be left out (the room-lights test runs the sunrise alone)."""
+        rang = False
+        if vibration:
+            p = int(power or (self.wake or {}).get("vibration_power") or 60)
+            rang = await self._ring_pod_now(p, "wake test", min_hold_min=2.0)
+        lit = False
+        if hue and self.hue_driver:
+            # The same sunrise as a real wake, shortened to 3 minutes so it can be watched.
+            self._start_sunrise(180.0)
+            lit = True
+        lamp = self._start_light_dose("wake test", minutes=5, manual=True) if lamp_on else False
         self._log(f"wake test: vibration {'set' if rang else 'NOT set'}, room lights "
                   f"{'on' if lit else 'not configured'}, lamp {'on' if lamp else 'not configured'}")
         self._emit_event("wake", "info", "wake_test", "Wake test run.",
@@ -3304,17 +3330,17 @@ class LiveDashboardDaemon:
                     self.hue_driver.set_level(0.0)
                     self.hue_driver.set_therapy(dose)
                 elif should and getattr(self, "_hue_woke_for", None) != key:
-                    # The wake moment: every light in the room to full, once, then left alone
-                    # (on until you turn them off).
+                    # The wake moment: the room's sunrise -- the dimmest warm light, fading to
+                    # full daylight over wake_sunrise_min (the bridge runs the fade) -- once,
+                    # then left on until you turn the lights off.
                     self._hue_woke_for = key
-                    self.hue_driver.set_level(1.0)
-                    self.hue_driver.release()
+                    self._start_sunrise(60.0 * float(
+                        getattr(self.cfg.tunables, "wake_sunrise_min", 10.0) or 10.0))
                     self.hue_driver.set_therapy(True)
-                elif getattr(self, "_hue_woke_for", None) == key:
-                    self.hue_driver.set_therapy(should or dose)
                 else:
-                    self.hue_driver.set_level(float(la.get("light_level", 0.0)))  # sunrise ramp
-                    self.hue_driver.set_therapy(should or dose)                   # therapy at wake
+                    # Before the wake the room lights stay as they are (no light before the
+                    # wake moment), and after it they are the user's.
+                    self.hue_driver.set_therapy(should or dose)
         except Exception as exc:
             self._log(f"hue drive skipped: {exc}")
         try:

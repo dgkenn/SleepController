@@ -4,6 +4,7 @@ bed exit (or after the hold), lights the room fully at the wake and leaves it li
 from __future__ import annotations
 
 import asyncio
+import threading
 import os
 import sys
 from datetime import datetime, timedelta
@@ -128,7 +129,8 @@ def test_app_alarm_is_not_re_adopted_while_our_ring_is_out():
 
 class _Hue:
     def __init__(self):
-        self.levels, self.therapy, self.released = [], [], 0
+        self.levels, self.therapy, self.released, self.sunrises = [], [], 0, []
+        self.done = threading.Event()
 
     def set_level(self, v):
         self.levels.append(v)
@@ -136,21 +138,27 @@ class _Hue:
     def set_therapy(self, on):
         self.therapy.append(on)
 
+    def sunrise(self, duration_s):
+        self.sunrises.append(duration_s)
+        return True
+
     def release(self):
         self.released += 1
+        self.done.set()
 
 
-def test_the_wake_lights_the_whole_room_fully_and_leaves_it_on():
+def test_the_wake_runs_the_room_sunrise_once_and_leaves_it_on():
     d, _ = _daemon()
     d.hue_driver = _Hue()
     deadline = datetime.now() + timedelta(minutes=20)
     d._drive_dawn(_decision(False, deadline, "dawn"))
+    assert d.hue_driver.levels == [] and d.hue_driver.sunrises == []   # no light before the wake
     d._drive_dawn(_decision(True, deadline))
-    assert d.hue_driver.levels[-1] == 1.0 and d.hue_driver.released == 1
+    assert d.hue_driver.done.wait(2)
+    assert d.hue_driver.sunrises == [600.0] and d.hue_driver.released == 1
     assert d.hue_driver.therapy[-1] is True
-    n = len(d.hue_driver.levels)
     d._drive_dawn(_decision(True, deadline, "done"))
-    assert len(d.hue_driver.levels) == n              # no further level writes after the wake
+    assert d.hue_driver.sunrises == [600.0] and d.hue_driver.levels == []   # left alone after
 
 
 def test_wake_test_command_runs_the_whole_sequence():
@@ -159,5 +167,21 @@ def test_wake_test_command_runs_the_whole_sequence():
     bridge.enqueue_command(d.repo.conn, "wake_test", {})
     _run(d._apply_commands())
     assert calls and calls[0][0] == "ring"
-    assert d.hue_driver.levels[-1] == 1.0
+    assert d.hue_driver.done.wait(2) and d.hue_driver.sunrises == [180.0]
     assert d._pod_ring_state()["min_hold_min"] == 2.0
+
+
+def test_the_sunrise_only_test_leaves_the_bed_and_the_lamp_alone():
+    d, calls = _daemon()
+    d.hue_driver = _Hue()
+    bridge.enqueue_command(d.repo.conn, "wake_test", {"vibration": False, "lamp": False})
+    _run(d._apply_commands())
+    assert calls == []                                  # no vibration
+    assert d.hue_driver.done.wait(2) and d.hue_driver.sunrises == [180.0]
+    assert d.hue_driver.therapy == []                   # no lamp
+    assert d._pod_ring_state() is None
+
+
+def test_the_wake_test_endpoint_passes_the_parts(auth_client):
+    r = auth_client.post("/wake/test", json={"vibration": False, "lamp": False})
+    assert r.status_code == 200 and r.json()["queued"] == "wake_test"

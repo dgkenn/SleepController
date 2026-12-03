@@ -1181,7 +1181,8 @@ export const api = {
     }),
   autopilotSet: (enabled: boolean) =>
     apiFetch<{ queued: string }>('/api/autopilot', { method: 'POST', body: JSON.stringify({ enabled }) }),
-  wakeTest: () => apiFetch<{ queued: string }>('/api/wake/test', { method: 'POST' }),
+  wakeTest: (opts?: { vibration?: boolean; lamp?: boolean; hue?: boolean }) =>
+    apiFetch<{ queued: string }>('/api/wake/test', { method: 'POST', body: JSON.stringify(opts ?? {}) }),
   wakeLight: (on: boolean, minutes?: number) =>
     apiFetch<{ queued: string }>('/api/wake/light', {
       method: 'POST',

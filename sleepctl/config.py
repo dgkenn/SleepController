@@ -72,6 +72,9 @@ class Tunables:
     # fixed 30 min (6:00 -> 5:30-6:00); the learned per-night window does not shrink it. Heavy
     # sleep debt still narrows it (WakeConfig.debt_window_shrink).
     smart_wake_window_min: int = 30
+    #: At the wake moment the room's Hue lights run a sunrise: the dimmest warm light, fading
+    #: to full daylight over this many minutes (the bridge runs the fade), then left on.
+    wake_sunrise_min: float = 10.0
     # ...and how long AFTER the required wake time the window stays open. Without this bound the
     # window never closed: `now >= required_wake - wake_window_min` is true for the rest of the
     # day, WAKE_WINDOW is written to hold "until the user leaves the bed", and a bed exit needs

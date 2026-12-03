@@ -497,12 +497,21 @@ def autopilot_toggle(body: AutopilotBody, repo=Depends(repo_dep), user: str = Au
     return _enqueue(repo, "autopilot", {"enabled": body.enabled})
 
 
+class WakeTestBody(BaseModel):
+    vibration: bool = True
+    lamp: bool = True
+    hue: bool = True
+
+
 @app.post("/wake/test")
-def wake_test(repo=Depends(repo_dep), user: str = AuthDep):
+def wake_test(body: WakeTestBody | None = None, repo=Depends(repo_dep), user: str = AuthDep):
     """Run the whole smart-wake sequence now: the bed vibrates (the app's pattern, RISE starts
-    gentle and builds) about a minute later, every Hue light in the room goes to full, and the
-    therapy lamp comes on for 5 minutes. The alarm is put back after about 2 minutes."""
-    return _enqueue(repo, "wake_test")
+    gentle and builds) about a minute later, the room lights run a 3-minute sunrise, and the
+    therapy lamp comes on for 5 minutes. The alarm is put back after about 2 minutes. Each
+    part can be left out (``{"vibration": false, "lamp": false}`` = the room-lights sunrise
+    alone, 3 minutes)."""
+    b = body or WakeTestBody()
+    return _enqueue(repo, "wake_test", {"vibration": b.vibration, "lamp": b.lamp, "hue": b.hue})
 
 
 @app.post("/wake/light/pair")

@@ -12,6 +12,7 @@ best-effort: if the bridge is unreachable the alarm's thermal + vibration channe
 
 from __future__ import annotations
 
+import time
 import json
 import urllib.request
 from typing import Optional
@@ -85,6 +86,8 @@ def apply(bridge_ip: str, token: str, targets, level: float,
     """Push a sunrise level to one or more lights, or a room/group (one call lights everything in
     it). ``targets`` is a single id or a list. Returns True if any push succeeded (best-effort)."""
     state = sunrise_state(level, transition_s)
+    # Hue's transitiontime is in tenths of a second, at most 65535 (~109 min).
+    state["transitiontime"] = max(0, min(65535, int(state.get("transitiontime", 0))))
     ok = False
     for tid in _as_list(targets):
         path = (f"http://{bridge_ip}/api/{token}/groups/{tid}/action" if kind == "group"
@@ -140,6 +143,24 @@ class HueDawnDriver:
             return
         if apply(self.bridge_ip, self.token, self.targets, level, self.kind):
             self._last = level
+
+    #: The dimmest the bulbs go (Hue bri 1 of 254), warm.
+    SUNRISE_START = 1.0 / 254.0
+
+    def sunrise(self, duration_s: float = 600.0) -> bool:
+        """The wake sunrise: snap to the dimmest warm light, then let the BRIDGE fade to full,
+        cool-white daylight over ``duration_s``. The bridge runs the transition itself, so it
+        is smooth and needs no ticking. Blocks ~0.5 s (two requests); call it off the loop."""
+        if not self.targets:
+            return False
+        ok = apply(self.bridge_ip, self.token, self.targets, self.SUNRISE_START, self.kind,
+                   transition_s=0.0)
+        time.sleep(0.5)
+        ok = apply(self.bridge_ip, self.token, self.targets, 1.0, self.kind,
+                   transition_s=float(duration_s)) or ok
+        if ok:
+            self._last = 1.0
+        return ok
 
     def release(self) -> None:
         """Stop owning the room lights (after the wake turned them on): later level-0 calls no
