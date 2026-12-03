@@ -192,3 +192,30 @@ def test_a_long_awakening_weighs_more_than_a_brief_one():
     rows = ap.score_night(c, "2026-12-02", {"offsets": ap.RESEARCH_PRESET, "context": "mild"})
     by = {r[1]: r for r in rows}
     assert by["late"][5] == 3.0
+
+
+def test_history_is_rescored_once_on_the_new_scale_and_seeds_are_scaled():
+    c = _conn()
+    c.execute("CREATE TABLE health_sleep (start TEXT, end TEXT, stage TEXT, source TEXT)")
+    c.execute("CREATE TABLE events (ts TEXT, code TEXT, data TEXT)")
+    # an old night (beyond the rescore window) scored on the old scale
+    nd = (datetime.now() - timedelta(days=40)).date().isoformat()
+    _row(c, nd, "late", 1.0, 3.0, 1)
+    c.execute("INSERT INTO settings_kv VALUES ('autopilot_plans', ?)",
+              (json.dumps({nd: {"offsets": ap.RESEARCH_PRESET, "context": "mild"}}),))
+    calls = []
+    real = ap.score_night
+    ap.score_night = lambda conn, n, rec, lag_min=None: calls.append(n) or None
+    try:
+        ap.update(c)
+        ap.update(c)
+    finally:
+        ap.score_night = real
+    assert calls == [nd]                                  # once, then the marker holds
+    # seeds: a count times your average awakening weight
+    t = datetime.now() - timedelta(days=3)
+    for i in range(12):
+        a = t + timedelta(hours=i)
+        c.execute("INSERT INTO health_sleep VALUES (?,?, 'awake', 'Apple Watch')",
+                  (a.isoformat(), (a + timedelta(minutes=20)).isoformat()))
+    assert ap.typical_awakening_weight(c) == 2.0

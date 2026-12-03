@@ -46,3 +46,11 @@ def test_time_awake_tracks_feeling_rested_and_deep_does_not():
 def test_spearman_handles_ties():
     assert abs(felt.spearman([1, 2, 2, 3], [1, 2, 2, 3]) - 1.0) < 1e-9
     assert felt.spearman([1, 1, 1], [1, 2, 3]) is None
+
+
+def test_a_resubmitted_check_in_keeps_earlier_answers():
+    c = _conn()
+    c.execute("INSERT INTO context VALUES ('2026-11-01', 7, NULL)")
+    felt.remember_extra(c, "2026-11-01", awakenings_felt=2, onset_feel="slow")
+    felt.remember_extra(c, "2026-11-01", awakenings_felt=None, onset_feel=None)
+    assert felt.ratings(c)["2026-11-01"]["awakenings_felt"] == 2

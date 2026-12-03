@@ -50,6 +50,10 @@ the debt (repaid over a week, at most an hour a night).
 
 - **Wind-down**: at "lights down" (an hour before tonight's in-bed time), lights that are on fade
   to warm and dim over 15 min. Lights that are off stay off. Once an evening; not once asleep.
-- **Path light**: after falling asleep, two absent bed readings in a row turn on the dimmest warm
-  light, only if the room is dark. Off a minute after you are back in bed, or after 20 min. In
-  the wake window it is left to the sunrise.
+- **Path light**: after falling asleep, two absent bed readings in a row light the room's
+  dimmable bulbs at the dimmest warm setting, only if they are all off. Never the therapy lamp
+  or an on/off plug (a room's members are lit one by one, not the group). Off a minute after you
+  are back in bed or after 20 min, and then not again until you have been back in bed. A bulb
+  you turned up since is left on. Which bulbs it lit is kept in `settings_kv[path_light_state]`,
+  so a restart, a Hue change or switching the feature off still turns them off. At the wake the
+  sunrise takes the bulbs over. Its log lines are kept out of the public health snapshot.

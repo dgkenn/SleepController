@@ -150,3 +150,9 @@ def test_sleep_debt_counts_only_the_last_14_days():
     assert chronic_shortfall(old + recent)["n_nights"] == 2
     # undated summaries (older callers, tests) are all kept
     assert sleep_debt_min([N(total_sleep_min=420)] * 3) > 0
+
+
+def test_wake_times_near_noon_average_sensibly():
+    assert airway._clock_mean(["2026-11-01T11:50", "2026-11-02T12:10", "2026-11-03T11:55"]) == "11:58"
+    assert airway._clock_sd_min(["2026-11-01T11:50", "2026-11-02T12:10", "2026-11-03T11:55"]) < 15
+    assert airway._clock_mean(["2026-11-01T23:30", "2026-11-02T00:30"]) == "00:00"

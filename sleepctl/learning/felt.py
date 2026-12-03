@@ -96,7 +96,10 @@ def remember_extra(conn, date: str, awakenings_felt=None, onset_feel=None) -> No
         extra = json.loads(row[0]) if row and row[0] else {}
     except Exception:
         extra = {}
-    extra[str(date)] = {"awakenings_felt": awakenings_felt, "onset_feel": onset_feel}
+    prev = extra.get(str(date)) or {}
+    new = {"awakenings_felt": awakenings_felt, "onset_feel": onset_feel}
+    # a re-submitted check-in that skips a question keeps the earlier answer
+    extra[str(date)] = {k: (v if v is not None else prev.get(k)) for k, v in new.items()}
     extra = dict(sorted(extra.items())[-400:])
     conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
                  "SET value = excluded.value", (KV_FELT, json.dumps(extra)))

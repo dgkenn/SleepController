@@ -37,3 +37,16 @@ def test_alcohol_nights_with_more_time_awake_stand_out():
 def test_no_difference_is_no_clear_link():
     a = [10.0, 12.0, 11.0, 13.0]
     assert disruptors.permutation_p(a, list(reversed(a))) > 0.5
+
+
+def test_an_unticked_chip_on_a_checked_in_night_is_a_no():
+    c = _conn()
+    for i in range(12):
+        d = f"2026-11-{i + 1:02d}"
+        coffee = i < 4
+        c.execute("INSERT INTO context (date, caffeine, subjective_quality) VALUES (?,?,?)",
+                  (d, 1 if coffee else None, 6))          # the card sends only tapped chips
+        c.execute("INSERT INTO night_reference (date, waso_min, wake_events, total_sleep_min) "
+                  "VALUES (?,?,?,?)", (d, 40 if coffee else 15, 2, 420))
+    f = next(x for x in disruptors.analyse(c)["factors"] if x["factor"] == "caffeine")
+    assert (f["with"], f["without"]) == (4, 8)

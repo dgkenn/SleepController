@@ -57,8 +57,15 @@ def _rows(conn) -> List[dict]:
     except Exception:
         pass
     rows = []
+    chips = ("caffeine", "alcohol", "late_night_work", "stress", "illness", "travel")
     for date, waso, wakes, hr, hrv, tst in ref:
-        c = ctx.get(str(date), {})
+        c = dict(ctx.get(str(date), {}))
+        if c.get("rested") is not None:
+            # A morning check-in was done: a chip left un-ticked means "no", not "unknown"
+            # (the card only sends the ones tapped), so these nights are the comparison group.
+            for k in chips:
+                if c.get(k) is None:
+                    c[k] = 0
         rows.append({"date": str(date), "waso_min": waso, "wake_events": wakes, "hr_min": hr,
                      "hrv_mean": hrv, "tst": tst, "rested": c.get("rested"),
                      **{k: c.get(k) for k in ("caffeine", "alcohol", "late_night_work", "stress",

@@ -207,31 +207,27 @@ def _mean(xs) -> Optional[float]:
     return round(statistics.fmean(xs), 1) if xs else None
 
 
+def _evening_min(t: str) -> Optional[float]:
+    """Minutes past 18:00 (evening-centred: 23:30 and 00:30 are an hour apart, and so are
+    11:30 and 12:30)."""
+    try:
+        d = datetime.fromisoformat(t)
+    except Exception:
+        return None
+    return float(((d.hour * 60 + d.minute) - 18 * 60) % 1440)
+
+
 def _clock_sd_min(times: Sequence[str]) -> Optional[float]:
-    """Spread of a clock time over nights, minutes (times around midnight handled)."""
-    mins = []
-    for t in times:
-        try:
-            d = datetime.fromisoformat(t)
-        except Exception:
-            continue
-        m = d.hour * 60 + d.minute
-        mins.append(m + 1440 if m < 720 else m)      # evening/after-midnight on one axis
+    """Spread of a clock time over nights, minutes."""
+    mins = [m for m in (_evening_min(t) for t in times) if m is not None]
     return round(statistics.pstdev(mins)) if len(mins) >= 3 else None
 
 
 def _clock_mean(times: Sequence[str]) -> Optional[str]:
-    mins = []
-    for t in times:
-        try:
-            d = datetime.fromisoformat(t)
-        except Exception:
-            continue
-        m = d.hour * 60 + d.minute
-        mins.append(m + 1440 if m < 720 else m)
+    mins = [m for m in (_evening_min(t) for t in times) if m is not None]
     if not mins:
         return None
-    m = int(round(statistics.fmean(mins))) % 1440
+    m = int(round(statistics.fmean(mins) + 18 * 60)) % 1440
     return f"{m // 60:02d}:{m % 60:02d}"
 
 

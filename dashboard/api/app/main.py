@@ -491,12 +491,8 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
         wake = (w[11:16] if "T" in w else w[:5]) or None
     except Exception:
         wake = None
-    if not wake:
-        try:
-            wp = services.wake_plan(repo)
-            wake = wp.get("effective_wake") or wp.get("normal_wake")
-        except Exception:
-            wake = None
+    # No wake_plan fallback: it reports the gym advisor's default (07:00) as if it were an
+    # alarm, and the daemon's wind-down does not use it. Armed alarm, else your usual wake.
     usual = False
     if not wake:
         # no alarm yet: the time you usually wake on mornings like the next one

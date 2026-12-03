@@ -1,11 +1,11 @@
 """Room lights in the evening and at night: a warm, dim wind-down an hour before tonight's
-in-bed time (once), and the dimmest path light when out of bed after falling asleep."""
+in-bed time (once), and the dimmest path light when out of bed after falling asleep -- once per
+trip, off back in bed or after a timeout, never left on, handed to the sunrise at the wake."""
 
 from __future__ import annotations
 
 import os
 import sys
-import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -21,49 +21,56 @@ from sleepctl.models import ControllerState  # noqa: E402
 from app.db import get_repo  # noqa: E402
 from live_daemon import LiveDashboardDaemon  # noqa: E402
 
+KEYS = ("wake_once", "path_light_state")
+
 
 class FakeHue:
     def __init__(self):
         self.targets = ["1"]
         self.calls = []
-        self._path_on = False
 
     def wind_down(self, s):
         self.calls.append(("wind_down", s))
         return True
 
-    def path_light(self, on):
-        self.calls.append(("path", on))
-        if on:
-            self._path_on = True
-        else:
-            self._path_on = False
-        return True
+    def path_on(self):
+        self.calls.append(("path", True))
+        return ["7", "8"]
+
+    def path_off(self, lights):
+        self.calls.append(("path", False, tuple(lights)))
+        return len(lights)
+
+
+def _wipe():
+    repo = get_repo()
+    repo.conn.execute(f"DELETE FROM settings_kv WHERE key IN ({','.join('?' * len(KEYS))})", KEYS)
+    repo.conn.commit()
 
 
 @pytest.fixture(autouse=True)
 def _clean():
+    _wipe()
     yield
-    repo = get_repo()
-    repo.conn.execute("DELETE FROM settings_kv WHERE key = 'wake_once'")
-    repo.conn.commit()
+    _wipe()
 
 
-def _daemon(monkeypatch):
-    repo = get_repo()
-    repo.conn.execute("DELETE FROM settings_kv WHERE key = 'wake_once'")
-    repo.conn.commit()
+def _daemon(monkeypatch, path_light=True):
     d = LiveDashboardDaemon(AppConfig.default(), SimulatedLiveClient(scenario="normal", seed=7),
-                            repo, dry_run=False, verbose=False)
+                            get_repo(), dry_run=False, verbose=False)
     d.hue_driver = FakeHue()
-    d._hue_flags = {"wind_down": True, "path_light": True}
-    # run the bridge calls inline
-    monkeypatch.setattr(d, "_hue_async", lambda fn, what: fn())
+    d._hue_flags = {"wind_down": True, "path_light": path_light}
+    monkeypatch.setattr(d, "_hue_async", lambda fn, what: fn())   # bridge calls inline
     return d
 
 
 def _dec(state):
     return SimpleNamespace(state=state, log_payload={})
+
+
+OUT = SimpleNamespace(presence=False)
+IN = SimpleNamespace(presence=True)
+M = _dec(ControllerState.MAINTENANCE)
 
 
 def test_wind_down_fires_once_at_lights_down(monkeypatch):
@@ -72,8 +79,7 @@ def test_wind_down_fires_once_at_lights_down(monkeypatch):
     monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None, wake_is_usual=False: {
         "tonight": {"lights_down_by": "21:30", "in_bed_by": "22:30"}})
     d.wake = {"wake_time": "06:30"}
-    before = datetime(2026, 12, 3, 21, 0)
-    d._hue_evening(_dec(ControllerState.IDLE), None, before)
+    d._hue_evening(_dec(ControllerState.IDLE), None, datetime(2026, 12, 3, 21, 0))
     assert d.hue_driver.calls == []
     at = datetime(2026, 12, 3, 21, 40)
     d._hue_evening(_dec(ControllerState.IDLE), None, at)
@@ -87,40 +93,85 @@ def test_no_wind_down_once_asleep(monkeypatch):
     monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None, wake_is_usual=False: {
         "tonight": {"lights_down_by": "21:30"}})
     d.wake = {"wake_time": "06:30"}
-    d._hue_evening(_dec(ControllerState.MAINTENANCE), None, datetime(2026, 12, 3, 21, 40))
+    d._hue_evening(M, None, datetime(2026, 12, 3, 21, 40))
     assert d.hue_driver.calls == []
 
 
-def test_path_light_on_when_up_in_the_night_and_off_back_in_bed(monkeypatch):
+def test_path_light_on_when_up_and_off_a_minute_after_back_in_bed(monkeypatch):
     d = _daemon(monkeypatch)
-    d.cfg.tunables  # noqa: B018
     d._saw_sleep = True
     t = datetime(2026, 12, 4, 3, 0)
-    out = SimpleNamespace(presence=False)
-    inb = SimpleNamespace(presence=True)
-    m = _dec(ControllerState.MAINTENANCE)
-    d._hue_evening(m, out, t)                          # one absent reading: nothing
+    d._hue_evening(M, OUT, t)                          # one absent reading: nothing
     assert d.hue_driver.calls == []
-    d._hue_evening(m, out, t + timedelta(seconds=30))  # two: on
+    d._hue_evening(M, OUT, t + timedelta(seconds=30))  # two: on
     assert d.hue_driver.calls == [("path", True)]
-    d._hue_evening(m, inb, t + timedelta(minutes=3))
-    d._hue_evening(m, inb, t + timedelta(minutes=3, seconds=30))
-    assert d.hue_driver.calls[-1] == ("path", True)    # back for 30 s: still on
-    d._hue_evening(m, inb, t + timedelta(minutes=4, seconds=5))
-    assert d.hue_driver.calls[-1] == ("path", False)
+    d._hue_evening(M, IN, t + timedelta(minutes=3))
+    d._hue_evening(M, IN, t + timedelta(minutes=3, seconds=30))
+    assert d.hue_driver.calls[-1] == ("path", True)    # back 30 s: still on
+    d._hue_evening(M, IN, t + timedelta(minutes=4, seconds=5))
+    assert d.hue_driver.calls[-1] == ("path", False, ("7", "8"))
+    assert d._path_state() is None
 
 
-def test_path_light_never_before_falling_asleep_and_times_out(monkeypatch):
+def test_never_before_sleep_and_a_timeout_does_not_relight_until_back_in_bed(monkeypatch):
     d = _daemon(monkeypatch)
-    d._saw_sleep = False
-    out = SimpleNamespace(presence=False)
     t = datetime(2026, 12, 4, 0, 30)
     for k in range(4):
-        d._hue_evening(_dec(ControllerState.INDUCTION), out, t + timedelta(seconds=30 * k))
+        d._hue_evening(_dec(ControllerState.INDUCTION), OUT, t + timedelta(seconds=30 * k))
     assert d.hue_driver.calls == []
     d._saw_sleep = True
-    m = _dec(ControllerState.MAINTENANCE)
-    d._hue_evening(m, out, t)
-    d._hue_evening(m, out, t + timedelta(seconds=30))
-    d._hue_evening(m, out, t + timedelta(minutes=21))
-    assert d.hue_driver.calls == [("path", True), ("path", False)]
+    d._hue_evening(M, OUT, t)
+    d._hue_evening(M, OUT, t + timedelta(seconds=30))
+    for k in range(60):                                # up for an hour, a tick a minute
+        d._hue_evening(M, OUT, t + timedelta(minutes=21 + k))
+    assert d.hue_driver.calls == [("path", True), ("path", False, ("7", "8"))]
+    d._hue_evening(M, IN, t + timedelta(minutes=90))   # back in bed: re-armed
+    d._hue_evening(M, OUT, t + timedelta(minutes=120))
+    d._hue_evening(M, OUT, t + timedelta(minutes=121))
+    assert d.hue_driver.calls[-1] == ("path", True)
+
+
+def test_a_lit_path_light_is_turned_off_even_after_the_switch_is_turned_off(monkeypatch):
+    d = _daemon(monkeypatch)
+    d._saw_sleep = True
+    t = datetime(2026, 12, 4, 3, 0)
+    d._hue_evening(M, OUT, t)
+    d._hue_evening(M, OUT, t + timedelta(seconds=30))
+    d._hue_flags = {"wind_down": True, "path_light": False}
+    d._hue_evening(M, OUT, t + timedelta(minutes=1))
+    assert d.hue_driver.calls[-1] == ("path", False, ("7", "8"))
+
+
+def test_the_path_light_survives_a_restart_and_is_still_turned_off(monkeypatch):
+    d = _daemon(monkeypatch)
+    d._saw_sleep = True
+    t = datetime(2026, 12, 4, 3, 0)
+    d._hue_evening(M, OUT, t)
+    d._hue_evening(M, OUT, t + timedelta(seconds=30))
+    d2 = _daemon(monkeypatch)                          # a restart (or a Hue driver rebuild)
+    d2._hue_evening(M, IN, t + timedelta(minutes=2))
+    d2._hue_evening(M, IN, t + timedelta(minutes=3, seconds=5))
+    assert d2.hue_driver.calls == [("path", False, ("7", "8"))]
+
+
+def test_back_in_bed_as_the_wake_window_opens_still_turns_it_off(monkeypatch):
+    d = _daemon(monkeypatch)
+    d._saw_sleep = True
+    t = datetime(2026, 12, 4, 5, 58)
+    d._hue_evening(M, OUT, t)
+    d._hue_evening(M, OUT, t + timedelta(seconds=30))
+    w = _dec(ControllerState.WAKE_WINDOW)
+    d._hue_evening(w, IN, t + timedelta(minutes=2))
+    d._hue_evening(w, IN, t + timedelta(minutes=3, seconds=5))
+    assert d.hue_driver.calls[-1] == ("path", False, ("7", "8"))
+
+
+def test_the_sunrise_takes_the_bulbs_over(monkeypatch):
+    d = _daemon(monkeypatch)
+    d._saw_sleep = True
+    t = datetime(2026, 12, 4, 6, 0)
+    d._hue_evening(M, OUT, t)
+    d._hue_evening(M, OUT, t + timedelta(seconds=30))
+    d._release_path_light()                            # the wake's sunrise started
+    d._hue_evening(_dec(ControllerState.WAKE_WINDOW), IN, t + timedelta(minutes=5))
+    assert d.hue_driver.calls == [("path", True)]

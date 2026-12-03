@@ -116,7 +116,10 @@ def set_power(bridge_ip: str, token: str, ids, on: bool) -> bool:
 #: Evening wind-down: warm (~2200 K) and about 30 % brightness.
 WIND_DOWN_STATE = {"bri": 76, "ct": 454}
 #: Night path light: the dimmest warm light.
-PATH_STATE = {"on": True, "bri": 1, "ct": 454}
+PATH_BRI = 1
+PATH_CT = 454
+#: A light still at or below this brightness is still the path light (not taken over by hand).
+PATH_OWN_MAX_BRI = 3
 
 
 def _put_state(bridge_ip: str, token: str, targets, kind: str, state: dict) -> bool:
@@ -130,6 +133,13 @@ def _put_state(bridge_ip: str, token: str, targets, kind: str, state: dict) -> b
         except Exception:
             continue
     return ok
+
+
+def _light_state(bridge_ip: str, token: str, lid) -> Optional[dict]:
+    try:
+        return (_req("GET", f"http://{bridge_ip}/api/{token}/lights/{lid}") or {}).get("state")
+    except Exception:
+        return None
 
 
 def any_on(bridge_ip: str, token: str, targets, kind: str = "group") -> Optional[bool]:
@@ -151,6 +161,30 @@ def any_on(bridge_ip: str, token: str, targets, kind: str = "group") -> Optional
         if on:
             return True
     return False if seen else None
+
+
+def path_lights(bridge_ip: str, token: str, targets, kind: str, exclude=()) -> list:
+    """The individual DIMMABLE bulbs behind the targets (a room's members), never the therapy
+    lamp or any plug: an on/off plug ignores brightness and would come on full in the night."""
+    ids: list = []
+    for tid in _as_list(targets):
+        if kind == "group":
+            try:
+                ids += [str(x) for x in ((_req("GET", f"http://{bridge_ip}/api/{token}/groups/"
+                                                      f"{tid}") or {}).get("lights") or [])]
+            except Exception:
+                continue
+        else:
+            ids.append(str(tid))
+    skip = {str(x) for x in _as_list(exclude)}
+    out = []
+    for lid in dict.fromkeys(ids):
+        if lid in skip:
+            continue
+        st = _light_state(bridge_ip, token, lid)
+        if st is not None and "bri" in st:
+            out.append(lid)
+    return out
 
 
 class HueDawnDriver:
@@ -215,26 +249,45 @@ class HueDawnDriver:
         st = dict(WIND_DOWN_STATE, transitiontime=max(0, min(65535, int(duration_s * 10))))
         return _put_state(self.bridge_ip, self.token, self.targets, self.kind, st)
 
-    def path_light(self, on: bool) -> bool:
-        """The night path light: on = the dimmest warm light, only when every target is off
-        (a light you put on is yours); off = only the light this driver turned on."""
-        if not self.targets:
-            return False
-        if on:
-            if getattr(self, "_path_on", False):
-                return True
-            if any_on(self.bridge_ip, self.token, self.targets, self.kind) is not False:
-                return False
-            if _put_state(self.bridge_ip, self.token, self.targets, self.kind,
-                          dict(PATH_STATE, transitiontime=10)):
-                self._path_on = True
-                return True
-            return False
-        if not getattr(self, "_path_on", False):
-            return False
-        self._path_on = False
-        return _put_state(self.bridge_ip, self.token, self.targets, self.kind,
-                          {"on": False, "transitiontime": 30})
+    def path_on(self) -> list:
+        """Light the path: the dimmest warm light on the room's dimmable bulbs (never the
+        therapy lamp), only when every one of them is off -- a light you put on is yours.
+        Returns the bulbs it lit (as attempted: a reply lost after the bridge acted still
+        counts, the off path checks each bulb before touching it)."""
+        lights = path_lights(self.bridge_ip, self.token, self.targets, self.kind,
+                             exclude=self.therapy_ids)
+        if not lights:
+            return []
+        states = [_light_state(self.bridge_ip, self.token, lid) for lid in lights]
+        if any(st is None or st.get("on") for st in states):
+            return []
+        lit = []
+        for lid, st in zip(lights, states):
+            body = {"on": True, "bri": PATH_BRI, "transitiontime": 10}
+            if "ct" in st:
+                body["ct"] = PATH_CT
+            try:
+                _req("PUT", f"http://{self.bridge_ip}/api/{self.token}/lights/{lid}/state", body)
+            except Exception:
+                pass
+            lit.append(lid)
+        return lit
+
+    def path_off(self, lights) -> int:
+        """Switch off the bulbs the path light lit, each only if it is still at the path
+        light's brightness (a bulb you brightened since is yours)."""
+        n = 0
+        for lid in _as_list(lights):
+            st = _light_state(self.bridge_ip, self.token, lid)
+            if not st or not st.get("on") or int(st.get("bri") or 0) > PATH_OWN_MAX_BRI:
+                continue
+            try:
+                _req("PUT", f"http://{self.bridge_ip}/api/{self.token}/lights/{lid}/state",
+                     {"on": False, "transitiontime": 30})
+                n += 1
+            except Exception:
+                continue
+        return n
 
     def set_therapy(self, on: bool) -> None:
         """Turn the bright therapy lamp on/off (only on a state change)."""

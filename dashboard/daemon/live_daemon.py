@@ -3476,6 +3476,7 @@ class LiveDashboardDaemon:
                     # full daylight over wake_sunrise_min (the bridge runs the fade) -- once,
                     # then left on until you turn the lights off.
                     self._mark_wake_once("hue", key)
+                    self._release_path_light()      # the sunrise owns the bulbs now
                     self._start_sunrise(60.0 * float(
                         getattr(self.cfg.tunables, "wake_sunrise_min", 10.0) or 10.0))
                     self.hue_driver.set_therapy(True)
@@ -3506,8 +3507,12 @@ class LiveDashboardDaemon:
         try:
             if flags.get("wind_down", True):
                 self._maybe_wind_down(decision, now)
-            if flags.get("path_light", True):
-                self._tend_path_light(decision, frame, now)
+            # A lit path light is always tended to its end, even if the switch was just turned
+            # off, so it is never left on in the night.
+            if flags.get("path_light", True) or self._path_state() or getattr(
+                    self, "_path_busy", False):
+                self._tend_path_light(decision, frame, now,
+                                      enabled=bool(flags.get("path_light", True)))
         except Exception as exc:
             self._log(f"evening lights skipped: {exc}")
 
@@ -3567,47 +3572,111 @@ class LiveDashboardDaemon:
         self._emit_event("lights", "info", "wind_down", "Room lights dimmed for bedtime.",
                          {"at": at.isoformat(timespec="minutes")})
 
-    def _tend_path_light(self, decision, frame, now) -> None:
+    PATH_KV_KEY = "path_light_state"
+
+    def _path_state(self) -> Optional[dict]:
+        """The bulbs the path light lit and when ({"lights", "on_at"}), kept in settings_kv so
+        a restart or a Hue driver rebuild still turns them off."""
+        if hasattr(self, "_path_cache"):
+            return self._path_cache
+        st = None
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.PATH_KV_KEY,)).fetchone()
+            st = json.loads(row[0]) if row and row[0] else None
+        except Exception:
+            st = None
+        self._path_cache = st or None
+        return self._path_cache
+
+    def _save_path_state(self, st: Optional[dict]) -> None:
+        self._path_cache = st or None
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.PATH_KV_KEY, json.dumps(st) if st else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("path light state", exc)
+
+    def _release_path_light(self) -> None:
+        """The wake sunrise takes the bulbs over: stop owning them without switching off."""
+        if self._path_state():
+            self._save_path_state(None)
+            self._path_back_since = None
+
+    def _tend_path_light(self, decision, frame, now, enabled: bool = True) -> None:
         """Out of bed in the night (after falling asleep, two absent readings in a row): the
-        dimmest warm light, only if the room is dark. Off a minute after you are back in bed,
-        or after PATH_LIGHT_MAX_MIN. In the wake window it is left to the sunrise."""
+        dimmest warm light on the room's dimmable bulbs, only if they are all off. Off a minute
+        after you are back in bed, or after PATH_LIGHT_MAX_MIN -- and then not again until you
+        have been back in bed. Bulbs you brightened yourself are left alone."""
         drv = self.hue_driver
-        lit = bool(getattr(drv, "_path_on", False))
-        in_night = (bool(getattr(self, "_saw_sleep", False)) and decision.state in (
-            ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY))
         presence = getattr(frame, "presence", None) if frame is not None else None
-        if lit:
-            if decision.state is ControllerState.WAKE_WINDOW:
-                drv._path_on = False                # the morning's light now
-                return
-            on_for = (now - self._path_on_at).total_seconds() / 60.0
+        # A switch-on running off the loop: record what it lit (on this thread: the database
+        # is not shared with the worker), then carry on.
+        self._take_path_result()
+        if getattr(self, "_path_busy", False):
+            return
+        if presence is True:
+            self._path_done = False             # back in bed: the next trip may light again
+        owned = self._path_state()
+        if owned:
+            try:
+                on_at = datetime.fromisoformat(str(owned.get("on_at")))
+            except Exception:
+                on_at = now - timedelta(hours=1)
+            on_for = (now - on_at).total_seconds() / 60.0
             if presence is True:
                 self._path_back_since = getattr(self, "_path_back_since", None) or now
             else:
                 self._path_back_since = None
             back = (self._path_back_since is not None and
                     (now - self._path_back_since).total_seconds() >= self.PATH_LIGHT_BACK_S)
-            if back or on_for >= self.PATH_LIGHT_MAX_MIN:
+            if back or not enabled or on_for >= self.PATH_LIGHT_MAX_MIN or on_for < -5:
+                lights = list(owned.get("lights") or [])
+                self._save_path_state(None)
                 self._path_back_since = None
-                self._hue_async(lambda: drv.path_light(False), "path light off")
-                self._log(f"path light off ({'back in bed' if back else 'timed out'})")
+                if not back:
+                    self._path_done = True      # timed out: no relighting on this trip
+                self._hue_async(lambda: drv.path_off(lights), "path light off")
+                self._log(f"path light off ({'back in bed' if back else 'timed out' if enabled else 'switched off'})")
             return
-        if not in_night or presence is not False:
+        in_night = (bool(getattr(self, "_saw_sleep", False)) and decision.state in (
+            ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY))
+        if (not enabled or not in_night or presence is not False
+                or getattr(self, "_path_done", False)):
             self._path_absent = 0
             return
         self._path_absent = int(getattr(self, "_path_absent", 0)) + 1
         if self._path_absent < self.PATH_LIGHT_ABSENT_TICKS:
             return
         self._path_absent = 0
-        self._path_on_at = now
-        self._path_back_since = None
-        drv._path_on = False
+        self._path_busy = True
 
         def _on():
-            if drv.path_light(True):
-                self._log("path light on (out of bed)")
-                self._emit_event("lights", "info", "path_light", "Path light on.", {})
+            lit = []
+            try:
+                lit = drv.path_on()
+            finally:
+                self._path_result = (lit, now)
         self._hue_async(_on, "path light")
+        self._take_path_result()                # already back when the call ran inline
+
+    def _take_path_result(self) -> None:
+        res = getattr(self, "_path_result", None)
+        if res is None:
+            return
+        self._path_result = None
+        self._path_busy = False
+        lit, at = res
+        if lit:
+            self._save_path_state({"lights": lit, "on_at": at.isoformat()})
+            self._log(f"path light on (out of bed): {len(lit)} bulb(s)")
+            self._emit_event("lights", "info", "path_light", "Path light on.",
+                             {"bulbs": len(lit)})
+        else:
+            self._path_done = True              # room already lit or bridge down: not again
 
     def _capture_wake(self, decision, frame, now) -> None:
         """Record how the user was woken (stage, how early, forced) for the grogginess learner."""

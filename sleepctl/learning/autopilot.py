@@ -525,6 +525,39 @@ def awakening_weight(minutes_awake: float) -> float:
     return min(LONG_AWAKE_MAX, 1.0 + extra)
 
 
+#: The scoring scale stored rows were made with; a change rescores every night once.
+SCORE_VERSION = 2
+KV_SCORE_VERSION = "autopilot_score_version"
+
+
+def typical_awakening_weight(conn, days: int = 90) -> float:
+    """Your average awakening weight, from Apple's awake segments: the dose trial's older seed
+    nights only have a COUNT of awakenings, so they are put on the same scale with this."""
+    try:
+        since = (datetime.now() - timedelta(days=days)).isoformat()
+        rows = conn.execute("SELECT start, end, source FROM health_sleep WHERE stage = 'awake' "
+                            "AND end >= ?", (since,)).fetchall()
+    except Exception:
+        return 1.0
+    from sleepctl.learning.wearable_consensus import source_kind
+    seen, ws = set(), []
+    for st, en, src in rows:
+        if source_kind(src) != "apple":
+            continue
+        try:
+            a, b = datetime.fromisoformat(str(st)), datetime.fromisoformat(str(en))
+        except Exception:
+            continue
+        key = (a.replace(second=0, microsecond=0), b.replace(second=0, microsecond=0))
+        if key in seen:                     # the same segment from another import
+            continue
+        seen.add(key)
+        m = (b - a).total_seconds() / 60.0
+        if MIN_AWAKE_MIN <= m <= 240:
+            ws.append(awakening_weight(m))
+    return round(sum(ws) / len(ws), 3) if len(ws) >= 10 else 1.0
+
+
 def score_night(conn, night_date: str, plan_rec: dict,
                 lag_min: Optional[float] = None) -> Optional[list]:
     """Write the night's per-phase rows. Returns them, or None when the night has too little
@@ -649,6 +682,9 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
     hist = _kv_get(conn, "autopilot_plans", {}) or {}
     today = datetime.now().date()
     scored = []
+    # Once per scoring change, every night is rescored whatever its age, so the fit never mixes
+    # two scales (2: awakenings weighted by time awake).
+    rescore_all = int(_kv_get(conn, KV_SCORE_VERSION, 1) or 1) < SCORE_VERSION
     for nd in VOID_NIGHTS:
         conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (nd,))
     conn.commit()
@@ -661,15 +697,17 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
             age = (today - datetime.fromisoformat(nd).date()).days
         except Exception:
             continue
-        if age < 0 or age > RESCORE_DAYS + 1:
+        if age < 0 or (age > RESCORE_DAYS + 1 and not rescore_all):
             continue
         have = conn.execute("SELECT source FROM autopilot_nights WHERE night_date=? LIMIT 1",
                             (nd,)).fetchone()
-        if have and have[0] == "apple":
+        if have and have[0] == "apple" and not rescore_all:
             continue
         rows = score_night(conn, nd, rec, lag_min=lag_min)
         if rows:
             scored.append(nd)
+    if rescore_all:
+        _kv_set(conn, KV_SCORE_VERSION, SCORE_VERSION)
     state = {"updated": datetime.now().isoformat(timespec="seconds"), "scored": scored}
     try:
         f = fit(conn)
@@ -696,6 +734,7 @@ def _seed_rows(conn, late_warm_f: float) -> list:
         except Exception:
             return []
     have = {r[0] for r in conn.execute("SELECT DISTINCT night_date FROM autopilot_nights")}
+    scale = typical_awakening_weight(conn)
     out = []
     for nd, off, wakes, total in rows:
         if nd in have:
@@ -706,8 +745,8 @@ def _seed_rows(conn, late_warm_f: float) -> list:
         for p, h in split.items():
             if h <= 0:
                 continue
-            out.append((p, float(off or 0.0), "unknown", h, float(wakes) * h / hours, 0, 0,
-                        SEED_WEIGHT))
+            out.append((p, float(off or 0.0), "unknown", h, float(wakes) * scale * h / hours,
+                        0, 0, SEED_WEIGHT))
     return out
 
 

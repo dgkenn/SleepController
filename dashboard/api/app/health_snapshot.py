@@ -213,6 +213,10 @@ _LOG_TAILS = (
 )
 
 
+#: Log lines that time a night's bed exits (the path light): never public.
+_PERSONAL_LOG_LINE = re.compile(r"path light|out of bed|back in bed", re.I)
+
+
 def _log_tails(run_dir: str | None) -> dict:
     """Last N lines of each operational log, best-effort. Never raises, never blocks publishing."""
     out: dict = {}
@@ -239,7 +243,8 @@ def _log_tails(run_dir: str | None) -> dict:
         try:
             # Only the end of the file: daemon.log grows for as long as the daemon runs.
             lines = read_tail_lines(path, n)
-            text = [ln.rstrip("\n") for ln in lines if ln.strip()]
+            text = [ln.rstrip("\n") for ln in lines
+                    if ln.strip() and not _PERSONAL_LOG_LINE.search(ln)]
             if text:
                 out[label] = text
         except FileNotFoundError:
