@@ -137,3 +137,38 @@ def test_a_void_night_is_never_scored():
     ap.update(c)
     assert c.execute("SELECT COUNT(*) FROM autopilot_nights WHERE night_date=?",
                      (nd,)).fetchone()[0] == 0
+
+
+
+def test_overlapping_ramps_on_a_short_night_never_jump():
+    offs = {"early": -1.0, "middle": 0.0, "late": 2.0}
+    leads = {"early_middle": 15.0, "middle_late": 25.0}
+    night = 380.0
+    vals = [ap.offset_at(offs, t, night - t, leads) for t in range(0, int(night))]
+    assert max(abs(b - a) for a, b in zip(vals, vals[1:])) <= 3.0 / ap.RAMP_MIN + 1e-6
+
+
+def test_a_night_the_plan_did_not_run_is_not_scored():
+    c = _conn()
+    nd = "2026-12-05"
+    _row(c, nd, "early", -0.5, 3.0, 2)
+    c.execute("INSERT INTO settings_kv VALUES ('autopilot_plans', ?)", (json.dumps(
+        {nd: {"offsets": ap.RESEARCH_PRESET, "maint_ticks": 400, "applied_ticks": 100}}),))
+    ap.update(c)
+    assert c.execute("SELECT COUNT(*) FROM autopilot_nights WHERE night_date=?",
+                     (nd,)).fetchone()[0] == 0
+
+
+def test_ticks_are_counted_against_tonights_plan():
+    c = _conn()
+    nd = "2026-12-06"
+    ap.record_plan_history(c, {"night_date": nd, "offsets": ap.RESEARCH_PRESET})
+    for i in range(20):
+        ap.note_tick(c, nd, applied=i < 15)
+    rec = json.loads(c.execute("SELECT value FROM settings_kv WHERE key='autopilot_plans'"
+                               ).fetchone()[0])[nd]
+    assert rec["maint_ticks"] == 20 and rec["applied_ticks"] == 15
+    ap.record_plan_history(c, {"night_date": nd, "offsets": ap.RESEARCH_PRESET})   # restart
+    rec = json.loads(c.execute("SELECT value FROM settings_kv WHERE key='autopilot_plans'"
+                               ).fetchone()[0])[nd]
+    assert rec["maint_ticks"] == 20                     # kept across a re-record

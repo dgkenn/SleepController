@@ -197,6 +197,10 @@ def offset_at(offsets: Dict[str, float], minutes_since_onset: float,
         steps.append((b2 - float(leads.get("middle_late", 0.0)), m, l))
         if b2 <= EARLY_MIN:                           # no middle phase at all
             steps = [(b2 - float(leads.get("middle_late", 0.0)), e, l)]
+        elif steps[1][0] - RAMP_MIN < steps[0][0]:
+            # The two ramps overlap (a ~6 h night): one ramp straight from early to late,
+            # rather than the first finishing and the value then jumping.
+            steps = [(steps[1][0], e, l)]
     val = e
     for end, before, after in steps:
         start = end - RAMP_MIN
@@ -542,6 +546,7 @@ def score_night(conn, night_date: str, plan_rec: dict,
 
     def in_hold(t):
         return any(h0 < t <= h1 for h0, h1 in held)
+    conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (night_date,))
     out = []
     for p, (a, b) in phase_hours(onset, final).items():
         hrs = max(0.0, (b - a).total_seconds() / 3600.0)
@@ -567,19 +572,65 @@ def score_night(conn, night_date: str, plan_rec: dict,
     return out
 
 
+def _plan_ran(rec: dict) -> bool:
+    """Did the plan actually run for most of the night? Nights without the counters (older
+    records) are taken as run."""
+    n = int(rec.get("maint_ticks") or 0)
+    if n < 60:
+        return True
+    return int(rec.get("applied_ticks") or 0) / n >= MIN_APPLIED_FRACTION
+
+
+def note_tick(conn, night_date: str, applied: bool, flush_every: int = 10) -> None:
+    """Count a maintenance tick against tonight's plan: was the plan in force (auto mode,
+    Autopilot on, offsets set)? Buffered in memory, written every ``flush_every`` ticks."""
+    buf = _TICKS.setdefault(night_date, [0, 0])
+    buf[0] += 1
+    buf[1] += 1 if applied else 0
+    if buf[0] < flush_every:
+        return
+    hist = _kv_get(conn, "autopilot_plans", {}) or {}
+    rec = hist.get(night_date)
+    if rec is not None:
+        rec["maint_ticks"] = int(rec.get("maint_ticks") or 0) + buf[0]
+        rec["applied_ticks"] = int(rec.get("applied_ticks") or 0) + buf[1]
+        _kv_set(conn, "autopilot_plans", hist)
+    _TICKS[night_date] = [0, 0]
+
+
+_TICKS: Dict[str, list] = {}
+
+
 def record_plan_history(conn, plan_rec: dict) -> None:
     hist = _kv_get(conn, "autopilot_plans", {}) or {}
+    prev = hist.get(plan_rec["night_date"]) or {}
     hist[plan_rec["night_date"]] = {k: plan_rec.get(k) for k in
                                     ("offsets", "explore_phase", "context")}
+    for k in ("maint_ticks", "applied_ticks"):
+        if prev.get(k) is not None:
+            hist[plan_rec["night_date"]][k] = prev[k]
     for k in sorted(hist)[:-30]:
         hist.pop(k, None)
     _kv_set(conn, "autopilot_plans", hist)
 
 
+#: Below this share of the night's maintenance ticks with the plan actually in force (mode
+#: auto, Autopilot on), the night is not scored: its outcome is not the offsets' doing.
+MIN_APPLIED_FRACTION = 0.7
+KV_LAG = "autopilot_lag_min"
+
+
 def update(conn, lag_min: Optional[float] = None) -> dict:
     """Score every planned night not yet scored with Apple's stages (re-scored for
-    ``RESCORE_DAYS`` days, so Apple's later arrival replaces our own detector)."""
+    ``RESCORE_DAYS`` days, so Apple's later arrival replaces our own detector).
+
+    ``lag_min``: the attribution lag from the bed's measured reach time (the daemon passes it
+    and it is stored, so the Apple-ingest path, which has no thermal model, uses the same)."""
     ensure_schema(conn)
+    if lag_min is not None:
+        _kv_set(conn, KV_LAG, float(lag_min))
+    else:
+        lag_min = _kv_get(conn, KV_LAG, None)
     hist = _kv_get(conn, "autopilot_plans", {}) or {}
     today = datetime.now().date()
     scored = []
@@ -587,7 +638,9 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
         conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (nd,))
     conn.commit()
     for nd, rec in sorted(hist.items()):
-        if nd in VOID_NIGHTS:
+        if nd in VOID_NIGHTS or not _plan_ran(rec):
+            conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (nd,))
+            conn.commit()
             continue
         try:
             age = (today - datetime.fromisoformat(nd).date()).days

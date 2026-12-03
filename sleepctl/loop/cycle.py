@@ -46,13 +46,22 @@ class ControlCycle:
         not. Retrying on the next tick costs nothing; the device accepts the same PUT idempotently.
         """
         spec = getattr(self.controller, "pending_wake_alarm", None)
-        if spec is not None and not self._wake_alarm_sent:
+        if spec is None:
+            return None
+        # Re-offered when the alarm TIME changed after it was written: 2026-12-03 the wake moved
+        # 07:27 -> 08:00 inside the window and the Pod kept 07:27, so the 08:00 deadline had no
+        # vibration backstop.
+        when = str(getattr(spec, "time", ""))
+        if not self._wake_alarm_sent or when != getattr(self, "_wake_alarm_sent_time", when):
+            self._offered_time = when
             return spec
         return None
 
     def mark_alarm_sent(self) -> None:
-        """Confirm the device accepted the alarm; stops ``pending_alarm`` re-offering it."""
+        """Confirm the device accepted the alarm; stops ``pending_alarm`` re-offering it (until
+        its time changes)."""
         self._wake_alarm_sent = True
+        self._wake_alarm_sent_time = getattr(self, "_offered_time", None)
 
     @staticmethod
     def night_date(now: datetime) -> str:

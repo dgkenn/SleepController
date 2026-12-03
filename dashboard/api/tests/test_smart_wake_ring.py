@@ -28,7 +28,7 @@ import pytest  # noqa: E402
 def _no_ring_left_behind():
     yield
     repo = get_repo()
-    repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_ring_state'")
+    repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('pod_ring_state', 'wake_once')")
     repo.conn.commit()
 
 
@@ -39,7 +39,7 @@ def _run(coro):
 def _daemon():
     repo = get_repo()
     repo.conn.execute("UPDATE commands SET status='applied' WHERE status='pending'")
-    repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_ring_state'")
+    repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('pod_ring_state', 'wake_once')")
     repo.conn.commit()
     client = SimulatedLiveClient(scenario="normal", seed=7)
     calls = []
@@ -185,3 +185,95 @@ def test_the_sunrise_only_test_leaves_the_bed_and_the_lamp_alone():
 def test_the_wake_test_endpoint_passes_the_parts(auth_client):
     r = auth_client.post("/wake/test", json={"vibration": False, "lamp": False})
     assert r.status_code == 200 and r.json()["queued"] == "wake_test"
+
+
+def test_awake_in_bed_stops_the_ring_and_skips_the_backstop():
+    """2026-12-03: rung at 07:43 from light sleep, awake in bed afterwards -- the deadline
+    backstop must not buzz again at 08:00."""
+    d, calls = _daemon()
+    now = datetime.now()
+    deadline = now + timedelta(minutes=17)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    _run(d._tend_pod_ring(_decision(True, deadline, "post_wake"), SimpleNamespace(presence=True),
+                          now + timedelta(minutes=3)))
+    assert calls[-1] == ("restore", True, "06:00:00")
+
+
+def test_im_awake_stops_the_ring_and_skips_the_backstop():
+    d, calls = _daemon()
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=17)),
+                          SimpleNamespace(presence=True), now))
+    d._pod_ring_awake = True
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True), now + timedelta(minutes=3)))
+    assert calls[-1] == ("restore", True, "06:00:00")
+
+
+
+def test_a_late_ring_is_back_in_place_a_minute_before_the_deadline():
+    """Rung 8 min before the deadline and dismissed in bed: the original alarm must be back
+    before the deadline, or the guaranteed deadline ring is lost (the restore after the 12-min
+    hold saw the deadline as past and skipped to tomorrow)."""
+    d, calls = _daemon()
+    now = datetime.now()
+    deadline = now + timedelta(minutes=8)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    st = d._pod_ring_state()
+    assert abs(st["deadline_unix"] - deadline.timestamp()) < 2
+    fire = st["fire_unix"]
+    before = datetime.fromtimestamp(deadline.timestamp() - 90)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), before))
+    assert calls[-1][0] == "ring"                       # not yet
+    at = datetime.fromtimestamp(deadline.timestamp() - 55)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), at))
+    assert calls[-1] == ("restore", False, "06:00:00")   # back, armed, before the deadline
+    assert fire < deadline.timestamp()
+
+
+def test_too_close_to_the_deadline_the_deadline_rings_by_itself():
+    d, calls = _daemon()
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=4)),
+                          SimpleNamespace(presence=True), now))
+    assert calls == []
+
+
+def test_a_wake_test_never_skips_the_next_real_ring():
+    d, calls = _daemon()
+    _run(d._wake_test(60, vibration=True, lamp_on=False, hue=False))
+    assert d._pod_ring_state()["test"] is True
+    later = datetime.now() + timedelta(minutes=3)
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=False), later))
+    assert calls[-1] == ("restore", False, "06:00:00")
+
+
+def test_a_failed_ring_still_gets_the_alarm_put_back():
+    d, calls = _daemon()
+
+    async def boom(power):
+        d.client._ring_restore = {"id": "a1", "time": "06:00:00"}
+        raise RuntimeError("timeout")
+    d.client.ring_now = boom
+    now = datetime.now()
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=20)),
+                          SimpleNamespace(presence=True), now))
+    assert d._pod_ring_state()["failed"] is True
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=2)))
+    assert calls[-1] == ("restore", True, "06:00:00")
+
+
+def test_a_restart_in_the_wake_window_does_not_ring_or_light_again():
+    d, calls = _daemon()
+    now = datetime.now()
+    deadline = now + timedelta(minutes=20)
+    d.hue_driver = _Hue()
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    d._drive_dawn(_decision(True, deadline))
+    assert d.hue_driver.done.wait(2)
+    d._save_pod_ring_state(None)                       # the ring was put back
+    d2 = LiveDashboardDaemon(AppConfig.default(), d.client, d.repo, dry_run=False, verbose=False)
+    d2.hue_driver = _Hue()
+    n = len(calls)
+    _run(d2._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    d2._drive_dawn(_decision(True, deadline))
+    assert len(calls) == n and d2.hue_driver.sunrises == []

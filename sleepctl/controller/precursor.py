@@ -81,6 +81,8 @@ class PrecursorDetector:
         self.w_hr = getattr(t, "precursor_w_hr", 0.18)
         self.w_move = getattr(t, "precursor_w_move", 0.20)
         self.w_bed = getattr(t, "precursor_w_bed", 0.16)
+        # config.bed_temp_comfort_signals: the Pod's bed reading is skin heat, not comfort.
+        self.use_bed_temp = bool(getattr(t, "bed_temp_comfort_signals", False)) if t else False
         self.w_resp = getattr(t, "precursor_w_resp", 0.10)
         self.instability_move = getattr(t, "precursor_instability_move", 0.25)
         self.instability_gain = getattr(t, "precursor_instability_gain", 0.12)
@@ -172,7 +174,7 @@ class PrecursorDetector:
             if rl["density"] >= self.ramp_min_bursts and rl["ratio"] >= self.ramp_ratio:
                 score += self.w_ramp
                 reasons.append("restlessness_ramp")
-        bed_slope = _slope_per_min(window, "bed_temp_f")
+        bed_slope = _slope_per_min(window, "bed_temp_f") if self.use_bed_temp else None
         if bed_slope is not None:
             signals["bed_slope_f_min"] = round(bed_slope, 3)
             if bed_slope >= self.bed_warm_slope:

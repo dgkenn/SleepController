@@ -2365,6 +2365,12 @@ class SleepController:
             # awakenings are cold ones. The pre-empt warms instead: by this episode's learned
             # dose (learning.prevention), else the configured one.
             ep = getattr(self, "_preempt_episode", None) or {}
+            # A pre-empt raised by a HEAT sign must not answer with warmth: hold instead.
+            heat = {"running_warm", "near_personal_warm_threshold", "bed_warming"}
+            reasons = set(getattr(getattr(self, "last_wake_risk", None), "reasons", None) or [])
+            reasons |= set(getattr(getattr(self, "last_precursor", None), "reasons", None) or [])
+            if reasons & heat:
+                return 0.0
             if ep.get("dose") is not None:
                 return max(0.0, float(ep["dose"]))
             return max(0.0, float(getattr(cfg.tunables, "preempt_warm_f", 0.0) or 0.0))

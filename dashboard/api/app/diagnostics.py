@@ -844,6 +844,17 @@ def _check_comfort_band_pinning(repo) -> dict:
                       f"level conversion unavailable ({exc!r})", None)
     lo = cool_edge - COMFORT_CLAMP_MARGIN_F
     hi = warm_edge + COMFORT_CLAMP_MARGIN_F
+    # The controller opens the warm side to the neutral plus comfort_clamp_warm_allowance_f
+    # (controller.decide). Judging against the sweep's edge alone called every tick above
+    # 70 F "pinned at the warm ceiling" on 2026-12-02, a night spent at 71-72 F under a 73 F
+    # ceiling.
+    try:
+        from sleepctl.config import AppConfig
+        allow = float(AppConfig.default().tunables.comfort_clamp_warm_allowance_f or 0.0)
+    except Exception:
+        allow = 0.0
+    if allow > 0 and _neutral:
+        hi = max(hi, _neutral + allow)
     # Tolerance matches the DEVICE's resolution, not an arbitrary epsilon. The Eight Sleep
     # level table is coarse (68.0 F and 68.5 F are the same level, -58, which reads back as
     # 68.0 F), so a band edge on a half-degree is often not exactly reachable. A tolerance
@@ -2270,6 +2281,22 @@ def _check_prevention_timing(repo) -> dict:
                   rep.detail, rep.remedy)
 
 
+def _other_hr_fresh(repo, max_age_s: float = 300.0) -> bool:
+    """Is the controller getting heart rate from anywhere (the frames it records) right now?"""
+    try:
+        row = repo.conn.execute(
+            "SELECT ts FROM raw_samples WHERE heart_rate IS NOT NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row or not row[0]:
+            return False
+        t = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+        if t.tzinfo is not None:
+            t = t.astimezone().replace(tzinfo=None)
+        return (datetime.now() - t).total_seconds() <= max_age_s
+    except Exception:
+        return False
+
+
 def _check_cardiac_sensor(repo) -> dict:
     """Dedicated BLE cardiac sensor (Polar Verity Sense -> /hr/ingest) freshness. Metadata only —
     reports streaming state, not raw HR/HRV."""
@@ -2299,6 +2326,13 @@ def _check_cardiac_sensor(repo) -> dict:
     except Exception:
         pass
     in_session = state in ("induction", "maintenance", "wake_recovery", "wake_window")
+    if in_session and _other_hr_fresh(repo):
+        # Not blind: heart rate is arriving from another source (the Apple Watch over Wi-Fi).
+        # 2026-12-03 this check failed the whole system ("steering blind") through a night the
+        # watch delivered heart rate every minute.
+        return _check("cardiac_sensor", "Cardiac sensor (Verity)", "info",
+                      f"not in use tonight (last sample {ago}); heart rate is coming from "
+                      "another source", None)
     if in_session:
         return _check("cardiac_sensor", "Cardiac sensor (Verity)", "fail",
                       f"NOT STREAMING during an active {state} session (last sample {ago}) — "

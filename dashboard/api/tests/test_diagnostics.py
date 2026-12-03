@@ -1163,7 +1163,11 @@ def test_a_night_spent_at_the_cold_floor_is_reported_with_the_remedy():
 
 def test_a_night_spent_at_the_warm_ceiling_is_reported_too():
     from app.diagnostics import _check_comfort_band_pinning
+    # The ceiling is the controller's: the sweep's warm edge, or the (re-anchored) neutral plus
+    # comfort_clamp_warm_allowance_f when that is warmer (66.9 + 1.0 + 3.0 = 70.9 F here).
     c = _check_comfort_band_pinning(_ComfortRepo(65.5, 68.0, [_lvl(68.5)] * 100))
+    assert c["status"] == "ok", c["detail"]
+    c = _check_comfort_band_pinning(_ComfortRepo(65.5, 68.0, [_lvl(71.0)] * 100))
     assert c["status"] == "warn"
     assert "WARM ceiling" in c["detail"]
 
@@ -1637,7 +1641,10 @@ def test_a_night_held_at_neutral_is_not_pinned_at_the_ceiling():
     # tonight's neutral, so holding there is not pinning either; the shifted ceiling is.
     c = _check_comfort_band_pinning(_ComfortRepo(67.0, 69.5, [_lvl(70.0)] * 100, neutral=69.0))
     assert c["status"] == "ok", c["detail"]
-    c = _check_comfort_band_pinning(_ComfortRepo(67.0, 69.5, [_lvl(71.0)] * 100, neutral=69.0))
+    # 2026-12-02: a night at 71-72 F under the 73 F ceiling (neutral 70 + 3) is not pinned.
+    c = _check_comfort_band_pinning(_ComfortRepo(67.0, 69.5, [_lvl(71.5)] * 100, neutral=69.0))
+    assert c["status"] == "ok", c["detail"]
+    c = _check_comfort_band_pinning(_ComfortRepo(67.0, 69.5, [_lvl(73.0)] * 100, neutral=69.0))
     assert c["status"] == "warn" and "WARM ceiling" in c["detail"]
 
 
@@ -1924,3 +1931,22 @@ def test_an_external_setpoint_is_not_a_conflict_when_we_are_not_commanding(repo,
     assert c["status"] == "info" and "not being commanded" in c["detail"]
     live = {"device": {}, "driving": True}
     assert diagnostics._check_external_conflict(repo, live, history=[])["status"] == "warn"
+
+
+def test_a_silent_verity_is_not_blind_while_the_watch_streams(monkeypatch):
+    """2026-12-03: the check failed the system ("steering blind") on a night the Apple Watch
+    delivered heart rate every minute; the Verity is not in use."""
+    import sqlite3
+    from datetime import datetime, timedelta
+    from app import bridge, diagnostics
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE raw_samples (id INTEGER PRIMARY KEY, ts TEXT, heart_rate REAL)")
+    conn.execute("INSERT INTO raw_samples (ts, heart_rate) VALUES (?, 58)",
+                 ((datetime.now() - timedelta(seconds=40)).isoformat(),))
+    repo = type("R", (), {"conn": conn})()
+    monkeypatch.setattr(bridge, "read_cardiac_sample", lambda c: {"age_seconds": 900.0})
+    monkeypatch.setattr(bridge, "read_runtime_state", lambda c, *a, **k: {"state": "maintenance"})
+    c = diagnostics._check_cardiac_sensor(repo)
+    assert c["status"] == "info" and "another source" in c["detail"]
+    conn.execute("DELETE FROM raw_samples")
+    assert diagnostics._check_cardiac_sensor(repo)["status"] == "fail"

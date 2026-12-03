@@ -16,7 +16,14 @@ export default function HealthBanner() {
     shouldRetryOnError: true,
     errorRetryInterval: 30000,
   });
-  if (error || !data) return null;
+  if (error) {
+    return (
+      <Link href="/diagnostics" className="block text-xs text-gray-500 px-1">
+        Can&apos;t check the system&apos;s health right now ›
+      </Link>
+    );
+  }
+  if (!data) return null;
   const a = attention(data);
   if (a.level !== 'action' && a.level !== 'down') return null;
   const down = a.level === 'down';

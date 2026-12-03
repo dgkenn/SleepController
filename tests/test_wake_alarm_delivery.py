@@ -186,3 +186,19 @@ def test_a_failed_send_is_recorded_as_a_degradation_not_swallowed():
     # not retry forever against a wall.
     assert "402" in window and "403" in window, "a subscription refusal must be detected as such"
     assert "alarm_write_denied" in window, "the refusal must be latched and published"
+
+
+def test_a_moved_alarm_is_written_again():
+    """2026-12-03: the wake moved 07:27 -> 08:00 after the alarm was written; the Pod kept 07:27."""
+    from types import SimpleNamespace
+    from sleepctl.loop.cycle import ControlCycle
+    cyc = ControlCycle.__new__(ControlCycle)
+    cyc._wake_alarm_sent = False
+    cyc.controller = SimpleNamespace(pending_wake_alarm=SimpleNamespace(time="07:27:00"))
+    assert cyc.pending_alarm() is not None
+    cyc.mark_alarm_sent()
+    assert cyc.pending_alarm() is None
+    cyc.controller.pending_wake_alarm = SimpleNamespace(time="08:00:00")
+    assert cyc.pending_alarm() is not None
+    cyc.mark_alarm_sent()
+    assert cyc.pending_alarm() is None

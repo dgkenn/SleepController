@@ -1371,6 +1371,7 @@ class LiveDashboardDaemon:
                     # the room. The user is up, so tonight's alarm is done with.
                     was_nap = self.session_mode == "nap"
                     self._stop_phone_alarm("woke_up")
+                    self._pod_ring_awake = True        # a ring in progress stops, no backstop
                     self._end_session("user is awake", clear_alarm=not was_nap)
                     if not was_nap:
                         self._start_light_dose("woke_up")
@@ -3149,8 +3150,38 @@ class LiveDashboardDaemon:
     #: back sooner (after POD_RING_MIN_HOLD_MIN).
     POD_RING_HOLD_MIN = 12.0
     POD_RING_MIN_HOLD_MIN = 1.0
-    #: Closer than this to the deadline the alarm at the deadline rings by itself.
-    POD_RING_MIN_LEAD_S = 120.0
+    #: Closer than this to the deadline the alarm at the deadline rings by itself (the moved
+    #: alarm must be back in place a minute before the deadline, after ringing for a while).
+    POD_RING_MIN_LEAD_S = 300.0
+
+    WAKE_ONCE_KV_KEY = "wake_once"
+
+    def _wake_once(self, kind: str) -> Optional[str]:
+        """The wake (its deadline) a once-per-wake action already ran for ("ring" / "hue"),
+        persisted: a restart inside the wake window must not ring again or re-run the sunrise
+        over lights the user turned off."""
+        cache = getattr(self, "_wake_once_cache", None)
+        if cache is None:
+            try:
+                row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                             (self.WAKE_ONCE_KV_KEY,)).fetchone()
+                cache = json.loads(row[0]) if row and row[0] else {}
+            except Exception:
+                cache = {}
+            self._wake_once_cache = cache
+        return cache.get(kind)
+
+    def _mark_wake_once(self, kind: str, key: Optional[str]) -> None:
+        self._wake_once(kind)
+        self._wake_once_cache[kind] = key
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.WAKE_ONCE_KV_KEY, json.dumps(self._wake_once_cache)))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("wake-once state", exc)
 
     def _pod_ring_state(self) -> Optional[dict]:
         if hasattr(self, "_pod_ring_cache"):
@@ -3176,22 +3207,35 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("pod ring state", exc)
 
-    async def _ring_pod_now(self, power: int, why: str, min_hold_min: float = None) -> bool:
-        """Move the Pod alarm to ring now. Returns whether the ring was set."""
+    async def _ring_pod_now(self, power: int, why: str, min_hold_min: float = None,
+                            deadline_unix: Optional[float] = None, test: bool = False) -> bool:
+        """Move the Pod alarm to ring now. Returns whether the ring was set.
+
+        ``deadline_unix``: the real alarm time; the original alarm is back in place a minute
+        before it, so the deadline still rings as the backstop. ``test``: a wake test never
+        skips the next real ring when the alarm is restored."""
         if self.dry_run or not hasattr(self.client, "ring_now") or self._pod_ring_state():
             return False
         if getattr(self, "_alarm_write_denied", False):
             return False
+        hold = float(min_hold_min if min_hold_min is not None else self.POD_RING_MIN_HOLD_MIN)
         try:
             res = await self.client.ring_now(int(power))
         except Exception as exc:
+            # The PUT may have reached the Pod even though the reply failed: keep the original
+            # alarm on record, so the restore path still puts it back.
+            orig = getattr(self.client, "_ring_restore", None)
+            if orig:
+                self._save_pod_ring_state({
+                    "fire_unix": time.time(), "fire": None, "orig": orig, "why": why,
+                    "power": int(power), "min_hold_min": hold, "deadline_unix": deadline_unix,
+                    "test": bool(test), "failed": True})
             self._skip("smart-wake vibration", exc, note="the alarm at the deadline still rings")
             return False
         self._save_pod_ring_state({
             "fire_unix": res.get("fire_unix"), "fire": res.get("fire"), "orig": res.get("orig"),
-            "why": why, "power": int(power),
-            "min_hold_min": float(min_hold_min if min_hold_min is not None
-                                  else self.POD_RING_MIN_HOLD_MIN)})
+            "why": why, "power": int(power), "min_hold_min": hold,
+            "deadline_unix": deadline_unix, "test": bool(test)})
         self._smart_wake_last = {"fire": res.get("fire"), "why": why,
                                  "stage": getattr(self, "_wake_last_stage", None)}
         self._log(f"smart wake: Pod vibration set for {str(res.get('fire'))[11:16]} ({why})")
@@ -3208,30 +3252,42 @@ class LiveDashboardDaemon:
         except Exception:
             now_ts = time.time()
         st = self._pod_ring_state()
+        la = (decision.log_payload or {}).get("wake_action") if decision else None
         if st:
             fire = float(st.get("fire_unix") or 0.0)
             out_of_bed = frame is not None and getattr(frame, "presence", None) is False
+            # Awake counts as up even in bed: "I'm awake" pressed, or the orchestrator has
+            # confirmed the wake (surfacing signs). Otherwise lying awake past the hold had the
+            # deadline backstop buzz a second time (2026-12-03 07:43 ring, 08:00 backstop).
+            awake = (out_of_bed or bool(getattr(self, "_pod_ring_awake", False))
+                     or bool(la and la.get("phase") in ("post_wake", "done")))
             held = now_ts - fire
-            if ((out_of_bed and held >= 60.0 * float(st.get("min_hold_min") or 1.0))
-                    or held >= 60.0 * self.POD_RING_HOLD_MIN):
+            hold_s = 60.0 * self.POD_RING_HOLD_MIN
+            dl = st.get("deadline_unix")
+            if dl:
+                # Back in place a minute before the deadline, so the deadline still rings.
+                hold_s = max(60.0, min(hold_s, float(dl) - fire - 60.0))
+            if ((awake and held >= 60.0 * float(st.get("min_hold_min") or 1.0))
+                    or held >= hold_s):
                 try:
-                    # Up: the deadline's own ring today is skipped. Still in bed after the hold:
-                    # it is left armed, so the deadline rings again as the backstop.
-                    res = await self.client.restore_alarm(skip_today=out_of_bed,
-                                                          orig=st.get("orig"))
+                    # Up: the deadline's own ring today is skipped. Still asleep in bed: it is
+                    # left armed, so the deadline rings again as the backstop. A wake test never
+                    # skips the next real ring.
+                    res = await self.client.restore_alarm(
+                        skip_today=bool(awake and not st.get("test")), orig=st.get("orig"))
                     self._save_pod_ring_state(None)
+                    self._pod_ring_awake = False
                     self._log(f"smart wake: alarm put back to {(res or {}).get('time')} "
                               f"(skip today's ring: {(res or {}).get('skip_next')})")
                 except Exception as exc:
                     self._skip("alarm restore", exc, note="retrying next tick")
             return
-        la = (decision.log_payload or {}).get("wake_action") if decision else None
         if not la or not la.get("should_wake") or la.get("phase") in ("post_wake", "done"):
             return
         key = la.get("target_time")
-        if key is None or getattr(self, "_pod_rung_for", None) == key:
+        if key is None or self._wake_once("ring") == key:
             return
-        self._pod_rung_for = key
+        self._mark_wake_once("ring", key)
         power = int((self.wake or {}).get("vibration_power") or 0)
         if power <= 0:
             return                                # a warm-up-only wake (the usual-time guess)
@@ -3242,7 +3298,22 @@ class LiveDashboardDaemon:
         if lead < self.POD_RING_MIN_LEAD_S:
             return                                # the deadline alarm is about to ring anyway
         await self._ring_pod_now(power, f"{la.get('reason') or 'light sleep'}; "
-                                        f"{lead / 60:.0f} min before the alarm")
+                                        f"{lead / 60:.0f} min before the alarm",
+                                 deadline_unix=now_ts + lead)
+
+    def _note_autopilot_tick(self, decision) -> None:
+        """Count tonight's maintenance ticks with the plan in force (auto mode, offsets set), so
+        a night mostly in manual mode or with Autopilot off is not scored as its plan."""
+        try:
+            if decision is None or getattr(decision.state, "value", "") != "maintenance":
+                return
+            plan = getattr(self, "autopilot_plan", None) or {}
+            nd = plan.get("night_date") or self.cycle.night_date(datetime.now())
+            from sleepctl.learning import autopilot
+            autopilot.note_tick(self.repo.conn, nd, bool(
+                self.mode == "auto" and self.cycle.controller.autopilot_offsets))
+        except Exception as exc:
+            self._skip("autopilot tick count", exc)
 
     def _autopilot_status(self) -> dict:
         p = getattr(self, "autopilot_plan", None) or {}
@@ -3291,7 +3362,7 @@ class LiveDashboardDaemon:
         rang = False
         if vibration:
             p = int(power or (self.wake or {}).get("vibration_power") or 60)
-            rang = await self._ring_pod_now(p, "wake test", min_hold_min=2.0)
+            rang = await self._ring_pod_now(p, "wake test", min_hold_min=2.0, test=True)
         lit = False
         if hue and self.hue_driver:
             # The same sunrise as a real wake, shortened to 3 minutes so it can be watched.
@@ -3329,11 +3400,11 @@ class LiveDashboardDaemon:
                     # a wake (alarm cleared) is turned off; lights the user put on are theirs.
                     self.hue_driver.set_level(0.0)
                     self.hue_driver.set_therapy(dose)
-                elif should and getattr(self, "_hue_woke_for", None) != key:
+                elif should and self._wake_once("hue") != key:
                     # The wake moment: the room's sunrise -- the dimmest warm light, fading to
                     # full daylight over wake_sunrise_min (the bridge runs the fade) -- once,
                     # then left on until you turn the lights off.
-                    self._hue_woke_for = key
+                    self._mark_wake_once("hue", key)
                     self._start_sunrise(60.0 * float(
                         getattr(self.cfg.tunables, "wake_sunrise_min", 10.0) or 10.0))
                     self.hue_driver.set_therapy(True)
@@ -3516,7 +3587,9 @@ class LiveDashboardDaemon:
                 # written, nothing is guarded. 2026-09-19 the daemon wrote ~70F all day, two
                 # hundred times, and the conflict check spent the day DEGRADED over it.
                 alarm = self.cycle.pending_alarm()
-                if alarm is not None and not self.dry_run:
+                # Not while a smart-wake ring has the alarm moved: the restore puts the original
+                # back first, and the changed time is written on the next tick.
+                if alarm is not None and not self.dry_run and not self._pod_ring_state():
                     # Confirm-on-success: if this raises (cloud 5xx, token refresh, or the Pod
                     # having no alarm slot), the spec stays pending and the next tick retries it,
                     # rather than the night silently losing its only wake mechanism.
@@ -3567,6 +3640,7 @@ class LiveDashboardDaemon:
         self._last_decision = decision
         self._maybe_alarm_light()         # the lamp at the alarm time set in the app
         await self._tend_pod_ring(decision, frame, now)   # vibration at the smart-wake moment
+        self._note_autopilot_tick(decision)
         self._maybe_phone_alarm()         # the phone, at the deadline, if the smart wake has not
         self._tend_phone_alarm()
         self._expire_passed_wake()        # an alarm that has passed is over, in memory and on disk

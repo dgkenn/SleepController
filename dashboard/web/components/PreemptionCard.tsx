@@ -67,7 +67,7 @@ export default function PreemptionCard() {
         </div>
       )}
 
-      {data.prevention && (
+      {data.prevention && data.prevention.verdict && (
         <div className="space-y-1">
           <p className="text-[10px] text-gray-500 uppercase tracking-wider">Does it work?</p>
           <p className="text-xs text-gray-300">
@@ -77,10 +77,10 @@ export default function PreemptionCard() {
                   data.prevention.wake_rate_withheld
                 )} of the ones left alone (${data.prevention.acted} vs ${data.prevention.withheld}): ${data.prevention.verdict}.`}
           </p>
-          {Object.keys(data.prevention.by_dose).length > 0 && (
+          {Object.keys(data.prevention.by_dose ?? {}).length > 0 && (
             <p className="text-[11px] text-gray-500">
               By dose:{' '}
-              {Object.entries(data.prevention.by_dose)
+              {Object.entries(data.prevention.by_dose ?? {})
                 .map(([d, v]) => `${d}°F ${pct(v.wake_rate)} woke (${v.episodes})`)
                 .join(' · ')}
             </p>

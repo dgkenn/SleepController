@@ -92,7 +92,7 @@ def test_the_warmth_starts_early_by_the_beds_reach_time_and_the_skin_lag():
 def _ledger():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE steer_events (maneuver TEXT, applied INT, caused_wake INT, dose_f REAL,"
-              " ts TEXT, resolved INT)")
+              " ts TEXT, resolved INT, night_date TEXT)")
     c.execute("CREATE TABLE raw_samples (ts TEXT, wake_event INT)")
     return c
 
@@ -106,7 +106,7 @@ def test_the_policy_and_the_verdict_come_from_the_ledger():
         rows.append(("preempt", 0, int(i < 10), None))
     rows += [("preempt", 1, int(i < 3), 0.5) for i in range(10)]
     for k, (m, a, w, d) in enumerate(rows):
-        c.execute("INSERT INTO steer_events VALUES (?,?,?,?,?,1)",
+        c.execute("INSERT INTO steer_events VALUES (?,?,?,?,?,1,NULL)",
                   (m, a, w, d, (t0 + timedelta(minutes=10 * k)).isoformat()))
     pol = prevention.dose_policy(c, [0.5, 1.0, 1.5])
     mean = {d: a / (a + b) for d, (a, b) in pol.items()}
@@ -115,3 +115,31 @@ def test_the_policy_and_the_verdict_come_from_the_ledger():
     assert s["acted"] == 30 and s["withheld"] == 20
     assert s["verdict"] == "prevents awakenings"
     assert s["by_dose"]["+1.0"]["episodes"] == 20
+
+
+def test_the_cover_under_the_body_is_not_read_as_running_warm():
+    """2026-12-02: the Pod 3 read 79-86 F under the body all night; as comfort evidence it kept
+    pre-emption on for 6.5 h and, a pre-empt warming this user, held the bed ~1.2 F warmer."""
+    from sleepctl.controller.wake_risk import WakeRiskAssessor
+    from sleepctl.models import SensorFrame, SleepStage
+    now = datetime(2026, 12, 3, 2, 0)
+    f = SensorFrame(timestamp=now, stage=SleepStage.LIGHT, heart_rate=55, movement=0.02,
+                    bed_temp_f=84.0, presence=True)
+    cfg = AppConfig.default()
+    risk = WakeRiskAssessor(cfg).assess(f, [f] * 6, now, target_temp_f=71.7,
+                                        sleep_hr_baseline=55, minutes_since_onset=180)
+    assert "running_warm" not in risk.reasons
+    cfg.tunables.bed_temp_comfort_signals = True
+    risk = WakeRiskAssessor(cfg).assess(f, [f] * 6, now, target_temp_f=71.7,
+                                        sleep_hr_baseline=55, minutes_since_onset=180)
+    assert "running_warm" in risk.reasons
+
+
+def test_a_heat_caused_preempt_never_warms():
+    cfg = AppConfig.default()
+    ctrl = SleepController(cfg)
+    ctrl._preempt_episode = {"act": True, "dose": 1.5}
+    ctrl.last_wake_risk = SimpleNamespace(reasons=["running_warm"])
+    assert ctrl._preempt_nudge_f(cfg) == 0.0
+    ctrl.last_wake_risk = SimpleNamespace(reasons=["hr_creep"])
+    assert ctrl._preempt_nudge_f(cfg) == 1.5

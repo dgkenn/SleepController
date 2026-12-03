@@ -280,6 +280,14 @@ class Tunables:
     #: ...and ADDS to the phase schedule (it used to be swallowed by the late warmth: the larger
     #: of the two applied), up to this far above neutral in total.
     preempt_max_total_f: float = 2.5
+    #: The Pod 3 reports a bed temperature, but it is the COVER UNDER THE BODY (79-86 F all
+    #: night: skin heat, not the water and not comfort). Read as comfort it made the wake-risk
+    #: "running_warm" / "near_personal_warm_threshold" and the precursor "bed_warming" votes
+    #: fire on nearly every tick of 2026-12-02, so pre-emption stayed on for 6.5 h and -- since
+    #: a pre-empt warms this user -- held the bed ~1.2 F warmer all night. Off until a reading
+    #: that means bed comfort exists (the closed loop ignores it for the same reason:
+    #: composite_feedback_enabled).
+    bed_temp_comfort_signals: bool = False
     # STAGE-LABEL ACTUATION OFF (2026-09-25 steering audit). The bed used to change target on
     # every deep/REM label change (deep bias, REM warmth, "deepen"). With deep scored 0-4% and
     # REM 33-47% on this band, that was a label-driven toggle between 70.0 and 70.5 F, 17-39

@@ -22,6 +22,11 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional
 
+#: Nights whose episodes say nothing about prevention. 2026-12-02: the Pod 3's under-body
+#: reading was taken as "running warm" all night (see config.bed_temp_comfort_signals), so
+#: pre-emption ran continuously on a false signal.
+VOID_NIGHTS = ("2026-12-02",)
+
 #: Beta prior of "prevented" per dose: weakly optimistic, so every dose gets tried.
 PRIOR = (2.0, 1.0)
 MIN_PER_ARM = 15
@@ -30,9 +35,11 @@ HORIZON_MIN = 45.0
 
 def _rows(conn) -> list:
     try:
+        marks = ",".join("?" * len(VOID_NIGHTS))
         return conn.execute(
             "SELECT applied, caused_wake, dose_f, ts FROM steer_events "
-            "WHERE maneuver = 'preempt' AND resolved = 1").fetchall()
+            f"WHERE maneuver = 'preempt' AND resolved = 1 AND "
+            f"COALESCE(night_date, '') NOT IN ({marks})", VOID_NIGHTS).fetchall()
     except Exception:
         try:
             return [(r[0], r[1], None, r[2]) for r in conn.execute(

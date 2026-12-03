@@ -61,11 +61,16 @@ def test_high_movement_gates_autonomic_signals():
     assert "hr_creep" not in a.reasons and "hrv_decay" not in a.reasons
 
 
-def test_bed_warming_trend_contributes():
+def test_bed_warming_trend_contributes_only_when_the_reading_means_comfort():
     specs = [{"heart_rate": 55, "hrv": 60, "movement": 0.05,
               "bed_temp_f": 86 + i * 0.25, "respiratory_rate": 14} for i in range(10)]
     frames = _series(specs)
+    # Default: the Pod 3's bed reading is skin heat under the body, not comfort -> ignored.
     a = _det().detect(frames[-1], frames[:-1], frames[-1].timestamp, 55, 60)
+    assert "bed_warming" not in a.reasons
+    cfg = AppConfig.default()
+    cfg.tunables.bed_temp_comfort_signals = True
+    a = PrecursorDetector(cfg).detect(frames[-1], frames[:-1], frames[-1].timestamp, 55, 60)
     assert "bed_warming" in a.reasons
 
 

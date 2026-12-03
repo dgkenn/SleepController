@@ -183,6 +183,8 @@ class WakeRiskAssessor:
         self.hr_creep = getattr(t, "wake_risk_hr_creep_bpm", 4.0)
         self.move_rise = getattr(t, "wake_risk_movement", 0.3)
         self.warm_margin_f = getattr(t, "wake_risk_warm_margin_f", 1.5)
+        # config.bed_temp_comfort_signals: the Pod's bed reading is skin heat, not comfort.
+        self.use_bed_temp = bool(getattr(t, "bed_temp_comfort_signals", False)) if t else False
         self.preempt_threshold = getattr(t, "wake_risk_preempt_threshold", 0.5)
         self.context_cap = getattr(t, "wake_risk_context_cap", 0.30)
         # Default to the evidence-backed presets until the ML supplies learned profiles.
@@ -231,13 +233,14 @@ class WakeRiskAssessor:
             reasons.append("restless")
 
         # 3) bed running warm vs target -- the dominant trigger for a hot sleeper
-        if frame.bed_temp_f is not None and target_temp_f is not None:
-            if frame.bed_temp_f >= target_temp_f + self.warm_margin_f:
+        bed_f = frame.bed_temp_f if self.use_bed_temp else None
+        if bed_f is not None and target_temp_f is not None:
+            if bed_f >= target_temp_f + self.warm_margin_f:
                 evidence += 0.30
                 reasons.append("running_warm")
         if (self.profile.warm_temp_threshold_f is not None
-                and frame.bed_temp_f is not None
-                and frame.bed_temp_f >= self.profile.warm_temp_threshold_f):
+                and bed_f is not None
+                and bed_f >= self.profile.warm_temp_threshold_f):
             evidence += 0.18
             reasons.append("near_personal_warm_threshold")
 
