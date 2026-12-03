@@ -1,3 +1,5 @@
+import { stateLabel } from '@/lib/labels';
+
 interface StateBadgeProps {
   state: string;
   mode?: string;
@@ -24,7 +26,7 @@ export default function StateBadge({ state, mode, stale }: StateBadgeProps) {
         className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold border ${colorClass}`}
       >
         <span className="w-2 h-2 rounded-full bg-current mr-2 animate-pulse" />
-        {state.charAt(0).toUpperCase() + state.slice(1)}
+        {stateLabel(state)}
       </span>
       {mode && (
         <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-gray-700/40 text-gray-400 border border-gray-600/30">

@@ -10,6 +10,7 @@ import ArmbandCard from '@/components/ArmbandCard';
 import AlertBanner from '@/components/AlertBanner';
 import EmergencyStop from '@/components/EmergencyStop';
 import QuickTemp from '@/components/QuickTemp';
+import BedtimePanel from '@/components/BedtimePanel';
 import CheckInCard from '@/components/CheckInCard';
 import ReadinessCard from '@/components/ReadinessCard';
 import ShiftCard from '@/components/ShiftCard';
@@ -29,6 +30,13 @@ function HomeContent() {
 
   // Sync alerts when data changes
   const currentAlerts = data?.alerts ?? alerts;
+  // Bedtime: the evening and night, or any time a night is running. Home then shows the night
+  // at a glance and the +/-, and the daytime cards step aside.
+  const hour = new Date().getHours();
+  const nightState = ['induction', 'maintenance', 'wake_recovery', 'wake_window'].includes(
+    String(data?.state ?? '').toLowerCase()
+  );
+  const bedtime = nightState || hour >= 20 || hour < 6;
 
   const handleAck = (id: string) => {
     setAlerts((prev) => prev.filter((a) => a.id !== id));
@@ -79,14 +87,22 @@ function HomeContent() {
             <AlertBanner alerts={currentAlerts} onAck={handleAck} />
           )}
 
-          {/* Hero temps + armed wake alarm — "what's my bed doing + when's my alarm" */}
-          <StatusHero data={data} />
+          {bedtime ? (
+            <BedtimePanel data={data} />
+          ) : (
+            /* Hero temps + armed wake alarm — "what's my bed doing + when's my alarm" */
+            <StatusHero data={data} />
+          )}
 
           {/* Realtime temperature control */}
-          <QuickTemp targetF={data.target_temp_f} powerOn={data.power_on ?? true} />
+          <QuickTemp
+            targetF={data.target_temp_f}
+            powerOn={data.power_on ?? true}
+            heldHint={data.mode === 'auto' && !['idle', 'off', 'stopped'].includes(String(data.state).toLowerCase())}
+          />
 
           {/* Last night summary -- the one number you want first thing */}
-          {data.last_night && (
+          {!bedtime && data.last_night && (
             <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider">
@@ -140,7 +156,7 @@ function HomeContent() {
           {/* Wake-up exit survey (shown when a check-in is due). Below the summary, not above
               it: a 20-second form is a lot to put between a half-awake person and "how did I
               sleep", and it only appears on mornings anyway. */}
-          {checkin?.due && (
+          {!bedtime && checkin?.due && (
             <Disclosure title="How did you sleep?" summary="20-second check-in" storageKey="home-checkin">
               <CheckInCard date={checkin.date} onDone={() => mutateCheckin()} />
             </Disclosure>
@@ -149,11 +165,13 @@ function HomeContent() {
           {/* Planning -- readiness, shift debt, circadian. Three tall cards of guidance that
               used to sit above the summary and make Home three screens long. Collapsed by
               default; the section remembers if you open it. */}
-          <Disclosure title="Today's plan" summary="readiness · shift · circadian" storageKey="home-plan">
-            <ReadinessCard />
-            <ShiftCard />
-            <CircadianCard />
-          </Disclosure>
+          {!bedtime && (
+            <Disclosure title="Today's plan" summary="readiness · shift · circadian" storageKey="home-plan">
+              <ReadinessCard />
+              <ShiftCard />
+              <CircadianCard />
+            </Disclosure>
+          )}
 
           {/* Reset (two taps): small here; the full controls are on Tonight */}
           <EmergencyStop compact />

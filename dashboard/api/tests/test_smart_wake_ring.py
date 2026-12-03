@@ -277,3 +277,35 @@ def test_a_restart_in_the_wake_window_does_not_ring_or_light_again():
     _run(d2._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
     d2._drive_dawn(_decision(True, deadline))
     assert len(calls) == n and d2.hue_driver.sunrises == []
+
+
+def test_the_apps_plus_minus_in_auto_is_held_then_handed_back_and_learned():
+    """In Auto during a night the app's +/- works like the Eight Sleep dial: held for an hour,
+    recorded (event user_override_adopted, which Autopilot learns from), mode stays auto."""
+    d, _ = _daemon()
+    from sleepctl.models import ControllerState
+    d.cycle.controller.sm.state = ControllerState.MAINTENANCE
+    d.mode, d.last_target_f = "auto", 70.0
+    d.repo.conn.execute("DELETE FROM events WHERE code='user_override_adopted'")
+    d.repo.conn.commit()
+    bridge.enqueue_command(d.repo.conn, "nudge_temp", {"delta_f": 1.0})
+    _run(d._apply_commands())
+    assert d.mode == "auto"
+    uo = d._user_override
+    assert uo and abs(uo["target_f"] - 71.0) < 1e-6 and uo["warmer"] is True
+    assert d._user_override_active(d.client.now())
+    n = d.repo.conn.execute("SELECT COUNT(*) FROM events WHERE code='user_override_adopted'"
+                            ).fetchone()[0]
+    assert n == 1
+    # a second tap builds on the held value
+    bridge.enqueue_command(d.repo.conn, "nudge_temp", {"delta_f": 1.0})
+    _run(d._apply_commands())
+    assert abs(d._user_override["target_f"] - 72.0) < 1e-6 and d.mode == "auto"
+
+
+def test_outside_a_night_the_app_still_sets_manual():
+    d, _ = _daemon()
+    d.mode = "auto"
+    bridge.enqueue_command(d.repo.conn, "nudge_temp", {"delta_f": 1.0})
+    _run(d._apply_commands())
+    assert d.mode == "manual"

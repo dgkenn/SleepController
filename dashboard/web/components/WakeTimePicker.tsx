@@ -65,6 +65,7 @@ export default function WakeTimePicker({
     `${Math.floor(m / 60) % 12 || 12}:${String(m % 60).padStart(2, '0')}${m < 720 ? ' am' : ' pm'}`;
   const windowStart = clock(startMin);
   const windowEnd = Number.isNaN(hh) ? value : clock(hh * 60 + mm);
+  const fallbackStart = clock((((hh * 60 + mm - Math.round(win * 0.4)) % 1440) + 1440) % 1440);
   const steps: { on: boolean; short: string; label: string }[] = [
     { on: vibration > 0 && (status?.vibration ?? true), short: 'Vibration', label: 'Bed vibration (starts gentle, builds)' },
     { on: !!status?.lamp, short: 'Therapy lamp', label: 'Therapy lamp' },
@@ -176,8 +177,10 @@ export default function WakeTimePicker({
       <p className="text-xs text-gray-400">
         {windowMin > 0 ? (
           <>
-            Wakes you at your lightest sleep between <b className="text-white">{windowStart}</b> and{' '}
-            <b className="text-white">{windowEnd}</b>.
+            Between <b className="text-white">{windowStart}</b> and <b className="text-white">{windowEnd}</b>{' '}
+            it wakes you when you start to surface on your own; if you don&apos;t, at your first light
+            sleep after <b className="text-white">{fallbackStart}</b>. Never from deep sleep before{' '}
+            {windowEnd}.
           </>
         ) : (
           <>Wakes you at your lightest sleep in a window chosen for tonight, by {windowEnd}.</>

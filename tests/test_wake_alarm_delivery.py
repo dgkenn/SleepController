@@ -214,9 +214,9 @@ def test_a_picked_window_is_honoured_exactly_even_in_sleep_debt():
     now = deadline - timedelta(minutes=29)
     f = SensorFrame(timestamp=now, stage=SleepStage.LIGHT, stage_confidence=0.9, heart_rate=55,
                     movement=0.02, presence=True)
-    auto = WakeOrchestrator(WakeConfig()).evaluate(now, f, [f], deadline, debt_min=600,
-                                                  window_min=30)
-    fixed = WakeOrchestrator(WakeConfig()).evaluate(now, f, [f], deadline, debt_min=600,
-                                                   window_min=30, fixed_window=True)
+    auto = WakeOrchestrator(WakeConfig(wait_for_surfacing=False)).evaluate(
+        now, f, [f], deadline, debt_min=600, window_min=30)
+    fixed = WakeOrchestrator(WakeConfig(wait_for_surfacing=False)).evaluate(
+        now, f, [f], deadline, debt_min=600, window_min=30, fixed_window=True)
     assert auto.should_wake is False          # Auto: the debt narrows the window
     assert fixed.should_wake is True          # picked: 7:31 is inside 7:30-8:00

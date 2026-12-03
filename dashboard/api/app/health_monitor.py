@@ -143,7 +143,12 @@ def evaluate_health(
     cardiac_age = extra.get("cardiac_age_s")
     state = str(runtime_state.get("state") or "").lower()
     in_session = state in ("induction", "maintenance", "wake_recovery", "wake_window")
-    if in_session and isinstance(cardiac_age, (int, float)) and cardiac_age >= _CARDIAC_LOST_S:
+    # ...but not while heart rate keeps arriving from another source (the Apple Watch): the
+    # band not being worn is not blindness (2026-12-03, a false "steering blind" alert).
+    hr_age = extra.get("hr_age_s")
+    hr_flowing = isinstance(hr_age, (int, float)) and hr_age < 300
+    if (in_session and not hr_flowing and isinstance(cardiac_age, (int, float))
+            and cardiac_age >= _CARDIAC_LOST_S):
         mins = int(cardiac_age // 60)
         issues.append({
             "code": "cardiac_sensor_lost",

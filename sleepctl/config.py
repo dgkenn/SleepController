@@ -75,6 +75,12 @@ class Tunables:
     #: At the wake moment the room's Hue lights run a sunrise: the dimmest warm light, fading
     #: to full daylight over this many minutes (the bridge runs the fade), then left on.
     wake_sunrise_min: float = 10.0
+    #: Inside the window, light sleep alone waits for a sign of surfacing (a turn, P(wake) over
+    #: the bar, awake) until the last ``wake_light_fallback_frac`` of the window; from there the
+    #: first light minute wakes. Late-night sleep is labelled light ~90% of the time, so without
+    #: this the wake was simply the window's first light minute. (WakeConfig, 2026-12-03.)
+    wake_wait_for_surfacing: bool = True
+    wake_light_fallback_frac: float = 0.4
     # ...and how long AFTER the required wake time the window stays open. Without this bound the
     # window never closed: `now >= required_wake - wake_window_min` is true for the rest of the
     # day, WAKE_WINDOW is written to hold "until the user leaves the bed", and a bed exit needs

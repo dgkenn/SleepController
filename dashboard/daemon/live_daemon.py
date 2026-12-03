@@ -1068,6 +1068,37 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("user override", exc)
 
+    def _app_change_is_override(self, p: dict) -> bool:
+        """An app temperature change in Auto during a session (not from Manual mode, and not
+        flagged ``{"manual": true}``) is a timed override like the dial, not a mode switch."""
+        return (self.mode == "auto" and self._session_running() and not p.get("manual")
+                and not self.paused and self.power_on)
+
+    async def _app_override(self, p: dict, kind: str) -> None:
+        now = self.client.now()
+        ctl = self.cycle.controller
+        uo = getattr(self, "_user_override", None)
+        if uo and self._user_override_active(now):
+            from sleepctl.controller.calibration import level_to_fahrenheit
+            base_f = float(uo.get("target_f") or level_to_fahrenheit(int(uo["level"])))
+        else:
+            base_f = float(self.last_target_f if self.last_target_f is not None
+                           else cs.NUDGE_FALLBACK_F)
+        target = (cs.clamp_temp(p.get("target_f")) if kind == "set_temp"
+                  else cs.clamp_temp(base_f + float(p.get("delta_f", 0))))
+        level = ctl.thermal.to_level(target)
+        ours = getattr(self, "_last_commanded_level", None)
+        if ours is None:
+            ours = ctl.thermal.to_level(base_f)
+        # Adopt first (it ignores a level that is our own recent write), then write it.
+        self._adopt_user_override(level, int(ours), now, bounds=True)
+        if getattr(self, "_user_override", None):
+            self._user_override["target_f"] = target
+        await self._set_level(level)
+        self._log(f"app temperature change: {target:.1f}F held "
+                  f"{float(getattr(self.cfg.tunables, 'user_override_hold_min', 60.0)):.0f} min, "
+                  "then Autopilot resumes")
+
     def _user_override_active(self, now) -> bool:
         uo = getattr(self, "_user_override", None)
         return bool(uo and now < uo.get("until", now))
@@ -1302,6 +1333,12 @@ class LiveDashboardDaemon:
                     self.repo.save_setpoints(self.cfg.default_setpoints())
                 elif t == "set_mode":
                     cs.apply_set_mode(self, p)
+                elif t in ("set_temp", "nudge_temp") and self._app_change_is_override(p):
+                    # In Auto during a night, the app's +/- behaves like the Eight Sleep dial:
+                    # held for an hour, then Autopilot resumes -- and recorded, so Autopilot
+                    # learns from it and tonight's floor/ceiling moves. (It used to switch the
+                    # rest of the night to Manual, unlearned.)
+                    await self._app_override(p, t)
                 elif t == "set_temp":
                     cs.apply_set_temp(self, p)
                     self._user_override = None      # set through OUR UI: an instruction to us
@@ -2253,6 +2290,15 @@ class LiveDashboardDaemon:
         target = decision.target_temp_f if decision else None
         if self.mode == "manual" and self.manual_target_f is not None:
             target = self.manual_target_f
+        else:
+            # A held override (the dial, or the app's +/- in Auto) is what the bed runs now.
+            uo = getattr(self, "_user_override", None)
+            try:
+                if uo and self._user_override_active(self.client.now()):
+                    from sleepctl.controller.calibration import level_to_fahrenheit
+                    target = float(uo.get("target_f") or level_to_fahrenheit(int(uo["level"])))
+            except Exception:
+                pass
         if target is not None:
             self.last_target_f = target
         mode = "away" if self.away else ("paused" if self.paused else self.mode)
@@ -2348,6 +2394,10 @@ class LiveDashboardDaemon:
                       # Verity is the only source of stage/HR/movement. Feeds health_monitor's
                       # `cardiac_sensor_lost` alert.
                       "cardiac_age_s": self._cardiac_age_s(),
+                      # Seconds since the controller last had a heart rate from any source:
+                      # the band being silent is not blindness while the watch streams.
+                      "hr_age_s": (round(time.monotonic() - self._last_hr_mono, 1)
+                                   if getattr(self, "_last_hr_mono", None) else None),
                       "phone_fused": self._phone_fused,
                       # "estimated" => the sleep stage steering the controller was DERIVED from an
                       # external HR sensor's vitals (no Pod stage); "sensor" => a real device stage.
@@ -3541,6 +3591,8 @@ class LiveDashboardDaemon:
         self._refresh_hue()
         await self.client.update()
         frame = self._read_frame()
+        if getattr(frame, "heart_rate", None) is not None:
+            self._last_hr_mono = time.monotonic()      # from ANY source (watch, band, Pod)
         now = self.client.now()
         self._record_thermal(frame, now)
         await self._watch_sync_backfill()

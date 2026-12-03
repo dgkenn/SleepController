@@ -46,3 +46,13 @@ def test_missing_cardiac_age_is_not_an_alert():
     """Absence of the field (older daemon, or never any wearable) is not evidence of loss."""
     assert "cardiac_sensor_lost" not in _codes(hm.evaluate_health(_state()))
     assert "cardiac_sensor_lost" not in _codes(hm.evaluate_health(_state(cardiac_age_s=None)))
+
+
+
+def test_no_alert_while_heart_rate_arrives_from_another_source():
+    """2026-12-03: the band was not worn and the watch streamed heart rate every minute, yet the
+    alert said the controller was steering blind."""
+    issues = hm.evaluate_health(_state(cardiac_age_s=7200.0, hr_age_s=40.0))
+    assert "cardiac_sensor_lost" not in _codes(issues)
+    issues = hm.evaluate_health(_state(cardiac_age_s=7200.0, hr_age_s=900.0))
+    assert "cardiac_sensor_lost" in _codes(issues)

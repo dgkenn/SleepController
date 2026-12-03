@@ -27,7 +27,7 @@ def test_holds_in_deep_sleep_runs_dawn_ramp():
 
 
 def test_fires_gently_on_light_sleep_in_window():
-    o = WakeOrchestrator(WakeConfig(window_min=30))
+    o = WakeOrchestrator(WakeConfig(window_min=30, wait_for_surfacing=False))
     now = WAKE - timedelta(minutes=20)
     a = o.evaluate(now, _f(SleepStage.LIGHT, now), [], WAKE)
     assert a.should_wake is True
@@ -36,7 +36,8 @@ def test_fires_gently_on_light_sleep_in_window():
 
 
 def test_escalation_ladder_then_max_at_deadline():
-    cfg = WakeConfig(window_min=30, escalate_gentle_s=120, escalate_strong_s=240)
+    cfg = WakeConfig(window_min=30, escalate_gentle_s=120, escalate_strong_s=240,
+                     wait_for_surfacing=False)
     o = WakeOrchestrator(cfg)
     start = WAKE - timedelta(minutes=15)
     o.evaluate(start, _f(SleepStage.LIGHT, start), [], WAKE)          # engage gentle
@@ -115,9 +116,9 @@ def test_confirmation_requires_sustained_wake_and_reescalates_on_relapse():
 def test_high_debt_narrows_window_to_protect_sleep():
     # A light moment 25 min early wakes a rested user but NOT a heavily indebted one (squeeze sleep).
     now = WAKE - timedelta(minutes=25)
-    rested = WakeOrchestrator(WakeConfig(window_min=30))
+    rested = WakeOrchestrator(WakeConfig(window_min=30, wait_for_surfacing=False))
     a_rest = rested.evaluate(now, _f(SleepStage.LIGHT, now), [], WAKE, debt_min=0.0)
-    indebt = WakeOrchestrator(WakeConfig(window_min=30))
+    indebt = WakeOrchestrator(WakeConfig(window_min=30, wait_for_surfacing=False))
     a_debt = indebt.evaluate(now, _f(SleepStage.LIGHT, now), [], WAKE, debt_min=400.0)
     assert a_rest.should_wake is True
     assert a_debt.should_wake is False
@@ -159,7 +160,7 @@ def test_post_wake_dose_ends_on_bed_exit():
 
 
 def test_vibration_is_rhythmic_not_a_flat_buzz():
-    o = WakeOrchestrator(WakeConfig(window_min=30))
+    o = WakeOrchestrator(WakeConfig(window_min=30, wait_for_surfacing=False))
     gentle = o.evaluate(WAKE - timedelta(minutes=20), _f(SleepStage.LIGHT, WAKE), [], WAKE)
     assert gentle.should_wake is True and gentle.vibration_pulse == "slow"
     fire = o.evaluate(WAKE, _f(SleepStage.LIGHT, WAKE), [], WAKE)
@@ -198,7 +199,7 @@ def test_gym_go_moves_the_deadline_earlier():
 
 def test_a_low_confidence_deep_label_does_not_hold_the_wake():
     """2026-09-08 04:14: DEEP at 0.45 on a single 61 bpm tick inside the wake window."""
-    o = WakeOrchestrator(WakeConfig(window_min=30))
+    o = WakeOrchestrator(WakeConfig(window_min=30, wait_for_surfacing=False))
     now = WAKE - timedelta(minutes=20)
     f = _f(SleepStage.DEEP, now)
     f.stage_confidence = 0.45
@@ -231,3 +232,32 @@ def test_a_movement_cluster_with_the_heart_rate_up_is_a_surfacing_moment():
     o2 = WakeOrchestrator(WakeConfig(window_min=30, thermal_dawn_min=20))
     a = o2.evaluate(now, f, [], WAKE, hr_base=58.0)
     assert a.should_wake is False
+
+
+
+# ---- surfacing first (2026-12-03) ----------------------------------------------------------
+def test_light_sleep_waits_for_surfacing_then_falls_back_late_in_the_window():
+    """Late-night sleep is labelled light ~90% of the time: light alone used to mean the window's
+    first minute. Now it waits for a sign of surfacing until the last 40% of the window."""
+    o = WakeOrchestrator(WakeConfig(window_min=30))
+    early = WAKE - timedelta(minutes=25)
+    a = o.evaluate(early, _f(SleepStage.LIGHT, early), [], WAKE)
+    assert a.should_wake is False and a.phase == "watch"
+    late = WAKE - timedelta(minutes=11)                   # inside the last 12 min
+    a = o.evaluate(late, _f(SleepStage.LIGHT, late), [], WAKE)
+    assert a.should_wake is True and "last part" in a.reason
+
+
+def test_a_turn_in_light_sleep_wakes_at_once():
+    o = WakeOrchestrator(WakeConfig(window_min=30))
+    now = WAKE - timedelta(minutes=25)
+    a = o.evaluate(now, _f(SleepStage.LIGHT, now, movement=0.5, hr=72.0), [], WAKE)
+    assert a.should_wake is True and "surfacing" in a.reason
+
+
+def test_rem_and_deep_still_hold_and_the_deadline_still_fires():
+    o = WakeOrchestrator(WakeConfig(window_min=30))
+    now = WAKE - timedelta(minutes=20)
+    assert o.evaluate(now, _f(SleepStage.REM, now), [], WAKE).should_wake is False
+    a = o.evaluate(WAKE, _f(SleepStage.DEEP, WAKE), [], WAKE)
+    assert a.should_wake is True

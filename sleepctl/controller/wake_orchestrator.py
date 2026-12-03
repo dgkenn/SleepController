@@ -82,6 +82,14 @@ class WakeConfig:
     cold_snap_min: int = 10         # ...held this long after you surface; a jolt, not a soak
     debt_window_shrink: float = 0.4  # high debt shrinks the early window by up to this fraction
     debt_threshold_raise: float = 0.15  # ...and raises the liftable bar by up to this
+    # SURFACING FIRST (2026-12-03). Late-night sleep is labelled light ~90% of the time, so
+    # "the first light minute in the window" was simply the window's opening minute. Now light
+    # sleep alone waits for a sign of surfacing (P(wake) over the liftable bar, a movement
+    # cluster with the heart rate up, or awake) until the last ``light_fallback_frac`` of the
+    # window; from there the first light minute wakes as before. The deadline still always
+    # fires, and confident deep sleep is still held.
+    wait_for_surfacing: bool = True
+    light_fallback_frac: float = 0.4
 
     @staticmethod
     def from_tunables(t) -> "WakeConfig":
@@ -90,6 +98,9 @@ class WakeConfig:
         c.post_wake_light_min = int(getattr(t, "post_wake_light_min", c.post_wake_light_min))
         c.cold_snap_enabled = bool(getattr(t, "wake_cold_snap_enabled", c.cold_snap_enabled))
         c.cold_snap_min = int(getattr(t, "wake_cold_snap_min", c.cold_snap_min))
+        c.wait_for_surfacing = bool(getattr(t, "wake_wait_for_surfacing", c.wait_for_surfacing))
+        c.light_fallback_frac = float(getattr(t, "wake_light_fallback_frac",
+                                              c.light_fallback_frac))
         if getattr(t, "wake_vibration_enabled", True):
             c.gentle_vibration = int(getattr(t, "wake_vibration_power", c.gentle_vibration))
         else:
@@ -335,13 +346,31 @@ class WakeOrchestrator:
 
         secs_to_deadline = (required_wake - now).total_seconds()
         liftable = self._is_liftable(frame, p_wake, data_stale, p_liftable)
-        if not liftable and self._surfacing_by_motion(frame, now, hr_base):
+        by_motion = self._surfacing_by_motion(frame, now, hr_base)
+        if not liftable and by_motion:
             liftable = True
+        # A sign of coming up on one's own, beyond the stage label.
+        surfacing = liftable and (
+            by_motion or frame.stage is SleepStage.AWAKE
+            or (frame.movement or 0.0) >= 0.4                     # a turn
+            or (not data_stale and p_wake is not None and p_wake >= p_liftable))
+        fallback_start = required_wake - timedelta(
+            minutes=eff_window * max(0.0, min(1.0, c.light_fallback_frac)))
 
         if self._engaged_at is None:
-            if now >= window_start and liftable:
+            in_window = now >= window_start
+            take = in_window and liftable and (
+                not c.wait_for_surfacing or surfacing or now >= fallback_start)
+            if take:
                 self._engaged_at = now
-                reason = "light/surfacing moment in-window — waking gently now"
+                reason = ("surfacing in-window — waking gently now" if surfacing
+                          else "light sleep in the last part of the window — waking gently now")
+            elif in_window and liftable:
+                # Light, but no sign of surfacing yet: keep watching (the dawn ramp runs).
+                intent = ThermalIntent.WAKE_RAMP if now >= dawn_start else ThermalIntent.NEUTRAL
+                return WakeAction("watch", False, 0, intent, required_wake, p_wake, light, cyc,
+                                  "light sleep — waiting for a sign of surfacing until "
+                                  f"{fallback_start.strftime('%H:%M')}")
             else:
                 # Deep / not liftable. Decide WAIT vs ENGAGE using the cycle prediction.
                 must_engage = secs_to_deadline <= c.hard_buffer_s
@@ -359,7 +388,8 @@ class WakeOrchestrator:
                             f"deep now, but a light ascent is ~{cyc['minutes_to_next_light']:.0f} min "
                             "out — waiting for the gentler wake")
                     elif now >= dawn_start:
-                        phase, why = "dawn", "holding through deep — dawn ramp on"
+                        phase, why = "dawn", ("holding through deep — dawn ramp on"
+                                              if in_window else "dawn ramp on — window not open yet")
                     else:
                         phase, why = "hold", "waiting for a light-sleep moment"
                     return WakeAction(phase, False, 0, intent, required_wake, p_wake, light, cyc, why)

@@ -15,6 +15,7 @@ import SafetyGuardrailCard from '@/components/SafetyGuardrailCard';
 import GymCard from '@/components/GymCard';
 import HueCard from '@/components/HueCard';
 import AutopilotCard from '@/components/AutopilotCard';
+import { stateLabel } from '@/lib/labels';
 import WakeLightCard from '@/components/WakeLightCard';
 import PhoneAlarmCard from '@/components/PhoneAlarmCard';
 import DeviceStatusCard from '@/components/DeviceStatusCard';
@@ -244,7 +245,7 @@ function TonightContent() {
         <div className="px-4 pt-14 pb-4">
           <h1 className="text-xl font-bold text-white mb-1">Tonight</h1>
           <p className="text-sm text-gray-500">
-            {state === 'idle' ? 'Not in bed yet' : <>Now: <span className="text-white font-medium">{state}</span></>}
+            {state === 'idle' ? 'Not in bed yet' : <>Now: <span className="text-white font-medium">{stateLabel(state)}</span></>}
           </p>
         </div>
 

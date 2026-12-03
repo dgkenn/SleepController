@@ -7,12 +7,14 @@ interface QuickTempProps {
   targetF: number | null;
   powerOn: boolean;
   step?: number;
+  /** Auto during a night: a tap is held for an hour, then Autopilot resumes. */
+  heldHint?: boolean;
 }
 
 /** Realtime bed-temperature control on the Home screen. The +/- buttons send a
  *  relative nudge the daemon applies within ~1s; the value reconciles with the
  *  live status stream. */
-export default function QuickTemp({ targetF, powerOn, step = 1 }: QuickTempProps) {
+export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false }: QuickTempProps) {
   const [optimistic, setOptimistic] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -68,6 +70,11 @@ export default function QuickTemp({ targetF, powerOn, step = 1 }: QuickTempProps
           +
         </button>
       </div>
+      {heldHint && powerOn && (
+        <p className="text-[11px] text-gray-600 text-center mt-2">
+          A change holds for an hour, then Autopilot takes over again (and learns from it).
+        </p>
+      )}
     </div>
   );
 }
