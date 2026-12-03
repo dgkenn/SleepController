@@ -151,11 +151,16 @@ class WakeProfile:
         eta_circ = (lo - m) % 1440
         if 0 < eta_circ <= 180:  # only when it's within ~3h ahead
             candidates.append((float(eta_circ), "circadian"))
-        # next personal recurring wake time
-        for c in self.awakening_minutes:
-            eta = (c - m) % 1440
-            if 0 < eta <= 120:
-                candidates.append((float(eta), "recurring"))
+        # next personal recurring wake time -- only while the recurring times still identify
+        # moments. 2026-12-03: 22 "recurring" times, one every 30 min from 21:15 to 07:45, kept
+        # a window under the ~18 min lead most of the night, so anticipatory pre-emption (which
+        # needs no live evidence) ran on the clock alone. near_recurring_time already ignores a
+        # profile that diffuse; the anticipation now does too.
+        if self.effective_cluster_half_width() > 0.0:
+            for c in self.awakening_minutes:
+                eta = (c - m) % 1440
+                if 0 < eta <= 120:
+                    candidates.append((float(eta), "recurring"))
         if not candidates:
             return None, None
         eta, wtype = min(candidates, key=lambda x: x[0])

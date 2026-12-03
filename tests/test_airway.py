@@ -138,3 +138,15 @@ def test_a_night_stored_twice_is_counted_once(repo):
     r = airway.night_airway(repo.conn, lo, hi)
     assert abs(r["total_sleep_min"] - 416) < 1.0         # 7 h minus the 4 min awake
     assert r["deep_min"] == 60.0
+
+
+def test_sleep_debt_counts_only_the_last_14_days():
+    from types import SimpleNamespace as N
+    from sleepctl.benchmarks import chronic_shortfall, sleep_debt_min
+    old = [N(date=f"2026-08-{d:02d}", total_sleep_min=90) for d in range(1, 12)]
+    old.append(N(date="2026-08-29", total_sleep_min=None))
+    recent = [N(date="2026-12-01", total_sleep_min=480), N(date="2026-12-02", total_sleep_min=480)]
+    assert sleep_debt_min(old + recent) == 0.0
+    assert chronic_shortfall(old + recent)["n_nights"] == 2
+    # undated summaries (older callers, tests) are all kept
+    assert sleep_debt_min([N(total_sleep_min=420)] * 3) > 0

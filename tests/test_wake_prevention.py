@@ -143,3 +143,15 @@ def test_a_heat_caused_preempt_never_warms():
     assert ctrl._preempt_nudge_f(cfg) == 0.0
     ctrl.last_wake_risk = SimpleNamespace(reasons=["hr_creep"])
     assert ctrl._preempt_nudge_f(cfg) == 1.5
+
+
+def test_a_profile_that_tiles_the_night_does_not_anticipate():
+    """22 'recurring' times, one every 30 min: no longer a moment, so no anticipatory window."""
+    from sleepctl.controller.wake_risk import WakeProfile
+    p = WakeProfile.evidence_default()
+    p.awakening_minutes = [m for m in range(15, 1440, 30) if m >= 21 * 60 or m < 8 * 60]
+    now = datetime(2026, 12, 4, 2, 10)
+    eta, wtype = p.next_window_eta(now, minutes_since_onset=30)
+    assert wtype != "recurring"
+    p.awakening_minutes = [2 * 60 + 15, 4 * 60 + 45]      # two real clusters still count
+    assert p.next_window_eta(now, minutes_since_onset=30) == (5.0, "recurring")

@@ -39,6 +39,7 @@ personalises around them.
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -370,6 +371,26 @@ def perfect_sleep_index(summary, mode: NightMode = NightMode.NORMAL,
     }
 
 
+def _within_days(summaries, days: int) -> list:
+    """The summaries from the ``days`` calendar days up to the newest one. ``recent_nights(14)``
+    is the last 14 STORED nights whatever their dates: with a gap of months it reached back to
+    August, and those half-recorded nights capped tonight's debt at 10 h (2026-12-03), putting
+    every night in recovery mode. Summaries without a date are all kept."""
+    items = list(summaries)
+    dates = []
+    for s in items:
+        d = getattr(s, "date", None)
+        try:
+            dates.append(datetime.fromisoformat(str(d)[:10]).date() if d else None)
+        except ValueError:
+            dates.append(None)
+    known = [d for d in dates if d is not None]
+    if not known:
+        return items
+    newest = max(known)
+    return [s for s, d in zip(items, dates) if d is None or (newest - d).days < days]
+
+
 def chronic_shortfall(recent_summaries, need_min: int = SLEEP_NEED_MIN,
                       horizon_nights: int = 14) -> dict:
     """Is the user *structurally* short — averaging well under their need night after night —
@@ -383,7 +404,7 @@ def chronic_shortfall(recent_summaries, need_min: int = SLEEP_NEED_MIN,
     Returns the trailing-average total sleep, the mean nightly shortfall vs need, the fraction of
     short nights, and an ``is_chronic`` flag (averaging >~1 h under need across enough nights).
     """
-    nights = [s for s in list(recent_summaries)[-horizon_nights:]
+    nights = [s for s in _within_days(recent_summaries, horizon_nights)[-horizon_nights:]
               if getattr(s, "total_sleep_min", None)]
     n = len(nights)
     if n == 0:
@@ -408,7 +429,9 @@ def sleep_debt_min(recent_summaries, need_min: int = SLEEP_NEED_MIN,
     older deficits matter less. Used to set the recovery-night extension target.
     """
     debt = 0.0
-    nights = list(recent_summaries)[-horizon_nights:]
+    # a night with no recorded total is unknown, not a night without sleep
+    nights = [s for s in _within_days(recent_summaries, horizon_nights)[-horizon_nights:]
+              if getattr(s, "total_sleep_min", None) is not None]
     n = len(nights)
     for i, s in enumerate(nights):
         tst = float(getattr(s, "total_sleep_min", 0) or 0)
