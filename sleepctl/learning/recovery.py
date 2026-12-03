@@ -344,7 +344,11 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
     the Watch had you 3.6 h behind. Nights Apple did not score keep the controller's figure."""
     import dataclasses
     from datetime import date as _date, timedelta as _td
-    nights = list(nights or [])
+    from sleepctl.benchmarks import _within_days
+    # "The last 14 stored nights" reach back months over a gap (Aug/Sep 2026): every figure the
+    # plan takes from them -- debt, time to fall asleep, usual bedtime -- is about the last
+    # ``days`` days only.
+    nights = _within_days(list(nights or []), days)
     out = []
     try:
         ref = reference_metric(conn, "total_sleep_min", [n.date for n in nights])

@@ -239,3 +239,12 @@ def test_a_long_session_stays_without_latency_even_with_apple_in_bed(repo):
                      bedtime=datetime(2026, 12, 1, 20, 28), wake_time=datetime(2026, 12, 2, 7, 45))
     assert recovery.watch_measured_nights(repo.conn, [n], add_missing=False)[0] \
         .sleep_onset_latency_min is None
+
+
+def test_months_old_nights_drop_out_of_the_recent_list(repo):
+    from sleepctl.learning import recovery
+    from sleepctl.models import NightSummary
+    old = NightSummary(date="2026-09-01", total_sleep_min=300.0, sleep_onset_latency_min=60.0)
+    new = NightSummary(date="2026-12-02", total_sleep_min=480.0, sleep_onset_latency_min=8.1)
+    out = recovery.watch_measured_nights(repo.conn, [old, new], add_missing=False)
+    assert [n.date for n in out] == ["2026-12-02"]
