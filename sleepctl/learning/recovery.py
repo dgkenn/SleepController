@@ -100,13 +100,46 @@ def _apple_segments(conn, lo: float, hi: float) -> List[Tuple[float, float, str]
                             "WHERE end > ? AND start < ?", (a, b)).fetchall()
     except Exception:
         return []
-    out = []
+    raw = []
     for st, en, stage, src in rows:
         if source_kind(src) != "apple":
             continue
         x, y = _iso_unix(st), _iso_unix(en)
         if x is not None and y is not None and y > x:
-            out.append((max(x, lo), min(y, hi), str(stage)))
+            raw.append((max(x, lo), min(y, hi), str(stage)))
+    return flatten_segments(raw)
+
+
+#: When copies of Apple's night overlap (the same night arriving through Health Auto Export,
+#: the Shortcut and the export.zip, under slightly different source names), one stage wins per
+#: moment: the most specific.
+_STAGE_RANK = {"awake": 5, "deep": 4, "rem": 3, "core": 2, "asleep": 1}
+
+
+def flatten_segments(segs: Sequence[Tuple[float, float, str]]) -> List[Tuple[float, float, str]]:
+    """Overlapping stage segments -> one stage per moment (``in_bed`` kept apart, merged), so a
+    night stored twice is not counted twice (2026-12-01: 33 h of "sleep" from three copies)."""
+    staged = [(a, b, s) for a, b, s in segs if s in _STAGE_RANK]
+    beds = sorted((a, b) for a, b, s in segs if s == "in_bed")
+    out: List[Tuple[float, float, str]] = []
+    cuts = sorted({t for a, b, _ in staged for t in (a, b)})
+    for x, y in zip(cuts, cuts[1:]):
+        mid = (x + y) / 2.0
+        here = [s for a, b, s in staged if a <= mid < b]
+        if not here:
+            continue
+        st = max(here, key=lambda s: _STAGE_RANK[s])
+        if out and out[-1][2] == st and abs(out[-1][1] - x) < 1e-6:
+            out[-1] = (out[-1][0], y, st)
+        else:
+            out.append((x, y, st))
+    merged: List[Tuple[float, float]] = []
+    for a, b in beds:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out += [(a, b, "in_bed") for a, b in merged]
     out.sort()
     return out
 

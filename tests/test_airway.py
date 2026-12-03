@@ -121,3 +121,20 @@ def test_breathing_disturbances_and_spo2_fractions_are_ingested():
     assert out["stored"] == {"breathing_disturbances": 1, "blood_oxygen_saturation": 1}
     vals = dict(c.execute("SELECT metric, value FROM apple_health").fetchall())
     assert vals["blood_oxygen_saturation"] == 94.0
+
+
+def test_a_night_stored_twice_is_counted_once(repo):
+    _night(repo, "2026-11-01")
+    t = datetime.fromisoformat("2026-11-01").replace(hour=23)
+    # the same night again under another source name, a second off
+    repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
+                      (_u(t + timedelta(seconds=1)), _u(t + timedelta(hours=7)), "core",
+                       "Dean's Apple Watch", "x"))
+    repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
+                      (_u(t + timedelta(hours=1)), _u(t + timedelta(hours=2)), "deep",
+                       "Apple Watch", "x"))
+    repo.conn.commit()
+    nd, lo, hi = wc.recent_nights(repo.conn)[0]
+    r = airway.night_airway(repo.conn, lo, hi)
+    assert abs(r["total_sleep_min"] - 416) < 1.0         # 7 h minus the 4 min awake
+    assert r["deep_min"] == 60.0
