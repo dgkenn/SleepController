@@ -703,7 +703,8 @@ def preemption_status(repo) -> dict:
 def morning_readiness_summary(repo) -> dict:
     """Composite morning readiness / clinical-safety score for the Home page."""
     from sleepctl.readiness import morning_readiness
-    nights = repo.recent_nights(14)
+    from sleepctl.learning.recovery import watch_measured_nights
+    nights = watch_measured_nights(repo.conn, repo.recent_nights(14))
     if not nights:
         return {"available": False}
     last = nights[-1]
@@ -1042,7 +1043,9 @@ def shift_plan_view(repo) -> dict:
             shifts = [Shift(start=start, end=end or start + timedelta(hours=12), kind=cfg["kind"])]
         except Exception:
             shifts = []
-    plan = plan_shift_sleep(repo.recent_nights(14), shifts, datetime.now())
+    from sleepctl.learning.recovery import watch_measured_nights
+    plan = plan_shift_sleep(watch_measured_nights(repo.conn, repo.recent_nights(14)), shifts,
+                            datetime.now())
     out = plan.to_dict()
     out["shift_enabled"] = cfg["enabled"]
     out["next_shift"] = cfg["next_shift"] if cfg["enabled"] else None
@@ -1066,8 +1069,9 @@ def gym_advice(repo) -> dict:
     from sleepctl.gym_advisor import gym_decision
     cfg = _get_gym_config(repo)
     now = datetime.now()
-    recent = repo.recent_nights(14)
-    last_night = recent[0] if recent else None
+    from sleepctl.learning.recovery import watch_measured_nights
+    recent = watch_measured_nights(repo.conn, repo.recent_nights(14))
+    last_night = recent[-1] if recent else None      # oldest-first: the last one is last night
 
     # normal wake time: the stored wake setting, else 07:00 tomorrow.
     rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
@@ -1381,7 +1385,8 @@ def gym_effective_wake(repo, normal_wake):
     cfg = _get_gym_config(repo)
     if not cfg.enabled:
         return normal_wake
-    recent = repo.recent_nights(14)
+    from sleepctl.learning.recovery import watch_measured_nights
+    recent = watch_measured_nights(repo.conn, repo.recent_nights(14))
     beds = [n.bedtime for n in recent if getattr(n, "bedtime", None)]
     planned = None
     if beds:
@@ -1391,7 +1396,7 @@ def gym_effective_wake(repo, normal_wake):
         if planned > normal_wake:
             planned -= timedelta(days=1)
     d = gym_decision(datetime.now(), normal_wake, recent, cfg=cfg, planned_bedtime=planned,
-                     last_night=recent[0] if recent else None)
+                     last_night=recent[-1] if recent else None)
     return wake_target_from_decision(d, normal_wake, cfg.early_offset_min)
 
 

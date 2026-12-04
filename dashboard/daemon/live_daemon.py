@@ -375,6 +375,16 @@ class LiveDashboardDaemon:
                       f"(realized_sleep_min={new_plan.realized_sleep_min}, "
                       f"deadline={self.nap_deadline.isoformat()})")
             self._emit_event("nap", "info", "nap_replanned", new_plan.headline, new_plan.to_dict())
+            # Persist the new deadline: a restart restored the pre-replan one, 20 min later,
+            # waking the napper out of the deep sleep the replan avoided (2026-12-04 break test).
+            started = None
+            try:
+                row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                             (self._SESSION_KV_KEY,)).fetchone()
+                started = (json.loads(row[0]) or {}).get("started") if row and row[0] else None
+            except Exception:
+                started = None
+            self._persist_session(started=started)
         except Exception as exc:
             self._skip("nap replan", exc)
 
@@ -723,7 +733,10 @@ class LiveDashboardDaemon:
                     self._log(f"experiment program: {auto}")
             except Exception as exc:
                 self._skip("experiment program", exc)
-            prof, arm = apply_experiment_arm(self.repo, datetime.now().date().isoformat(), base)
+            # the NIGHT's date (noon cutoff), as outcomes are keyed: the calendar date re-armed
+            # the bed differently after a 01:00 restart (2026-12-04 break test)
+            prof, arm = apply_experiment_arm(self.repo, self.cycle.night_date(datetime.now()),
+                                             base)
             controller.set_setpoints(prof)
             self.active_experiment = arm
             if arm and arm.get("applied"):
@@ -739,7 +752,7 @@ class LiveDashboardDaemon:
             from sleepctl.eval.efficacy import apply_efficacy_arm
             base_eff = controller.thermal.profile
             eff_prof, eff_info = apply_efficacy_arm(
-                self.repo, self.cfg, controller, datetime.now().date().isoformat(), base_eff)
+                self.repo, self.cfg, controller, self.cycle.night_date(datetime.now()), base_eff)
             controller.set_setpoints(eff_prof)
             self.efficacy_arm = eff_info
             if eff_info:
@@ -1593,7 +1606,7 @@ class LiveDashboardDaemon:
             self.power_on = bool(d.get("power_on", True))
             self.paused = bool(d.get("paused", False))
             self.away = bool(d.get("away", False))
-            if d.get("mode") in ("auto", "manual"):
+            if d.get("mode") in ("auto", "manual", "view"):     # view-only survives a restart too
                 self.mode = d["mode"]
             if d.get("manual_target_f") is not None:
                 self.manual_target_f = float(d["manual_target_f"])
@@ -1778,6 +1791,12 @@ class LiveDashboardDaemon:
             at = datetime.fromisoformat(str(st.get("at")))
             if abs((now - at).total_seconds()) > 12 * 3600:
                 return None                     # another night's
+            # the same night only, and never into a nap: a 15:00 nap after a restart picked up
+            # last night's +1.4 F (2026-12-04 break test)
+            if st.get("night") and st["night"] != self.cycle.night_date(now):
+                return None
+            if str(getattr(self, "session_mode", "") or "").startswith("nap"):
+                return None
             return float(st["bias"])
         except Exception:
             return None
@@ -1788,7 +1807,8 @@ class LiveDashboardDaemon:
                 "INSERT INTO settings_kv (key, value) VALUES (?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (self.BIAS_FLOOR_KV_KEY,
-                 json.dumps({"bias": round(float(bias), 3), "at": now.isoformat()})
+                 json.dumps({"bias": round(float(bias), 3), "at": now.isoformat(),
+                             "night": self.cycle.night_date(now)})
                  if bias is not None else ""))
             self.repo.conn.commit()
         except Exception as exc:
@@ -2643,6 +2663,7 @@ class LiveDashboardDaemon:
                     "nap_hard_deadline": (self.nap_hard_deadline.isoformat()
                                           if self.nap_hard_deadline else None),
                     "nap_start": self.nap_start.isoformat() if self.nap_start else None,
+                    "nap_replanned": bool(getattr(self, "_nap_replanned", False)),
                 }
             self.repo.conn.execute(
                 "INSERT INTO settings_kv (key, value) VALUES (?,?) "
@@ -2693,12 +2714,17 @@ class LiveDashboardDaemon:
                 keep_light = bool((self.nap_plan or {}).get("keep_light"))
                 ctrl_mode = "nap_power" if keep_light else "nap_cycle"
                 self.cycle.controller.set_session(ctrl_mode, keep_light=keep_light)
+                # A restored nap must still END as a nap: without this its close-out ran as the
+                # night's (summary, setpoints, trials) -- 2026-12-04 break test.
+                self._last_session_kind = "nap"
+                self._nap_replanned = bool(data.get("nap_replanned"))
             elif not self.power_on or self.paused:
                 self._log("persisted induce session not restored: the bed was powered off / paused")
                 self._persist_session_clear()
                 return
             else:
                 self._start_induce()
+                self._last_session_kind = "night"
                 # Keep the ORIGINAL start: re-stamping it on every restore meant a session
                 # that restarts often enough could never age out.
                 self._persist_session(started=started)
@@ -3527,8 +3553,12 @@ class LiveDashboardDaemon:
         try:
             if decision is None or getattr(decision.state, "value", "") != "maintenance":
                 return
+            nd = self.cycle.night_date(datetime.now())
             plan = getattr(self, "autopilot_plan", None) or {}
-            nd = plan.get("night_date") or self.cycle.night_date(datetime.now())
+            if self._autopilot_on() and plan.get("night_date") != nd:
+                # A night started by presence alone ran (and counted its ticks against) the
+                # previous night's plan: plan tonight now (2026-12-04 break test).
+                self._apply_autopilot()
             from sleepctl.learning import autopilot
             autopilot.note_tick(self.repo.conn, nd, bool(
                 self.mode == "auto" and self.cycle.controller.autopilot_offsets))
@@ -4000,7 +4030,15 @@ class LiveDashboardDaemon:
                     level = self.cycle.pending_level(decision, frame, now)
                     if (level is not None and not reasserted
                             and not self._user_override_active(now)):
-                        await self._set_level(level)
+                        try:
+                            await self._set_level(level)
+                        except Exception as exc:
+                            # pending_level marked it sent: forget that, so the next tick
+                            # retries -- a failed write within the drift tolerance was never
+                            # delivered (2026-12-04 break test: -54 never reached the bed), and
+                            # the rest of this tick (logging, close-out) still runs.
+                            self.cycle._last_action_level = None
+                            self._skip("level write", exc, note="retrying next tick")
                 elif getattr(self, "_last_commanded_level", None) is None:
                     await self._guard_pod(frame, now)     # first look: adopt a manual level
                 # Outside a session the bed is the user's (and the app's) by day: nothing is
@@ -4101,9 +4139,20 @@ class LiveDashboardDaemon:
             if (getattr(self.cycle.controller.sm.state, "value", "idle") != "idle"
                     and getattr(self.cycle.controller, "night_targets", None) is None):
                 self._ensure_night_targets("mid-session")
-            decision = self.cycle.decide(frame, self.context, now)
-            self._maybe_replan_nap()
-            self._maybe_log_onset()
+            # decide() is the controller's once-per-minute step (slew, sustain votes, streaks):
+            # a tap on the dashboard must not advance it -- two taps during one minute of risk
+            # started a pre-empt early (2026-12-04 break test). Only a command that starts or
+            # ends a session gets a fresh decision now; otherwise the last one is reused and the
+            # next control tick (<= 30 s) decides.
+            session_cmds = {"induce_sleep", "start_nap", "end_session", "woke_up", "start",
+                            "stop", "safe_default"}
+            if (self._last_decision is None
+                    or session_cmds & set(getattr(self, "_last_applied_commands", []) or [])):
+                decision = self.cycle.decide(frame, self.context, now)
+                self._maybe_replan_nap()
+                self._maybe_log_onset()
+            else:
+                decision = self._last_decision
             if self.mode == "manual" and self.manual_target_f is not None:
                 await self._set_manual_level()
         self._last_decision = decision
@@ -4188,7 +4237,9 @@ class LiveDashboardDaemon:
             self._saw_sleep = False
             return
         if left_bed and self._saw_sleep:
-            night_date = self.cycle.night_date(now)
+            # the session's own night (fixed at its start), not the noon rule at bed exit
+            night_date = (getattr(self.cycle, "last_session_night", None)
+                          or self.cycle.night_date(now))
             self.context.date = night_date
             self.repo.save_context(self.context)
             try:

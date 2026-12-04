@@ -382,6 +382,10 @@ def watch_measured_nights(conn, nights, add_missing: bool = True, days: int = 14
     # plan takes from them -- debt, time to fall asleep, usual bedtime -- is about the last
     # ``days`` days only.
     nights = _within_days(list(nights or []), days)
+    # ...and from TODAY: with only September nights stored, "14 days back from the newest"
+    # kept them all and tonight's debt read 600 min (2026-12-04 break test).
+    cutoff = (_date.today() - _td(days=days)).isoformat()
+    nights = [n for n in nights if not getattr(n, "date", None) or str(n.date)[:10] > cutoff]
     out = []
     try:
         dates = [n.date for n in nights]

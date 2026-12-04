@@ -74,6 +74,22 @@ class ControlCycle:
 
         return (now - timedelta(hours=12)).date().isoformat()
 
+    def session_night_date(self, now: datetime, state=None) -> str:
+        """The night a sample belongs to: fixed when the session STARTS and kept to its end. The
+        noon cutoff evaluated per tick split a sleep that ran past noon across two dates
+        (2026-12-04 break test: bed 03:30, up 12:50 -> 510 samples on one date, 50 on the next,
+        and the close-out summarised the 50)."""
+        idle = state is None or getattr(state, "value", state) == "idle"
+        cur = getattr(self, "_session_night", None)
+        if not idle:
+            if cur is None:
+                cur = self._session_night = self.night_date(now)
+            return cur
+        if cur is not None:
+            self.last_session_night = cur
+            self._session_night = None
+        return self.night_date(now)
+
     def decide(self, frame: SensorFrame, context: Optional[ContextRecord], now: datetime) -> Decision:
         return self.controller.decide(frame, context, self.recent, now, self.repo.latest_baselines())
 
@@ -130,14 +146,14 @@ class ControlCycle:
                 magnitude_f=round(magnitude_f, 2),
                 reason=decision.reason,
             ),
-            self.night_date(now),
+            getattr(self, "_session_night", None) or self.night_date(now),
         )
         self._last_action_level = decision.target_level
         self._last_action_target_f = decision.target_temp_f
         return decision.target_level
 
     def log(self, frame: SensorFrame, decision: Decision, now: datetime) -> None:
-        night_date = self.night_date(now)
+        night_date = self.session_night_date(now, decision.state)
         wake = bool(self.controller.last_wake_event)
         self.repo.log_sample(frame, decision.state.value, wake, night_date)
         self.repo.log_decision(decision, night_date)

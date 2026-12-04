@@ -136,13 +136,18 @@ def test_the_cover_under_the_body_is_not_read_as_running_warm():
 
 
 def test_a_heat_caused_preempt_never_warms():
+    """Decided once, at the episode's start: a heat-held episode holds throughout, an acted one
+    delivers its logged dose throughout (2026-12-04 break test: they used to switch mid-way)."""
     cfg = AppConfig.default()
     ctrl = SleepController(cfg)
+    ctrl._preempt_episode = {"act": True, "dose": 1.5, "heat_hold": True}
+    ctrl.last_wake_risk = SimpleNamespace(reasons=["hr_creep"])
+    assert ctrl._preempt_nudge_f(cfg) == 0.0
     ctrl._preempt_episode = {"act": True, "dose": 1.5}
     ctrl.last_wake_risk = SimpleNamespace(reasons=["running_warm"])
-    assert ctrl._preempt_nudge_f(cfg) == 0.0
-    ctrl.last_wake_risk = SimpleNamespace(reasons=["hr_creep"])
     assert ctrl._preempt_nudge_f(cfg) == 1.5
+    ctrl._preempt_episode = None                       # no episode: a heat sign still holds
+    assert ctrl._preempt_nudge_f(cfg) == 0.0
 
 
 def test_a_profile_that_tiles_the_night_does_not_anticipate():

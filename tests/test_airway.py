@@ -159,13 +159,16 @@ def test_wake_times_near_noon_average_sensibly():
 
 
 def test_debt_uses_the_watchs_measured_sleep(repo):
+    from datetime import date as _d
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
-    _night(repo, "2026-11-01")                       # Apple: 7 h minus 4 min awake
+    d0 = (_d.today() - timedelta(days=3)).isoformat()
+    d1 = (_d.today() - timedelta(days=2)).isoformat()
+    _night(repo, d0)                                 # Apple: 7 h minus 4 min awake
     recovery.build(repo.conn)
-    ours = NightSummary(date="2026-11-01", total_sleep_min=560.0)
-    other = NightSummary(date="2026-11-02", total_sleep_min=400.0)
-    out = recovery.watch_measured_nights(repo.conn, [ours, other])
+    ours = NightSummary(date=d0, total_sleep_min=560.0)
+    other = NightSummary(date=d1, total_sleep_min=400.0)
+    out = recovery.watch_measured_nights(repo.conn, [ours, other], add_missing=False)
     assert abs(out[0].total_sleep_min - 416.0) < 1.0 and out[1].total_sleep_min == 400.0
     assert ours.total_sleep_min == 560.0             # the stored summary is not changed
 
@@ -191,16 +194,18 @@ def test_sparse_heart_rate_is_not_read_as_no_jumps():
 
 
 def test_onset_latency_comes_from_the_watch_too(repo):
+    from datetime import date as _d
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
-    _night(repo, "2026-11-01")
-    t = datetime.fromisoformat("2026-11-01").replace(hour=22, minute=40)
+    d0 = (_d.today() - timedelta(days=3)).isoformat()
+    _night(repo, d0)
+    t = datetime.fromisoformat(d0).replace(hour=22, minute=40)
     repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
                       (_u(t), _u(t + timedelta(hours=8)), "in_bed", "Apple Watch", "x"))
     repo.conn.commit()
     recovery.build(repo.conn)
     out = recovery.watch_measured_nights(
-        repo.conn, [NightSummary(date="2026-11-01", total_sleep_min=560.0,
+        repo.conn, [NightSummary(date=d0, total_sleep_min=560.0,
                                  sleep_onset_latency_min=82.0)], add_missing=False)
     assert out[0].sleep_onset_latency_min == 20.0     # in bed 22:40, asleep 23:00
 

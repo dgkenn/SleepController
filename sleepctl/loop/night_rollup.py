@@ -92,6 +92,29 @@ def _mean(vals) -> Optional[float]:
     return round(statistics.fmean(vals), 2) if vals else None
 
 
+#: Non-idle stretches separated by more idle time than this are different sessions.
+SESSION_GAP_MIN = 60.0
+
+
+def _main_session(samples):
+    """The night's own session: the longest run of non-idle ticks (runs closer than
+    SESSION_GAP_MIN merged). A nap earlier the same day shares the night's date (noon cutoff)
+    and was rolled into it -- bedtime 14:00, efficiency 0.53 (2026-12-04 break test)."""
+    runs = []
+    for t, r in samples:
+        if (r["controller_state"] or "idle") == "idle":
+            continue
+        if runs and (t - runs[-1][1]).total_seconds() / 60.0 <= SESSION_GAP_MIN:
+            runs[-1][1] = t
+            runs[-1][2] += 1
+        else:
+            runs.append([t, t, 1])
+    if len(runs) <= 1:
+        return samples
+    start, end, _ = max(runs, key=lambda x: x[2])
+    return [(t, r) for t, r in samples if start <= t <= end]
+
+
 def reconstruct_night_summary(repo, night_date: str, stage_by_ts=None) -> NightSummary:
     """Build a ``NightSummary`` for ``night_date`` from persisted ``raw_samples``.
 
@@ -131,6 +154,7 @@ def reconstruct_night_summary(repo, night_date: str, stage_by_ts=None) -> NightS
     samples = [(t, r) for r in rows if (t := _parse(r["obs_ts"])) is not None]
     if not samples:
         return ns
+    samples = _main_session(samples)
 
     times = [t for t, _ in samples]
 

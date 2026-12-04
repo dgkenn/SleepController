@@ -1666,6 +1666,10 @@ class SleepController:
         self._bed_entry_time = None
         self._bed_entry_recovered = False
         self._recovered_bed_entry = None     # the session it described is over
+        # the pre-empt sustain votes and episode belong to the session too: night 2's first
+        # vote fired a pre-empt on night 1's leftovers (2026-12-04 break test)
+        self._preempt_votes = []
+        self._preempt_episode = None
         self._away_since = None
         self._sleep_onset_time = None
         self._cold_since = None
@@ -2396,14 +2400,24 @@ class SleepController:
             # awakenings are cold ones. The pre-empt warms instead: by this episode's learned
             # dose (learning.prevention), else the configured one.
             ep = getattr(self, "_preempt_episode", None) or {}
-            # A pre-empt raised by a HEAT sign must not answer with warmth: hold instead.
-            heat = {"running_warm", "near_personal_warm_threshold", "bed_warming"}
-            reasons = set(getattr(getattr(self, "last_wake_risk", None), "reasons", None) or [])
-            reasons |= set(getattr(getattr(self, "last_precursor", None), "reasons", None) or [])
-            if reasons & heat:
-                return 0.0
-            if ep.get("dose") is not None:
-                return max(0.0, float(ep["dose"]))
+            # A pre-empt raised by a HEAT sign must not answer with warmth: hold instead. The
+            # choice is made ONCE, at the episode's start, and kept for the whole episode, so
+            # what is delivered always matches what the ledger logged (an acted episode logged
+            # at +0.5 F was dropping to 0 when a heat sign appeared mid-way; a heat-held one,
+            # logged as nothing, went on to warm -- 2026-12-04 break test).
+            if ep:
+                if ep.get("heat_hold"):
+                    return 0.0
+                if ep.get("dose") is not None:
+                    return max(0.0, float(ep["dose"]))
+            else:
+                heat = {"running_warm", "near_personal_warm_threshold", "bed_warming"}
+                reasons = set(getattr(getattr(self, "last_wake_risk", None), "reasons",
+                                      None) or [])
+                reasons |= set(getattr(getattr(self, "last_precursor", None), "reasons",
+                                       None) or [])
+                if reasons & heat:
+                    return 0.0
             return max(0.0, float(getattr(cfg.tunables, "preempt_warm_f", 0.0) or 0.0))
         coldest = float(getattr(cfg.tunables, "preempt_settle_nudge_f", -2.0))
         learned = getattr(self.thermal, "settle_nudge_f", None)
