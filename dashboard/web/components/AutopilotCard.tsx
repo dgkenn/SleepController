@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import useSWR from 'swr';
 import { api, fetcher, AutopilotInfo } from '@/lib/api';
+import { fToDial, formatDial } from '@/lib/dial';
 
 const PHASES: { key: 'early' | 'middle' | 'late'; label: string }[] = [
   { key: 'early', label: 'Early' },
@@ -74,7 +75,9 @@ export default function AutopilotCard() {
                 <p className="text-[10px] text-gray-500 uppercase">{p.label}</p>
                 <p className="text-sm font-semibold text-white">{fmt(off)}</p>
                 {neutralF != null && off != null && (
-                  <p className="text-[10px] text-gray-500">{(neutralF + off).toFixed(1)}°F water</p>
+                  <p className="text-[10px] text-gray-500 tabular-nums">
+                    dial {formatDial(fToDial(neutralF + off))} · {(neutralF + off).toFixed(1)}°F
+                  </p>
                 )}
                 <p className="text-[10px] text-gray-600">{data.phases?.[p.key]}</p>
                 {trying && best != null && (

@@ -139,6 +139,9 @@ class Tunables:
     # name, but it does not influence behaviour -- do not tune it expecting an effect.
     induction_cold_settle_min: int = 12
     induction_warm_pulse_min: int = 10
+    # How far below the sleeping neutral the post-opener settle goes (F). 0 = settle AT the
+    # temperature you sleep at; it was 2.0 (68 F for a 70 F neutral), which felt freezing.
+    induction_cool_dip_f: float = 0.0
     onset_cold_settle_temp_f: float = 60.0  # really-cold opener target (seeds the profile)
     # Nap mode thresholds (literature-backed: Brooks & Lack 2006; Patterson 2023).
     nap_power_max_min: int = 25      # <= this -> power nap (stay light, avoid SWS, cap wake)

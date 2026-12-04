@@ -433,3 +433,37 @@ def test_the_pods_phase_change_does_not_end_a_manual_hold(monkeypatch):
     assert d._user_override_active(now + timedelta(minutes=11)) and writes[-1] == -26
     d._user_override = None
     _forget_our_levels(repo)
+
+
+def test_the_side_switched_off_is_not_learned_as_wanting_it_cooler():
+    """2026-12-04 06:37: the alarm's dismissal switched the side off; it was adopted as a
+    "cooler" hand (ceiling lowered, read by the learners) and 18 s later the user, cold,
+    set 90.5 F."""
+    d, repo, writes = _armed(commanded=31, ago_s=600)
+    _in_session(d)
+    d._safe_device_status = lambda: {"side_on": False, "external_schedule": {
+        "activity": "off", "target_level": 0, "active": True}}
+    d.events = []
+    d._emit_event = lambda cat, sev, code, msg, data=None: d.events.append(code)
+    _run(d._guard_pod(_frame(31), datetime.now()))
+    assert d.cycle.controller.session_ceiling_f is None          # no "cooler" bound
+    assert "user_override_adopted" not in d.events and "pod_side_off" in d.events
+    assert d._user_override and d._user_override.get("side_off") is True
+    assert writes == []                                           # left off, not fought
+
+
+def test_in_manual_a_hand_on_the_pod_becomes_the_manual_temperature():
+    """2026-12-03: in Manual the 30-min keepalive wrote 76.5 F back over the user's +30 and
+    +40 on the Pod, mid-hold."""
+    d, repo, writes = _armed(commanded=-19, ago_s=600)
+    _in_session(d)
+    d.mode, d.manual_target_f = "manual", 76.5
+    _schedule(d, 30, activity="temperatureControl")
+    _run(d._guard_pod(_frame(-19), datetime.now()))
+    assert d._user_override and d._user_override["level"] == 30
+    writes.clear()
+    d._manual_written = (-19, 0.0)                                # keepalive long overdue
+    _run(d._set_manual_level())
+    assert writes == []                                           # not written back over
+    from sleepctl.controller.calibration import level_to_fahrenheit
+    assert abs(d.manual_target_f - level_to_fahrenheit(30)) < 0.11

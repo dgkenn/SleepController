@@ -209,6 +209,22 @@ def test_frozen_but_neutral_command_is_not_flagged():
     assert result["status"] == "ok"
 
 
+def test_a_bed_holding_the_level_it_accepted_is_not_frozen():
+    """2026-12-03/04: 54 false alarms while the bed sat in Manual at its own level -- the Pod
+    reporting every minute, the controller's unapplied target far away."""
+    history = [
+        _row(i, target_level=-35, bed_temp_f=81.2, device_level=-19, device_target_level=-19)
+        for i in range(0, 9)
+    ]
+    assert detect_frozen_telemetry(history)["status"] == "ok"
+    # ...but stuck far from the level it accepted is still frozen
+    stuck = [
+        _row(i, target_level=-80, bed_temp_f=68.0, device_level=42, device_target_level=-80)
+        for i in range(0, 9)
+    ]
+    assert detect_frozen_telemetry(stuck)["status"] == "frozen_telemetry"
+
+
 def test_frozen_but_too_short_span_is_insufficient_data():
     # 8 samples but all within the same minute -> span too short to call it frozen.
     history = [

@@ -49,3 +49,22 @@ def test_the_weather_hold_stays_with_its_own_night():
     d.session_mode = "nap"
     assert d._load_bias_floor(night + timedelta(hours=1)) is None          # never into a nap
     d._save_bias_floor(None, night)
+
+
+def test_a_restart_mid_induction_keeps_the_programs_place():
+    """2026-12-03: a deploy 40 min into the fall-asleep program restarted it from the warm
+    opener, so the user got a second warm start and a second cold settle."""
+    d, client, repo = _daemon()
+    started = datetime.now() - timedelta(minutes=40)
+    _kv(repo, d._SESSION_KV_KEY, json.dumps({
+        "session_mode": "induce", "started": started.isoformat(), "nap_plan": None,
+        "nap_deadline": None, "nap_hard_deadline": None, "nap_start": None,
+        "nap_replanned": False}))
+    d2, _, _ = _daemon()
+    d2.power_on, d2.paused = True, False
+    d2._restore_session()
+    ctl = d2.cycle.controller
+    assert d2.session_mode == "induce"
+    assert ctl._induction_restart is False
+    assert abs((ctl._induction_entered_at - started).total_seconds()) < 1
+    _kv(repo, d._SESSION_KV_KEY, "")

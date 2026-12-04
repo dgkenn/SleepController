@@ -60,7 +60,9 @@ def test_intents_reconcile_to_one_ordered_target():
     neutral = _t(ThermalIntent.NEUTRAL)
     # cool intents are colder than neutral; warm intents are warmer — a single coherent ordering
     assert _t(ThermalIntent.DEEP_BIAS_COOL) < neutral
-    assert _t(ThermalIntent.INDUCTION_COOL) < neutral
+    # the post-opener settle goes no colder than the sleeping neutral (induction_cool_dip_f)
+    assert _t(ThermalIntent.INDUCTION_COOL) <= neutral
+    assert _t(ThermalIntent.INDUCTION_COOL) < _t(ThermalIntent.ONSET_WARM)
     assert _t(ThermalIntent.REM_NEUTRAL) > neutral            # warmth promotes REM
     assert _t(ThermalIntent.ONSET_WARM) > neutral             # cutaneous warming speeds onset
     assert _t(ThermalIntent.WAKE_RAMP) > neutral              # warm toward wake
@@ -155,3 +157,16 @@ def test_changes_are_held_before_being_judged():
     # next night, still inside the hold window -> HOLD, don't flip on one night
     out = pol.recommend(None, {"wake_events_delta": 0.0}, {})
     assert out["action"] == "hold" and "before judging" in out["reason"]
+
+
+def test_the_induction_settle_is_the_sleeping_neutral_unless_a_dip_is_asked_for():
+    """2026-12-03: a fixed 2 F dip (68 F, level -58) sat cold for 40 min twice while the user
+    lay awake. Default: settle AT neutral; a dip is a tunable, never below it by default."""
+    import copy
+    neutral = _t(ThermalIntent.NEUTRAL)
+    assert abs(_t(ThermalIntent.INDUCTION_COOL) - neutral) < 1e-9
+    cfg = copy.deepcopy(CFG)
+    cfg.tunables.induction_cool_dip_f = 1.5
+    got = ThermalController(cfg).target_for(ThermalIntent.INDUCTION_COOL,
+                                            NightObjective.OPTIMIZE, True, 70.0)
+    assert abs(got - (neutral - 1.5)) < 1e-9

@@ -3,11 +3,11 @@
 import { useState, useEffect } from 'react';
 import { api, type BedNow, type RoomInfo } from '@/lib/api';
 import BedNowLine from '@/components/BedNowLine';
+import { fToLevel, formatDial, levelToDial, levelToF, stepDeltaF } from '@/lib/dial';
 
 interface QuickTempProps {
   targetF: number | null;
   powerOn: boolean;
-  step?: number;
   /** Auto during a night: a tap is held for an hour, then Autopilot resumes. */
   heldHint?: boolean;
   /** Where the bed is now and where it is heading (shown under the dial). */
@@ -16,30 +16,34 @@ interface QuickTempProps {
   room?: RoomInfo | null;
 }
 
-/** Realtime bed-temperature control on the Home screen. The +/- buttons send a
- *  relative nudge the daemon applies within ~1s; the value reconciles with the
- *  live status stream. */
-export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false, bed, room }: QuickTempProps) {
-  const [optimistic, setOptimistic] = useState<number | null>(null);
+/** Realtime bed control on the Home screen, on the Eight Sleep dial (-10 ... +10). Each +/-
+ *  is ONE dial step (ten Pod levels), like the Eight Sleep app; the daemon applies it within
+ *  ~1 s and the value reconciles with the live status stream. °F (the water) is shown small. */
+export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, room }: QuickTempProps) {
+  const [optimisticLevel, setOptimisticLevel] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Reconcile with live status whenever it moves.
+  // The level the bed is heading to: the Pod's accepted level, else our target in levels.
+  const liveLevel =
+    bed?.heading_level ?? (targetF != null && Number.isFinite(targetF) ? fToLevel(targetF) : null);
+
   useEffect(() => {
-    setOptimistic(null);
-  }, [targetF]);
+    setOptimisticLevel(null);
+  }, [liveLevel]);
 
-  const shown = optimistic ?? targetF;
+  const level = optimisticLevel ?? liveLevel;
 
-  const nudge = async (delta: number) => {
+  const step = async (steps: number) => {
     if (!powerOn) return;
-    const base = shown ?? 70;
-    const next = Math.max(55, Math.min(110, Math.round((base + delta) * 10) / 10));
-    setOptimistic(next);
+    const from = level ?? -40;
+    const delta = stepDeltaF(from, steps);
+    if (Math.abs(delta) < 0.01) return;
+    setOptimisticLevel(Math.max(-100, Math.min(100, from + steps * 10)));
     setBusy(true);
     try {
-      await api.nudgeTemp(delta);
+      await api.nudgeTemp(Math.max(-20, Math.min(20, Math.round(delta * 100) / 100)));
     } catch {
-      setOptimistic(null);
+      setOptimisticLevel(null);
     } finally {
       setBusy(false);
     }
@@ -48,11 +52,11 @@ export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false
   return (
     <div className="bg-surface-card rounded-2xl p-4 border border-surface-border">
       <div className="flex items-center justify-between mb-3">
-        <p className="text-xs text-gray-500 uppercase tracking-wider">Bed temperature</p>
+        <p className="text-xs text-gray-500 uppercase tracking-wider">Bed</p>
       </div>
       <div className="flex items-center justify-between gap-4">
         <button
-          onClick={() => nudge(-step)}
+          onClick={() => step(-1)}
           disabled={!powerOn || busy}
           className="w-14 h-14 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white flex items-center justify-center active:scale-90 transition disabled:opacity-30"
           aria-label="Cooler"
@@ -60,14 +64,19 @@ export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false
           −
         </button>
         <div className="text-center">
-          <span className="text-3xl font-bold text-white tabular-nums">
-            {powerOn && shown != null ? shown.toFixed(1) : '--'}
+          <span className="text-4xl font-bold text-white tabular-nums">
+            {powerOn && level != null ? formatDial(levelToDial(level)) : '--'}
           </span>
-          <span className="text-base text-gray-400">°F</span>
-          <p className="text-[11px] text-gray-600 mt-0.5">{powerOn ? 'target' : 'bed off'}</p>
+          <p className="text-[11px] text-gray-600 mt-0.5 tabular-nums">
+            {powerOn
+              ? level != null
+                ? `${levelToF(level).toFixed(1)}°F water`
+                : 'target'
+              : 'bed off'}
+          </p>
         </div>
         <button
-          onClick={() => nudge(step)}
+          onClick={() => step(1)}
           disabled={!powerOn || busy}
           className="w-14 h-14 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white flex items-center justify-center active:scale-90 transition disabled:opacity-30"
           aria-label="Warmer"

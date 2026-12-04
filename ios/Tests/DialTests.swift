@@ -8,6 +8,10 @@ final class DialTests: XCTestCase {
         XCTAssertEqual(Dial.level(fahrenheit: 70), -49)
         XCTAssertEqual(Dial.level(fahrenheit: 75), -26)
         XCTAssertEqual(Dial.level(fahrenheit: 81), 1)
+        // between anchors: the same floor(x + 0.5) rounding as calibration.py
+        XCTAssertEqual(Dial.level(fahrenheit: 74.25), -30)
+        XCTAssertEqual(Dial.level(fahrenheit: 73.1), -35)
+        XCTAssertEqual(Dial.fahrenheit(level: -57), 68.25, accuracy: 0.01)
         XCTAssertEqual(Dial.fahrenheit(level: -58), 68, accuracy: 0.01)
         XCTAssertEqual(Dial.fahrenheit(level: -100), 55, accuracy: 0.01)
     }

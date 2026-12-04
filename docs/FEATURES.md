@@ -99,3 +99,18 @@ mocked Hue/Eight Sleep layer; nothing touched the live bed), with deliberate att
 it: odd command orders, restarts at every stage, midnight and DST, flapping presence, bridge
 and network failures, duplicated and malformed data, fuzzed API inputs, every page at phone
 width. Findings and fixes are listed in the commit that updates this section.
+
+## Night audit 2026-12-03 -> fixes (2026-12-04)
+
+- The fall-asleep settle went 2 °F below the sleeping neutral (68 °F, dial −5.8) and felt
+  freezing: it now settles AT the neutral (`induction_cool_dip_f`, default 0).
+- A restart mid-induction restarted the program from the warm opener: the restored session now
+  keeps its original start.
+- In Manual, the 30-min keepalive wrote the old temperature back over changes made on the Pod:
+  a hand on the Pod in Manual now becomes the Manual temperature.
+- The side switched off on the Pod (alarm dismissed) was learned as "wanted it cooler": it is
+  now held but not learned (`pod_side_off` event, no ceiling).
+- `frozen_telemetry` fired on a bed holding its own setpoint (54 false alarms): a level at the
+  level the device accepted is steady, not frozen.
+- The app and web dashboard show temperatures on the Eight Sleep dial (−10…+10, one decimal),
+  °F water small; +/- move one dial step.

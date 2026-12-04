@@ -167,7 +167,15 @@ class ThermalController:
         if intent is ThermalIntent.WIND_DOWN:
             target = neutral - 1.0  # gentle, not aggressive
         elif intent is ThermalIntent.INDUCTION_COOL:
-            target = neutral - 2.0  # short cool dip to help onset
+            # The settle after the warm opener. It was a fixed 2 F dip below neutral (68 F,
+            # level -58, for a 70 F neutral): on 2026-12-03 that sat cold for 40 min twice while
+            # the user lay awake calling the bed "ridiculously cold", against a night spent at
+            # 71-72 F once asleep. The falling core temperature that deepens sleep comes from
+            # the end of the warm opener, not from a bed colder than the one you sleep on, so
+            # the settle now goes no colder than the sleeping neutral
+            # (``induction_cool_dip_f``, default 0).
+            dip = max(0.0, float(getattr(t, "induction_cool_dip_f", 0.0) or 0.0))
+            target = neutral - dip
         elif intent is ThermalIntent.DEEP_BIAS_COOL:
             target = p.deep_bias_f + bias
             if not bool(getattr(t, "stage_label_actuation", True)):

@@ -1035,7 +1035,7 @@ class LiveDashboardDaemon:
         return enabled
 
     def _adopt_user_override(self, observed: int, ours: int, now, bounds: bool = True,
-                             first_look: bool = False) -> None:
+                             first_look: bool = False, side_off: bool = False) -> None:
         """A manual temperature change is an instruction: hold it, and learn from it.
 
         ``bounds`` is False outside a session: a hand on the bed by day is honoured (held, not
@@ -1061,8 +1061,23 @@ class LiveDashboardDaemon:
                 prior_f = float(default_level_to_f(ours))
             warmer = observed > ours
             self._user_override = {"level": observed, "prior_level": ours, "prior_f": prior_f,
-                                   "warmer": warmer, "at": now,
+                                   "warmer": warmer, "at": now, "side_off": bool(side_off),
                                    "until": now + timedelta(minutes=hold)}
+            # The side switched OFF (the Pod after its alarm is dismissed, or the power button)
+            # is not a temperature: it is held like any hand on the bed, but it moves no ceiling
+            # and is not logged as a "cooler" change the learners read. 2026-12-04 06:37 the
+            # alarm's dismissal switched the side off, it was learned as "wanted it cooler",
+            # and 18 s later the user, cold, set 90.5 F.
+            if side_off:
+                self._last_commanded_level = observed
+                self._last_command_at = now
+                self._guard_streak = 0
+                self._log(f"pod guard: the side was switched off on the Pod (ours was {ours}) -- "
+                          f"not read as a temperature change; holding for {hold:.0f} min")
+                self._emit_event("device", "info", "pod_side_off",
+                                 f"bed side switched off on the Pod (ours was {ours})",
+                                 {"commanded_level": ours})
+                return
             # Hold THEIR level: the keepalive renews it, the guard measures against it.
             self._last_commanded_level = observed
             self._last_command_at = now
@@ -1299,7 +1314,9 @@ class LiveDashboardDaemon:
                 self._adopt_user_override(int(sched_target), int(cmd), now)
                 return False
             if foreign and activity != "schedule":
-                self._adopt_user_override(int(sched_target), int(cmd), now)
+                side_off = activity == "off" or \
+                    self._safe_device_status().get("side_on") is False
+                self._adopt_user_override(int(sched_target), int(cmd), now, side_off=side_off)
                 return False
             schedule_fight = foreign
             # SIGNAL 2 -- the accepted target itself disagrees (a hand on the phone), after a
@@ -1312,7 +1329,9 @@ class LiveDashboardDaemon:
                                    or (now - last_cmd).total_seconds() >= self._GUARD_SETTLE_S))
             if accepted_fight and not schedule_fight:
                 # The accepted target moved with no schedule driving it: a person did that.
-                self._adopt_user_override(int(accepted), int(cmd), now)
+                self._adopt_user_override(
+                    int(accepted), int(cmd), now,
+                    side_off=activity == "off" or self._safe_device_status().get("side_on") is False)
                 return False
             if not schedule_fight:
                 self._guard_streak = 0
@@ -2927,6 +2946,17 @@ class LiveDashboardDaemon:
             else:
                 self._start_induce()
                 self._last_session_kind = "night"
+                # ...and keep the fall-asleep program's place: _start_induce is the button
+                # press, which restarts the cascade from the warm opener. On 2026-12-03 a
+                # deploy at 22:18 restarted it 40 min in, so the user lying awake got a second
+                # warm opener and a second cold settle.
+                if started:
+                    try:
+                        ctl = self.cycle.controller
+                        ctl._induction_entered_at = datetime.fromisoformat(started)
+                        ctl._induction_restart = False
+                    except Exception as exc:
+                        self._skip("induction clock restore", exc)
                 # Keep the ORIGINAL start: re-stamping it on every restore meant a session
                 # that restarts often enough could never age out.
                 self._persist_session(started=started)
@@ -3305,8 +3335,25 @@ class LiveDashboardDaemon:
     async def _set_manual_level(self) -> None:
         """Manual mode writes on a CHANGE (or a keepalive), not every tick: each write is three
         cloud requests plus a commit, and every control and command tick used to make one."""
-        level = self.cycle.controller.thermal.to_level(self.manual_target_f)
         mono = time.monotonic()
+        # In Manual, a hand on the Pod (or the Eight Sleep app) IS the new manual temperature.
+        # The 30-min keepalive used to write the old one back over it: 2026-12-03 the user's
+        # +30 (22:40) and +40 (00:01) were overwritten at 23:06 and 00:06 mid-hold. A side
+        # switched off is not a temperature, so it is only left alone, not adopted.
+        uo = getattr(self, "_user_override", None)
+        if uo and self._user_override_active(datetime.now()):
+            if not uo.get("side_off"):
+                from sleepctl.controller.calibration import level_to_fahrenheit
+                try:
+                    new_f = round(float(level_to_fahrenheit(int(uo["level"]))), 1)
+                    self._manual_written = (int(uo["level"]), mono)
+                    if new_f != self.manual_target_f:
+                        self.manual_target_f = new_f
+                        self._persist_power_state()        # a restart keeps their setting
+                except Exception as exc:
+                    self._skip("manual adopt", exc)
+            return
+        level = self.cycle.controller.thermal.to_level(self.manual_target_f)
         last = getattr(self, "_manual_written", None)
         if last and last[0] == level and mono - last[1] < self.MANUAL_KEEPALIVE_S:
             return

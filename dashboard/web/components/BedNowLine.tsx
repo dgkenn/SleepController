@@ -1,10 +1,11 @@
 'use client';
 
 import type { BedNow, RoomInfo } from '@/lib/api';
+import { formatDial, levelToDial, levelToF } from '@/lib/dial';
 
-/** "Bed now 68.2°F → 71.0°F · warming", like the Eight Sleep app: where the bed is and where
- *  it is heading. The Pod ramps over minutes, so the two differ after any change. Pod levels
- *  (-100..+100, the Eight Sleep dial's scale) are shown alongside. */
+/** "Bed now −5.7 → heading to −4.4 · warming", on the Eight Sleep dial like its app: where the
+ *  bed is and where it is heading. The Pod ramps over minutes, so the two differ after any
+ *  change. The water °F is shown small underneath. */
 export default function BedNowLine({
   bed,
   room,
@@ -15,7 +16,7 @@ export default function BedNowLine({
   powerOn?: boolean;
 }) {
   if (!powerOn || !bed || (bed.now_f == null && bed.heading_f == null)) return room ? <RoomLine room={room} /> : null;
-  const lvl = (n: number | null) => (n == null ? '' : n > 0 ? `+${n}` : `${n}`.replace('-', '−'));
+  const dial = (n: number | null) => (n == null ? '--' : formatDial(levelToDial(n)));
   const arrow =
     bed.trend === 'warming' ? 'warming' : bed.trend === 'cooling' ? 'cooling' : bed.trend === 'steady' ? 'holding' : null;
   const tone =
@@ -26,20 +27,28 @@ export default function BedNowLine({
     <div className="grid grid-cols-2 gap-2 mt-3 text-center">
       <div className="rounded-xl bg-surface-raised border border-surface-border py-2">
         <p className="text-[10px] text-gray-500 uppercase tracking-wider">Bed now</p>
+        {/* The Pod's own level on the dial; a measured cover-surface temperature (warmed by
+            your body, so not the dial's water) is shown as what it is. */}
         <p className="text-lg font-semibold text-gray-100 tabular-nums">
-          {bed.now_f != null ? `${bed.now_f.toFixed(1)}°F` : '--'}
+          {bed.now_level != null ? dial(bed.now_level) : bed.now_f != null ? `${bed.now_f.toFixed(1)}°F` : '--'}
         </p>
         <p className="text-[10px] text-gray-600 tabular-nums">
-          {bed.now_measured ? 'measured' : bed.now_level != null ? `level ${lvl(bed.now_level)}` : ''}
+          {bed.now_measured && bed.now_f != null
+            ? `surface ${bed.now_f.toFixed(0)}°F (measured)`
+            : bed.now_level != null
+              ? `${levelToF(bed.now_level).toFixed(1)}°F water`
+              : ''}
         </p>
       </div>
       <div className="rounded-xl bg-surface-raised border border-surface-border py-2">
         <p className="text-[10px] text-gray-500 uppercase tracking-wider">Heading to</p>
         <p className={`text-lg font-semibold tabular-nums ${tone}`}>
-          {bed.heading_f != null ? `${bed.heading_f.toFixed(1)}°F` : '--'}
+          {bed.heading_level != null ? dial(bed.heading_level) : '--'}
         </p>
         <p className="text-[10px] text-gray-600 tabular-nums">
-          {[bed.heading_level != null ? `level ${lvl(bed.heading_level)}` : null, arrow].filter(Boolean).join(' · ')}
+          {[bed.heading_f != null ? `${bed.heading_f.toFixed(1)}°F water` : null, arrow]
+            .filter(Boolean)
+            .join(' · ')}
         </p>
       </div>
     </div>

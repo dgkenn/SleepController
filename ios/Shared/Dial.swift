@@ -57,7 +57,8 @@ public enum Dial {
             let a = pts[i], b = pts[i + 1]
             if a.f <= f && f <= b.f {
                 let frac = (f - a.f) / (b.f - a.f)
-                return Int((a.level + frac * (b.level - a.level)).rounded(.toNearestOrAwayFromZero))
+                // floor(x + 0.5), exactly as calibration.py rounds
+                return Int((a.level + frac * (b.level - a.level) + 0.5).rounded(.down))
             }
         }
         return Int(last.level)

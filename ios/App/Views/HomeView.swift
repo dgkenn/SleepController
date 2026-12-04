@@ -105,9 +105,13 @@ struct DialCard: View {
             }
             if on, let b = s?.bedNow {
                 HStack(spacing: 10) {
+                    // The Pod's level on the dial; a measured cover surface (warmed by your body,
+                    // so not the dial's water) is shown as what it is.
                     MiniStat(title: "Bed now",
-                             value: b.nowMeasured == true ? Fmt.f(b.nowF) : Fmt.dial(level: b.nowLevel),
-                             sub: b.nowMeasured == true ? "measured" : Fmt.f(b.nowF))
+                             value: b.nowLevel != nil ? Fmt.dial(level: b.nowLevel) : Fmt.f(b.nowF),
+                             sub: b.nowMeasured == true
+                                ? "surface \(Int((b.nowF ?? 0).rounded()))°F (measured)"
+                                : "\(Fmt.f(b.nowLevel.map { Dial.fahrenheit(level: $0) })) water")
                     MiniStat(title: "Heading to", value: Fmt.dial(level: b.headingLevel),
                              sub: [Fmt.f(b.headingF), b.trend.map { trendWord($0) }]
                                 .compactMap { $0 }.joined(separator: " · "),

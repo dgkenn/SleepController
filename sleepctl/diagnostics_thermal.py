@@ -352,8 +352,17 @@ def detect_frozen_telemetry(history: list[dict]) -> dict:
     bed_temp_frozen = bool(bed_temps) and len(set(bed_temps)) == 1
     level_frozen = bool(levels) and len(set(levels)) == 1
     active_control = any(abs(c) > NEUTRAL_LEVEL_BAND for c in commanded)
+    # A bed SITTING AT the level it was told to hold is steady, not frozen. 2026-12-03/04 this
+    # fired 54 times: the bed was in Manual (holding its own level), the Pod reported every
+    # minute and heart rate was 15 s old, but "active control" was read from the controller's
+    # unapplied target. If every sample's level is at the level the device accepted, the
+    # readings are steady because the bed is where it should be.
+    accepted = [_row_device_target_level(r) for r in window]
+    at_setpoint = bool(levels) and all(
+        a is not None and lv is not None and abs(lv - a) <= 2
+        for lv, a in zip((_row_device_level(r) for r in window), accepted))
 
-    if bed_temp_frozen and level_frozen and active_control:
+    if bed_temp_frozen and level_frozen and active_control and not at_setpoint:
         minutes = span_s / 60.0
         return _result(
             "frozen_telemetry",
