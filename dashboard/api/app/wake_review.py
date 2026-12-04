@@ -194,6 +194,11 @@ def save_review(repo, payload: dict, now: Optional[datetime] = None) -> dict:
             "declared_instants": n_events}
 
 
+def rested_to_ten(rested) -> float:
+    """The review's 1..5 "rested" on the check-in's 0..10 scale (1 -> 0, 3 -> 5, 5 -> 10)."""
+    return (float(rested) - 1.0) * 2.5
+
+
 def _feed_learners(repo, night_date: str, rested, note, now: datetime) -> None:
     """Hand the review's answers to what already consumes subjective data.
 
@@ -202,16 +207,20 @@ def _feed_learners(repo, night_date: str, rested, note, now: datetime) -> None:
     handling) or ``thermal_trials.subjective_rating`` (always NULL), and its note never reached
     the note parsers that find declared awakenings ("woke 3:10") and cold/warm complaints."""
     if rested is not None:
+        # The review asks 1..5; the check-in, ``context.subjective_quality`` and every reader
+        # of it (felt, disruptors, the ML reward) use 0..10. Storing the raw 1..5 put two scales
+        # in one column: a "5/5 fully rested" read as a so-so 5/10.
+        score = rested_to_ten(rested)
         try:
             from sleepctl.models import ContextRecord
             ctx = repo.get_context(night_date) or ContextRecord(date=night_date)
-            ctx.subjective_quality = float(rested)
+            ctx.subjective_quality = score
             repo.save_context(ctx)
         except Exception:
             pass
         try:
             repo.conn.execute("UPDATE thermal_trials SET subjective_rating = ? "
-                              "WHERE night_date = ?", (float(rested), night_date))
+                              "WHERE night_date = ?", (score, night_date))
         except Exception:
             pass
     if note:

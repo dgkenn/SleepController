@@ -22,7 +22,7 @@ import zipfile
 from datetime import datetime, timezone
 from typing import Iterator, Optional
 
-from app.apple_health import parse_ts, kick_consensus
+from app.apple_health import _num, kick_consensus, parse_ts, plausible, segment_ok
 
 PAD_MIN = 60
 STAGES = {
@@ -127,7 +127,7 @@ def import_export(conn, path: str, consensus: bool = True) -> dict:
             continue
         stage = STAGES.get(r.get("value", ""))
         start, end = parse_ts(r.get("startDate")), parse_ts(r.get("endDate"))
-        if not (stage and start and end):
+        if not (stage and start and end) or not segment_ok(start, end):
             continue
         src = (r.get("sourceName") or "")[:80]
         conn.execute("INSERT INTO health_sleep (start, end, stage, source, received) VALUES (?,?,?,?,?) "
@@ -157,9 +157,8 @@ def import_export(conn, path: str, consensus: bool = True) -> dict:
             i = bisect.bisect_right(lo, e) - 1
             if i < 0 or e > hi[i]:
                 continue
-        try:
-            val = float(r.get("value"))
-        except (TypeError, ValueError):
+        val = _num(r.get("value"))            # finite only: "inf"/"nan" never stored
+        if val is None:
             continue
         if metric == "blood_oxygen_saturation" and val <= 1.0:
             val *= 100.0                       # Health stores SpO2 as a fraction
@@ -167,6 +166,8 @@ def import_export(conn, path: str, consensus: bool = True) -> dict:
         if metric == "apple_sleeping_wrist_temperature":
             from app.apple_health import celsius
             val, units = celsius(val, units), "degC"
+        if not plausible(metric, val):
+            continue
         extra = {"source": (r.get("sourceName") or "")[:80], "units": units,
                  "via": "apple_export"}
         # Upsert: a re-import corrects values an older importer stored differently (units).
@@ -199,7 +200,11 @@ def import_in_background(get_conn, path: str) -> None:
         try:
             import_export(conn, path)
         except Exception as exc:
-            _set_status(conn, {"state": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+            # "error" is the exception type only (it reaches the public health snapshot via
+            # apple_health.summary); the message, which can carry a file path, stays in
+            # "detail" for the token-gated /apple/export/status.
+            _set_status(conn, {"state": "error", "error": type(exc).__name__,
+                               "detail": str(exc)[:160],
                                "finished": datetime.now(timezone.utc).isoformat()})
         finally:
             try:

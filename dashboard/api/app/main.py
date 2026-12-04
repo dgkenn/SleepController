@@ -13,12 +13,13 @@ import re
 import secrets
 import time
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app import bridge, phone_alarm, services
 from app.config import settings
@@ -1273,13 +1274,26 @@ def interventions(limit: int = 50, repo=Depends(repo_dep), user: str = AuthDep):
 
 # --------------------------------------------------------- wake-up exit survey
 class CheckInBody(BaseModel):
+    # Bounded and finite: a NaN / 1e308 / negative rating was stored as-is and poisoned the
+    # felt-vs-measured analysis and the ML reward (422 instead).
     date: str | None = None
-    rested: float | None = None          # 0-10 how rested you feel
-    grogginess: float | None = None      # 0-10 sleep inertia / fogginess
-    daytime_energy: float | None = None  # 0-10 expected daytime performance
-    awakenings_felt: int | None = None   # how many wakes you remember
+    rested: float | None = Field(default=None, ge=0, le=10, allow_inf_nan=False)  # 0-10 rested
+    grogginess: float | None = Field(default=None, ge=0, le=10,
+                                     allow_inf_nan=False)       # 0-10 sleep inertia / fogginess
+    daytime_energy: float | None = Field(default=None, ge=0, le=10,
+                                         allow_inf_nan=False)   # 0-10 expected daytime performance
+    awakenings_felt: int | None = Field(default=None, ge=0, le=20)  # how many wakes you remember
     onset_feel: str | None = None        # quick | normal | slow
     factors: dict | None = None          # caffeine/alcohol/late_work/illness/travel/stress
+
+    @field_validator("rested", "grogginess", "daytime_energy", "awakenings_felt", mode="before")
+    @classmethod
+    def _finite(cls, v):
+        # A NaN/Infinity must fail as a 422 whose body can be serialised: the error echoes the
+        # input, and a raw NaN there made the 422 itself a 500 (JSON has no NaN).
+        if isinstance(v, float) and (v != v or abs(v) == float("inf")):
+            return "non-finite"
+        return v
 
 
 # --------------------------------------------------------- wake review (the "I'm awake" flow)
@@ -1289,12 +1303,22 @@ class WakeVerdict(BaseModel):
 
 
 class WakeReviewBody(BaseModel):
+    # Validated (422), not silently dropped: the review's own 1..5 and its five temperature
+    # words (WakeReviewSheet.tsx), the same sets wake_review.RESTED_CHOICES/TEMPERATURE_CHOICES.
     night_date: str | None = None
-    rested: int | None = None             # 1..5
-    temperature: str | None = None        # too_cold | bit_cold | right | bit_warm | too_warm
+    rested: int | None = Field(default=None, ge=1, le=5)  # 1..5, stored on the 0..10 scale
+    temperature: Literal["too_cold", "bit_cold", "right", "bit_warm", "too_warm"] | None = None
     onset_feel: str | None = None         # fast | normal | slow
     note: str | None = None
     verdicts: list[WakeVerdict] | None = None
+
+    @field_validator("rested", mode="before")
+    @classmethod
+    def _finite(cls, v):
+        # NaN/Infinity -> a serialisable 422 (see CheckInBody._finite)
+        if isinstance(v, float) and (v != v or abs(v) == float("inf")):
+            return "non-finite"
+        return v
 
 
 @app.get("/tonight/wake-review")

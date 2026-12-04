@@ -47,6 +47,8 @@ def _rows(conn) -> List[dict]:
     except Exception:
         return []
     ctx: Dict[str, dict] = {}
+    from sleepctl.learning import felt
+    felt.fix_legacy_review_scale(conn)   # one rested scale (0-10) before reading it
     try:
         for r in conn.execute("SELECT date, caffeine, alcohol, late_night_work, stress, illness, "
                               "travel, subjective_quality, night_type FROM context").fetchall():

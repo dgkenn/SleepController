@@ -27,6 +27,7 @@ Nothing here is published: the health snapshot carries counts and times only.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -79,11 +80,60 @@ def _utc(dt: datetime) -> str:
 
 
 def _num(x: Any) -> Optional[float]:
+    """A finite float, or None. JSON ``1e999`` parses to inf: one such value stored flowed into
+    ``night_reference`` and every endpoint serialising it (``/report/doctor``) returned 500."""
+    if isinstance(x, bool):
+        return None
     try:
         f = float(x)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return f if f == f else None
+    return f if math.isfinite(f) else None
+
+
+#: Physiologically possible range per stored metric (after unit conversion: SpO2 in percent,
+#: wrist temperature in degrees C). A value outside it is a sensor or export glitch, not data.
+RANGES = {
+    "heart_rate": (20.0, 250.0), "resting_heart_rate": (20.0, 250.0),
+    "walking_heart_rate_average": (20.0, 250.0),
+    "heart_rate_variability": (0.0, 500.0),
+    "respiratory_rate": (2.0, 60.0),
+    "blood_oxygen_saturation": (50.0, 100.0),
+    "apple_sleeping_wrist_temperature": (25.0, 45.0), "sleeping_wrist_temperature": (25.0, 45.0),
+    "breathing_disturbances": (0.0, 200.0),
+}
+#: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
+WRIST_DEVIATION_RANGE = (-5.0, 5.0)
+#: Aggregated nightly sleep totals (``sleep_<stage>_h``), in hours.
+SLEEP_TOTAL_RANGE_H = (0.0, 24.0)
+
+
+def plausible(metric: str, value: Any) -> bool:
+    """True when ``value`` is a finite number inside ``metric``'s range (unknown metric: finite)."""
+    v = _num(value)
+    if v is None:
+        return False
+    lo, hi = (SLEEP_TOTAL_RANGE_H if metric.startswith("sleep_") and metric.endswith("_h")
+              else RANGES.get(metric, (-math.inf, math.inf)))
+    return lo <= v <= hi
+
+
+def segment_ok(start: Optional[str], end: Optional[str]) -> bool:
+    """A sleep segment must end after it starts (UTC ISO strings, as stored)."""
+    try:
+        return datetime.fromisoformat(end) > datetime.fromisoformat(start)
+    except (TypeError, ValueError):
+        return False
+
+
+def purge_nonfinite(conn: sqlite3.Connection) -> int:
+    """Drop stored non-finite values (inf) written before ingest rejected them. SQLite keeps
+    inf as a REAL that compares beyond any finite bound; NaN is already stored as NULL."""
+    try:
+        cur = conn.execute("DELETE FROM apple_health WHERE value > 1.7e308 OR value < -1.7e308")
+        return cur.rowcount or 0
+    except sqlite3.Error:
+        return 0
 
 
 def _get(point: dict, *names: str):
@@ -117,6 +167,7 @@ def ingest(conn: sqlite3.Connection, payload: dict) -> dict:
     if not isinstance(metrics, list):
         return {"ok": False, "error": "no data.metrics array in the payload"}
     received = _now()
+    purge_nonfinite(conn)
     stored: dict = {}
     segments = 0
     skipped = 0
@@ -154,8 +205,12 @@ def ingest(conn: sqlite3.Connection, payload: dict) -> dict:
                 val = celsius(val, units)
             if name == "blood_oxygen_saturation" and val <= 1.0:
                 val *= 100.0                    # a fraction: store percent
+            if not plausible(name, val):
+                skipped += 1
+                continue
             extra = {k: _get(p, k) for k in ("min", "max", "source")}
-            extra = {k: v for k, v in extra.items() if v is not None}
+            extra = {k: v for k, v in extra.items() if v is not None
+                     and (k == "source" or _num(v) is not None)}
             if units:
                 extra["units"] = units
             conn.execute(
@@ -223,6 +278,8 @@ def _ingest_sleep_point(conn, p: dict, received: str) -> tuple[int, int]:
     stage = _stage(_get(p, "value", "stage"))
     source = _get(p, "source")
     if start and end and stage:
+        if not segment_ok(start, end):
+            return 0, 0                     # ends before it starts: a corrupt segment
         conn.execute(
             "INSERT INTO health_sleep (start, end, stage, source, received) VALUES (?,?,?,?,?) "
             "ON CONFLICT(start, end, stage, source) DO UPDATE SET received=excluded.received",
@@ -238,6 +295,8 @@ def _ingest_sleep_point(conn, p: dict, received: str) -> tuple[int, int]:
         if val is None:
             continue
         metric = "sleep_" + {"inBed": "in_bed", "totalSleep": "total"}.get(key, key) + "_h"
+        if not plausible(metric, val):
+            continue
         extra = {"sleep_start": parse_ts(_get(p, "sleepStart", "inBedStart")), "source": source}
         conn.execute(
             "INSERT INTO apple_health (ts, metric, value, extra, received) VALUES (?,?,?,?,?) "
@@ -314,9 +373,17 @@ def _export_status(conn):
     try:
         from app import apple_export
         st = apple_export.status(conn)
-        return None if st is None else {k: st.get(k) for k in (
+        if st is None:
+            return None
+        out = {k: st.get(k) for k in (
             "state", "finished", "nights", "first_night", "last_night", "sleep_segments",
-            "stage_sources", "points", "error")}
+            "stage_sources", "points")}
+        # The exception TYPE only: this reaches the public health snapshot, and an OSError's
+        # message carries the import file's path (a Windows user folder). Older statuses
+        # stored "Type: message"; keep the part before the colon.
+        err = st.get("error")
+        out["error"] = None if not err else str(err).split(":", 1)[0].strip()[:60]
+        return out
     except Exception:
         return None
 
@@ -340,7 +407,7 @@ def ingest_synced(conn: sqlite3.Connection, kind: str, records: list) -> int:
             continue
         ts = parse_ts(t)
         val = _num(v)
-        if ts is None or val is None:
+        if ts is None or val is None or not plausible(metric, val):
             continue
         conn.execute(
             "INSERT INTO apple_health (ts, metric, value, extra, received) VALUES (?,?,?,?,?) "
@@ -641,6 +708,9 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
             if not stage:
                 skip(f"unknown sleep value {str(raw)[:30]!r}", src)
                 continue
+            if not segment_ok(start, end):
+                skip("end not after start", src)
+                continue
             by_source.setdefault(src or "?", [0, 0])[0] += 1
             conn.execute(
                 "INSERT INTO health_sleep (start, end, stage, source, received) VALUES (?,?,?,?,?) "
@@ -656,10 +726,19 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
             if not m:
                 skip(f"no number in {str(values[i] if i < len(values) else None)[:30]!r}", src)
                 continue
-            by_source.setdefault(src or "?", [0, 0])[0] += 1
-            val = float(m.group())
-            if metric == "blood_oxygen_saturation" and val <= 1.0:
+            val = _num(m.group())
+            if val is not None and metric == "blood_oxygen_saturation" and val <= 1.0:
                 val *= 100.0                # Shortcuts may give 0.97 or "97%": store percent
+            if val is not None and metric in _TEMP_METRICS:
+                val = celsius(val, None)    # degF from the phone's display unit -> degC
+            # Shortcuts can hand wrist temperature as the Health app shows it: a deviation from
+            # baseline (-0.3 degC), not the absolute skin temperature the exports carry.
+            deviation = (val is not None and metric in _TEMP_METRICS
+                         and WRIST_DEVIATION_RANGE[0] <= val <= WRIST_DEVIATION_RANGE[1])
+            if val is None or not (plausible(metric, val) or deviation):
+                skip(f"{metric} out of range", src)
+                continue
+            by_source.setdefault(src or "?", [0, 0])[0] += 1
             conn.execute(
                 "INSERT INTO apple_health (ts, metric, value, extra, received) VALUES (?,?,?,?,?) "
                 "ON CONFLICT(ts, metric) DO UPDATE SET value=excluded.value, extra=excluded.extra, "
