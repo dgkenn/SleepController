@@ -49,3 +49,17 @@
 
 `/diag/all` -> `runtime_state.extra.comfort_revealed` (neutral, per-phase extra, nights,
 why) and the daemon log line `comfort: neutral X -> Y`.
+
+## The room reading needs your thermometer
+
+The Pod's "room" sensor is in the bed system, not the room. On 2026-12-03/04 it read a steady
+73.6-74.3 °F all night (whether the bed was at −1.9 or +3.1) while a thermometer in the room said
+69 °F. So:
+
+- **Home > under the dial > "check with thermometer"**: type what your thermometer says. The
+  box pairs it with the Pod's reading at that moment and corrects every Pod room reading by the
+  median difference, past nights included (they are stored raw).
+- Do it 3+ times at different room temperatures (a cold morning, a warm evening). If the Pod's
+  reading barely moves while the thermometer does, the box concludes the Pod does not follow
+  your room and switches the room adjustment off (the forecast-based adjustment stands).
+- A Hue motion sensor in the bedroom, or a jailbroken Pod's ambient sensor, would replace this.

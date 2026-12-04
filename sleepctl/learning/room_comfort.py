@@ -70,6 +70,46 @@ def _finite(v) -> Optional[float]:
     return f if math.isfinite(f) and 40.0 <= f <= 100.0 else None
 
 
+# --------------------------------------------------------------------------- thermometer check
+# The Pod's room sensor is in the bed system, not the room: on 2026-12-03/04 it read a steady
+# 73.6-74.3 F all night while the owner's thermometer said 69 F. Readings are stored RAW and
+# corrected by the median (thermometer - Pod) of the owner's thermometer checks. With 3+ checks
+# that span the room's range, a Pod that barely moves while the thermometer does is declared
+# not to track the room, and the room adjustment stands down.
+KV_CAL = "room_calibration"
+MAX_CAL_POINTS = 30
+
+
+def add_calibration(conn, thermometer_f: float, pod_f: float,
+                    at: Optional[datetime] = None) -> Optional[dict]:
+    t, p = _finite(thermometer_f), _finite(pod_f)
+    if t is None or p is None:
+        return None
+    pts = list(_kv_get(conn, KV_CAL, []) or [])
+    pts.append({"at": (at or datetime.now()).isoformat(), "thermometer_f": round(t, 1),
+                "pod_f": round(p, 1)})
+    _kv_set(conn, KV_CAL, pts[-MAX_CAL_POINTS:])
+    return calibration(conn)
+
+
+def calibration(conn) -> dict:
+    """{"offset_f": add to a Pod reading, "n": checks, "tracks": True/False/None (unknown)}."""
+    pts = [p for p in (_kv_get(conn, KV_CAL, []) or [])
+           if _finite(p.get("thermometer_f")) is not None and _finite(p.get("pod_f")) is not None]
+    if not pts:
+        return {"offset_f": 0.0, "n": 0, "tracks": None}
+    diffs = [float(p["thermometer_f"]) - float(p["pod_f"]) for p in pts]
+    offset = statistics.median(diffs)
+    tracks = None
+    if len(pts) >= 3:
+        th = [float(p["thermometer_f"]) for p in pts]
+        pd = [float(p["pod_f"]) for p in pts]
+        if max(th) - min(th) >= 3.0:
+            tracks = (max(pd) - min(pd)) >= 1.0
+    return {"offset_f": round(offset, 2), "n": len(pts), "tracks": tracks,
+            "last": pts[-1]}
+
+
 # --------------------------------------------------------------------------- the readings
 def record(conn, night_date: str, room_f: float, bias_f: Optional[float] = None) -> None:
     """Add one bedroom reading (and the room bias the bed was running) to tonight's stats."""
@@ -128,15 +168,17 @@ def night_biases(conn) -> Dict[str, float]:
 
 def night_rooms(conn) -> Dict[str, float]:
     """{night_date: mean bedroom °F}: the Pod's readings, else what the night's samples or the
-    idle-water estimate recorded."""
+    idle-water estimate recorded. Pod readings are stored raw and corrected here by the
+    thermometer checks (``calibration``), so a new check also corrects past nights."""
     out: Dict[str, float] = {}
+    off = float(calibration(conn).get("offset_f") or 0.0)
     try:
         for nd, mean in conn.execute(
                 "SELECT night_date, AVG(room_temp_f) FROM raw_samples WHERE night_date IS NOT NULL "
                 "AND room_temp_f IS NOT NULL GROUP BY night_date").fetchall():
             f = _finite(mean)
             if f is not None:
-                out[str(nd)] = round(f, 1)
+                out[str(nd)] = round(f + off, 1)
     except Exception:
         pass
     try:
@@ -152,7 +194,7 @@ def night_rooms(conn) -> Dict[str, float]:
             if int(r["n"]) > 0:
                 f = _finite(float(r["sum"]) / int(r["n"]))
                 if f is not None:
-                    out[str(nd)] = round(f, 1)          # the Pod's own readings win
+                    out[str(nd)] = round(f + off, 1)    # the Pod's own readings win
         except Exception:
             continue
     return out
@@ -280,6 +322,5 @@ def bias_for(room_f: Optional[float], model: dict, cap_f: float) -> Tuple[float,
                             f"{usual:.0f}°F — bed {abs(bias):.1f}°F {way} for it.")
 
 
-__all__ = ["bias_for", "comfort_errors", "fit", "last_reading", "night_biases", "night_rooms",
-           "record",
-           "remember_last", "MAX_AGE_MIN"]
+__all__ = ["add_calibration", "bias_for", "calibration", "comfort_errors", "fit", "last_reading",
+           "night_biases", "night_rooms", "record", "remember_last", "MAX_AGE_MIN"]

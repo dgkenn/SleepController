@@ -33,6 +33,8 @@ VALID_COMMANDS = {
     "woke_up", "light_on", "light_off",
     # Snooze a ringing wake ({"minutes": 1-30}): bed, lights and phone quiet, then again
     "snooze",
+    # "My thermometer says X" ({"thermometer_f"}): corrects the Pod's room sensor
+    "room_calibrate",
 }
 
 

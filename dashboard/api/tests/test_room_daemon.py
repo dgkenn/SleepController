@@ -94,3 +94,31 @@ def test_switched_off_it_leaves_the_forecast_alone():
     assert d.cycle.controller.thermal.ambient_bias_f == 0.5
     d.cfg.tunables.room_comfort_enabled = True
     _clear(repo)
+
+
+def test_the_thermometer_check_corrects_the_reading_the_bed_uses():
+    d, client, repo = _daemon()
+    _clear(repo)
+    repo.conn.execute("DELETE FROM settings_kv WHERE key = ?", (rc.KV_CAL,))
+    repo.conn.commit()
+    client.room_reading = lambda: (74.0, datetime.now(timezone.utc) - timedelta(minutes=30))
+    cal = d._room_calibrate(69.0)
+    assert cal and cal["offset_f"] == -5.0
+    d._refresh_room(_frame(), datetime.now())
+    assert d.room["f"] == 69.0 and d.room["raw_f"] == 74.0 and d.room["source"] == "pod"
+    # a Pod that does not follow the room: no room reading, the forecast stands
+    for therm in (66.0, 72.0):
+        d._room_calibrate(therm)
+    d.cycle.controller.thermal.set_ambient_bias(0.4)
+    d.precomp = {"bias_f": 0.4}
+    d._refresh_room(_frame(), datetime.now())
+    assert d.room["f"] is None and d.room["source"] == "pod_unreliable"
+    assert d.cycle.controller.thermal.ambient_bias_f == 0.4
+    repo.conn.execute("DELETE FROM settings_kv WHERE key = ?", (rc.KV_CAL,))
+    repo.conn.commit()
+    _clear(repo)
+
+
+def test_the_room_check_endpoint_validates(auth_client):
+    assert auth_client.post("/room/calibrate", json={"thermometer_f": 69}).status_code == 200
+    assert auth_client.post("/room/calibrate", json={"thermometer_f": 300}).status_code == 422

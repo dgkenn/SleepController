@@ -112,3 +112,25 @@ def test_bad_readings_are_ignored():
     rc.record(conn, "2026-11-01", 150.0)
     rc.remember_last(conn, float("inf"), datetime(2026, 11, 1))
     assert rc.night_rooms(conn) == {} and rc.last_reading(conn) is None
+
+
+def test_a_thermometer_check_corrects_the_pods_room_reading_past_nights_included():
+    """2026-12-04: the Pod read 73.6-74.3 F all night; the thermometer said 69 F."""
+    conn = _db()
+    _nights(conn, [(74.0, None)] * 3, running=False)
+    assert rc.calibration(conn) == {"offset_f": 0.0, "n": 0, "tracks": None}
+    cal = rc.add_calibration(conn, 69.0, 74.0)
+    assert cal["offset_f"] == -5.0 and cal["n"] == 1 and cal["tracks"] is None
+    assert set(rc.night_rooms(conn).values()) == {69.0}          # stored raw, read corrected
+    assert rc.add_calibration(conn, float("nan"), 74.0) is None
+
+
+def test_a_pod_that_does_not_follow_the_room_is_declared_so():
+    conn = _db()
+    for therm in (66.0, 69.0, 72.0):
+        cal = rc.add_calibration(conn, therm, 74.0)          # Pod stuck at 74 F
+    assert cal["tracks"] is False
+    conn2 = _db()
+    for therm, pod in ((66.0, 71.0), (69.0, 74.0), (72.0, 77.0)):
+        cal2 = rc.add_calibration(conn2, therm, pod)
+    assert cal2["tracks"] is True and cal2["offset_f"] == -5.0

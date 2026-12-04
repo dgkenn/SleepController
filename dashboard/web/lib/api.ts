@@ -110,12 +110,16 @@ export interface BedNow {
 
 /** The bedroom temperature (the Pod's room sensor) and how the bed is compensating for it. */
 export interface RoomInfo {
-  f: number;
+  f: number | null;
   usual_f: number | null;
   bias_f: number | null;
   age_min: number | null;
-  source: 'sensor' | 'pod' | 'water' | 'saved' | null;
+  source: 'sensor' | 'pod' | 'water' | 'saved' | 'pod_unreliable' | null;
   reason: string | null;
+  /** what the Pod's room sensor said, before the thermometer correction */
+  raw_f?: number | null;
+  offset_f?: number | null;
+  calibrated_n?: number;
 }
 
 /** A ringing wake, or one on snooze (drives the Snooze / I'm awake bar). */
@@ -1303,6 +1307,11 @@ export const api = {
 
   // "I'm awake": ends the session and hands back the night's suspected awakenings to review
   wakeUp: () => apiFetch<WakeReviewPayload>('/api/tonight/wake-up', { method: 'POST' }),
+  calibrateRoom: (thermometerF: number) =>
+    apiFetch<CommandResponse>('/api/room/calibrate', {
+      method: 'POST',
+      body: JSON.stringify({ thermometer_f: thermometerF }),
+    }),
   snooze: (minutes?: number) =>
     apiFetch<CommandResponse>('/api/tonight/snooze', {
       method: 'POST',

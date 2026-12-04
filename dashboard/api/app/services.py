@@ -394,10 +394,16 @@ def _room_brief(room) -> Optional[dict]:
     out = {"f": num(room.get("f"), 40, 100), "usual_f": num(room.get("usual_f"), 40, 100),
            "bias_f": num(room.get("bias_f"), -10, 10),
            "age_min": num(room.get("age_min"), 0, 10000),
+           "raw_f": num(room.get("raw_f"), 40, 100),
+           "offset_f": num(room.get("offset_f"), -30, 30),
+           "calibrated_n": int(room.get("calibrated_n") or 0)
+           if isinstance(room.get("calibrated_n"), (int, float)) else 0,
            "source": room.get("source") if room.get("source") in
-           ("sensor", "pod", "water", "saved") else None,
+           ("sensor", "pod", "water", "saved", "pod_unreliable") else None,
            "reason": str(room.get("reason"))[:200] if room.get("reason") else None}
-    return out if out["f"] is not None else None
+    if out["f"] is None and out["source"] != "pod_unreliable":
+        return None
+    return out
 
 
 def _status_alerts(repo) -> list[dict]:

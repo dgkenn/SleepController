@@ -1632,6 +1632,8 @@ class LiveDashboardDaemon:
                         self._start_light_dose("woke_up")
                 elif t == "snooze":
                     await self._snooze(p.get("minutes"), str(p.get("source") or "app"))
+                elif t == "room_calibrate":
+                    self._room_calibrate(p.get("thermometer_f"))
                 elif t == "light_on":
                     self._light_off_until = None
                     self._start_light_dose("manual", minutes=p.get("minutes"), manual=True)
@@ -1877,6 +1879,63 @@ class LiveDashboardDaemon:
     ROOM_MODEL_REFIT_S = 6 * 3600
 
     def _room_now(self, frame, now) -> dict:
+        """The bedroom temperature, corrected by the owner's thermometer checks.
+
+        The Pod's sensor (``sensor``/``pod``/``saved``) is corrected by the median thermometer
+        offset (``room_comfort.calibration``); ``raw_f`` keeps what the Pod said. If the checks
+        show the Pod does not follow the room at all, there is no room reading (and the bed
+        falls back to the forecast). The idle-water estimate is not the Pod's room sensor and is
+        left as it is."""
+        from sleepctl.learning import room_comfort as rc
+        room = self._room_raw(frame, now)
+        if room.get("f") is None or room.get("source") == "water":
+            return room
+        try:
+            stamp = time.monotonic()
+            cached = getattr(self, "_room_cal_cache", None)
+            if cached is None or stamp - cached[1] > 600:
+                cached = (rc.calibration(self.repo.conn), stamp)
+                self._room_cal_cache = cached
+            cal = cached[0]
+        except Exception:
+            cal = {"offset_f": 0.0, "n": 0, "tracks": None}
+        raw = float(room["f"])
+        if cal.get("tracks") is False:
+            return {"f": None, "source": "pod_unreliable", "age_min": room.get("age_min"),
+                    "raw_f": raw, "calibration": cal}
+        off = float(cal.get("offset_f") or 0.0)
+        return {**room, "f": round(raw + off, 1), "raw_f": raw, "offset_f": off,
+                "calibrated_n": int(cal.get("n") or 0)}
+
+    def _room_calibrate(self, thermometer_f) -> Optional[dict]:
+        """The owner's thermometer reading, paired with what the Pod's room sensor says now."""
+        from sleepctl.learning import room_comfort as rc
+        try:
+            raw = self._room_raw(None, datetime.now()).get("f")
+            if raw is None or self._room_raw(None, datetime.now()).get("source") == "water":
+                self._log("room check: no Pod room reading to compare with yet")
+                return None
+            cal = rc.add_calibration(self.repo.conn, thermometer_f, raw)
+            self._room_cal_cache = None
+            self._room_model = None                      # usual room is re-read corrected
+            if cal is None:
+                self._log(f"room check ignored: {thermometer_f!r} is not a room temperature")
+                return None
+            self._log(f"room check: thermometer {float(thermometer_f):.1f}F vs Pod {raw:.1f}F "
+                      f"-> Pod corrected by {cal['offset_f']:+.1f}F over {cal['n']} check(s)"
+                      + ("; the Pod does NOT follow the room, room adjustment off"
+                         if cal.get("tracks") is False else ""))
+            self._emit_event("device", "info", "room_calibrated",
+                             f"Room sensor checked against your thermometer "
+                             f"({cal['offset_f']:+.1f}°F).",
+                             {"offset_f": cal["offset_f"], "n": cal["n"],
+                              "tracks": cal.get("tracks")})
+            return cal
+        except Exception as exc:
+            self._skip("room calibration", exc)
+            return None
+
+    def _room_raw(self, frame, now) -> dict:
         """The bedroom temperature and where it came from, freshest source first:
 
         * ``sensor``: the frame's own measured room (free-sleep's ambient, or Eight Sleep's
@@ -1949,8 +2008,11 @@ class LiveDashboardDaemon:
                 if (key is not None and key != self._room_recorded_key) or \
                         (key is None and due):
                     nd = self.cycle.night_date(now)
-                    rc.record(self.repo.conn, nd, room["f"], bias)
-                    rc.remember_last(self.repo.conn, room["f"], stamp)
+                    # stored RAW: the thermometer correction is applied on reading, so a
+                    # later check also corrects these
+                    raw = room.get("raw_f", room["f"])
+                    rc.record(self.repo.conn, nd, raw, bias)
+                    rc.remember_last(self.repo.conn, raw, stamp)
                     self._room_recorded_key = key
                     self._room_recorded_at = stamp
         except Exception as exc:
@@ -2803,6 +2865,9 @@ class LiveDashboardDaemon:
                       "room": {"f": (self.room or {}).get("f"),
                                "source": (self.room or {}).get("source"),
                                "age_min": (self.room or {}).get("age_min"),
+                               "raw_f": (self.room or {}).get("raw_f"),
+                               "offset_f": (self.room or {}).get("offset_f"),
+                               "calibrated_n": (self.room or {}).get("calibrated_n"),
                                "bias_f": (self.precomp.get("room") or {}).get("bias_f"),
                                "usual_f": ((self.precomp.get("room") or {}).get("model")
                                            or {}).get("usual_room_f"),

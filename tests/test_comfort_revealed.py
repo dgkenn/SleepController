@@ -65,10 +65,18 @@ def test_daytime_idle_tonight_and_a_side_switched_off_do_not_count():
               ("2026-12-04T06:37:58", json.dumps({"observed_level": 0, "side_off": True})))
     c.commit()
     assert cr.revealed(c, NOW) is None
-    # an evening still running (tonight) is not summarised yet
+
+
+def test_the_night_just_slept_counts_even_before_ten_am():
+    """2026-12-04: a restart at 09:30 skipped the night that had just ended as "tonight"."""
+    c = _db()
+    _last_night(c)
+    rev = cr.revealed(c, datetime(2026, 12, 4, 9, 30))
+    assert rev and rev["latest_night"] == "2026-12-03" and rev["neutral_f"] == 76.5
+    # ...and a night still running counts too: tonight's choices are choices
     c2 = _db()
     _manual(c2, datetime(2026, 12, 4, 21), datetime(2026, 12, 4, 23), 77.0)
-    assert cr.revealed(c2, datetime(2026, 12, 4, 23, 30)) is None
+    assert cr.revealed(c2, datetime(2026, 12, 4, 23, 30))["neutral_f"] == 77.0
 
 
 def test_a_hand_on_the_pod_counts_and_old_nights_fade():

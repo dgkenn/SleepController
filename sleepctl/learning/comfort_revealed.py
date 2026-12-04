@@ -146,10 +146,11 @@ def update(conn, now: Optional[datetime] = None) -> Dict[str, dict]:
     """Summarise every night still in the 7-day history into the stored record."""
     now = now or datetime.now()
     nights = _kv_get(conn, {}) or {}
-    tonight = _night_of(now) if _in_night(now) else None
+    # Every night counts, including one still running: what you chose tonight is as much your
+    # choice as last night's. (Skipping "tonight" while the clock read 00:00-10:00 threw away the
+    # night just slept whenever the box restarted before 10:00 -- 2026-12-04 it learned from
+    # 12-01 and missed 12-03's 76.5 F.)
     for night, phases in _samples(conn, now - timedelta(days=7)).items():
-        if night == tonight:
-            continue                       # only nights that have ended
         all_pairs = [p for ps in phases.values() for p in ps]
         minutes = sum(w for _, w in all_pairs)
         if minutes < MIN_NIGHT_MINUTES:

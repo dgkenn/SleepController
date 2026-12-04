@@ -1419,6 +1419,17 @@ def get_wake_review(date: str | None = None, repo=Depends(repo_dep), user: str =
     return wake_review.review_payload(repo, date)
 
 
+class RoomCheckBody(BaseModel):
+    thermometer_f: float = Field(ge=40, le=100, allow_inf_nan=False)
+
+
+@app.post("/room/calibrate")
+def room_calibrate(body: RoomCheckBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """"My thermometer says X": paired with the Pod's room reading right now, it corrects the
+    Pod's room sensor (sleepctl/learning/room_comfort.py: calibration)."""
+    return _enqueue(repo, "room_calibrate", {"thermometer_f": float(body.thermometer_f)})
+
+
 class SnoozeBody(BaseModel):
     minutes: int | None = Field(default=None, ge=1, le=30)
 
