@@ -147,6 +147,13 @@ def lan_request(request: Request) -> bool:
     # Tailscale serve / Funnel adds Tailscale-* headers to what it proxies: never exempt those.
     if any(k.lower().startswith("tailscale-") for k in h.keys()):
         return False
+    peer = request.client.host if request.client and request.client.host else ""
+    # Forwarded headers are only as trustworthy as whoever set them. The one proxy in front of
+    # this API is the web server on this machine (Next, a loopback peer), which sets
+    # X-Forwarded-Host itself. Any other peer could have written them, so it is judged by its
+    # own address alone -- a LAN device connecting directly.
+    if not _is_loopback(peer):
+        return _is_lan(peer)
     # The address the browser typed: the web server passes it on as X-Forwarded-Host. It must
     # be a LAN address (http://192.168.x.y:3000), not the ts.net name.
     host = (h.get("x-forwarded-host") or h.get("host") or "").split(",")[0].strip()

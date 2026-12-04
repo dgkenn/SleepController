@@ -213,8 +213,33 @@ _LOG_TAILS = (
 )
 
 
-#: Log lines that time a night's bed exits (the path light): never public.
-_PERSONAL_LOG_LINE = re.compile(r"path light|out of bed|back in bed", re.I)
+#: Log lines that carry the night's sleep itself: never public. Bed exits (the path light), sleep
+#: onset and its heart-rate reference, the night summary ("onset 23:41, deep 42 / REM 61 /
+#: light 120 min"), a quad tap meaning "I'm awake", the smart-wake time, waking. Deliberately
+#: broad: losing an operational line that merely mentions "onset" costs little; publishing a
+#: night's sleep times on a public branch cannot be undone.
+_PERSONAL_LOG_LINE = re.compile(
+    r"path light|out of bed|back in bed|onset|\bdeep\b|\brem\b|\blight\s+\d+(?:\.\d+)?\s*min"
+    r"|asleep|awake at|i'?m awake|quad.?tap|smart.?wake|\bwoke|wake ?up at|\bhypnogram",
+    re.I)
+
+
+def _public_log_line(line: str) -> str | None:
+    """A log line as published, or None when it carries personal sleep data."""
+    if not line.strip() or _PERSONAL_LOG_LINE.search(line):
+        return None
+    return _scrub(line)
+
+
+#: The only onset fields the public snapshot keeps: whether onset is confirmed and the shape
+#: of the evidence. Never the heart-rate reference or the times (run start, last break).
+_PUBLIC_ONSET_KEYS = ("confirmed", "run_len", "signals")
+
+
+def _public_onset(onset):
+    if not isinstance(onset, dict):
+        return None
+    return {k: onset.get(k) for k in _PUBLIC_ONSET_KEYS if k in onset}
 
 
 def _log_tails(run_dir: str | None) -> dict:
@@ -243,8 +268,8 @@ def _log_tails(run_dir: str | None) -> dict:
         try:
             # Only the end of the file: daemon.log grows for as long as the daemon runs.
             lines = read_tail_lines(path, n)
-            text = [ln.rstrip("\n") for ln in lines
-                    if ln.strip() and not _PERSONAL_LOG_LINE.search(ln)]
+            text = [kept for kept in (_public_log_line(ln.rstrip("\n")) for ln in lines)
+                    if kept is not None]
             if text:
                 out[label] = text
         except FileNotFoundError:
@@ -659,7 +684,7 @@ def _controller_block(repo) -> dict:
         pl = _json.loads(row[1]) if row and row[1] else {}
         out["in_force"] = {"decision_ts": row[0] if row else None,
                            "thermal_profile": pl.get("thermal_profile"),
-                           "onset": pl.get("onset")}
+                           "onset": _public_onset(pl.get("onset"))}
     except Exception as exc:
         out["in_force"] = {"error": repr(exc)}
     return out

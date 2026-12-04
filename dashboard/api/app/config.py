@@ -26,8 +26,12 @@ class Settings:
     # Single-user bootstrap credentials (created on first run if no users exist).
     bootstrap_user: str = os.environ.get("DASHBOARD_USER", "admin")
     bootstrap_password: str = os.environ.get("DASHBOARD_PASSWORD", "changeme")
+    # Explicit origins allowed cross-origin access (comma-separated). Empty by default: the web UI
+    # is same-origin through its proxy and needs none, and "*" is ignored (see
+    # app.request_safety.cors_origin_list) because the login is waived by default.
     cors_origins: list[str] = field(
-        default_factory=lambda: os.environ.get("CORS_ORIGINS", "*").split(",")
+        default_factory=lambda: [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",")
+                                 if o.strip()]
     )
     runtime_stale_seconds: int = 180  # daemon snapshot older than this -> STALE
     # Drop auth on the phone-sensor endpoints (/bcg/ingest, /bcg/should-record) ONLY, so a

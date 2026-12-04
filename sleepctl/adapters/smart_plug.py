@@ -39,6 +39,7 @@ that could take the control loop down.
 from __future__ import annotations
 
 import json
+import math
 import socket
 import time
 import urllib.request
@@ -167,6 +168,19 @@ def switch(backend: str, cfg: dict, on: bool) -> bool:
     return False
 
 
+def _safe_max_on_min(value) -> float:
+    """The on-time cap the driver enforces: at most DEFAULT_MAX_ON_MIN. Zero, negative, NaN,
+    Infinity or garbage mean DEFAULT_MAX_ON_MIN -- the cap is never disabled (a stored -5 or NaN
+    used to leave the lamp on for as long as should_wake stayed true)."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_MAX_ON_MIN
+    if not math.isfinite(f) or f <= 0:
+        return DEFAULT_MAX_ON_MIN
+    return min(f, DEFAULT_MAX_ON_MIN)
+
+
 class SmartPlugTherapyDriver:
     """Same ``set_therapy(on)`` contract as ``HueDawnDriver``, for a non-Hue Wi-Fi plug.
 
@@ -178,7 +192,7 @@ class SmartPlugTherapyDriver:
                  clock=time.monotonic) -> None:
         self.backend = backend
         self.cfg = cfg or {}
-        self.max_on_min = float(max_on_min or 0.0)
+        self.max_on_min = _safe_max_on_min(max_on_min)
         self._clock = clock
         self._on: Optional[bool] = None      # None = unknown (startup): first command always sent
         self._on_since: Optional[float] = None

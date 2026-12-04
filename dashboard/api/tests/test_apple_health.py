@@ -98,8 +98,13 @@ def test_heart_rate_alone_does_not(auth_client, monkeypatch):
 
 
 def test_the_comparison_endpoints(auth_client):
+    import time
     r = auth_client.post("/staging/consensus/run")
     assert r.status_code == 200, r.text
+    assert r.json()["status"] in ("started", "already running")
+    deadline = time.monotonic() + 60          # it runs in the background: let it finish
+    while apple_health._consensus_lock.locked() and time.monotonic() < deadline:
+        time.sleep(0.05)
     got = auth_client.get("/staging/consensus").json()
     assert "report" in got and "calibration" in got
 

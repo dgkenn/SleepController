@@ -6,6 +6,7 @@ energised by a stuck caller, and every failure must fall toward OFF.
 
 from __future__ import annotations
 
+import pytest
 
 from sleepctl.adapters import smart_plug
 
@@ -125,12 +126,16 @@ def test_a_failed_on_does_not_start_the_on_timer(monkeypatch):
     assert d._on is False and d._on_since is None
 
 
-def test_a_disabled_cap_means_no_forced_off(monkeypatch):
-    d, calls, clock = _driver(monkeypatch, max_on_min=0.0)
+@pytest.mark.parametrize("bad", [0.0, -5, float("nan"), float("inf"), 1e9, None, "x"])
+def test_the_on_time_cap_cannot_be_disabled_or_defeated(monkeypatch, bad):
+    """0 / negative / NaN / Infinity / huge / garbage all mean the 45-min default cap: a
+    therapy lamp must never stay on for as long as should_wake happens to stay true."""
+    d, calls, clock = _driver(monkeypatch, max_on_min=bad)
+    assert d.max_on_min == smart_plug.DEFAULT_MAX_ON_MIN
     d.set_therapy(True)
     clock.advance_min(600)
     d.set_therapy(True)
-    assert calls == [True]
+    assert calls == [True, False]
 
 
 def test_the_driver_never_raises_into_the_control_loop(monkeypatch):
