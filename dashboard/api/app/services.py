@@ -307,6 +307,7 @@ def build_status(repo) -> dict:
         "device_target_level": extra.get("device_target_level"),   # level the bed accepted
         "bed_now": bed_now(rt),                                    # now -> heading, in °F
         "room": _room_brief(extra.get("room")),                    # bedroom + its bed bias
+        "wake_alert": extra.get("wake_alert"),                     # ringing / snoozed
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
         "session_mode": extra.get("session_mode"),

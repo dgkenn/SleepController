@@ -1537,6 +1537,7 @@ class LiveDashboardDaemon:
                     # skipped, and the deadline alarm we wrote (free-sleep's held one included)
                     # is disarmed. Clearing used to leave both, so the bed still buzzed.
                     await self._disarm_wake("alarm cleared")
+                    self._end_snooze("alarm cleared")
                     self._note_wake_cleared()
                     cs.apply_clear_wake(self)
                     self.cycle.controller.wake_vibration_power = self._armed_wake_power
@@ -1557,6 +1558,7 @@ class LiveDashboardDaemon:
                     self._start_nap(p.get("duration_min"), p.get("wake_time"))
                 elif t == "end_session":
                     self._stop_phone_alarm("session ended")
+                    self._end_snooze("session ended")
                     self._end_session("session ended by user")
                 elif t == "woke_up":
                     # "I'm awake": end the session AND give the morning light dose. Separate
@@ -1569,9 +1571,12 @@ class LiveDashboardDaemon:
                     # back is retried with the skip): set with nothing ringing it outlived the
                     # morning and made the NEXT night's ring stand down after a minute.
                     await self._disarm_wake("woke_up")
+                    self._end_snooze("woke_up")
                     self._end_session("user is awake", clear_alarm=not was_nap)
                     if not was_nap:
                         self._start_light_dose("woke_up")
+                elif t == "snooze":
+                    await self._snooze(p.get("minutes"), str(p.get("source") or "app"))
                 elif t == "light_on":
                     self._light_off_until = None
                     self._start_light_dose("manual", minutes=p.get("minutes"), manual=True)
@@ -2314,6 +2319,12 @@ class LiveDashboardDaemon:
             return
         for gesture, _at in events:
             self._log(f"cover tap: {gesture}")
+            ringing = bool(self._pod_ring_state()) or bool(
+                (self._wake_alert_status() or {}).get("ringing"))
+            if gesture == "doubleTap" and ringing:
+                bridge.enqueue_command(self.repo.conn, "snooze", {"source": "cover_tap"})
+                self._log("double tap while the bed rings: snoozing")
+                continue
             if gesture == "quadTap" and self._session_running():
                 bridge.enqueue_command(self.repo.conn, "woke_up", {"source": "cover_tap"})
                 self._log("quad tap during the night: treating it as 'I'm awake'")
@@ -2726,6 +2737,7 @@ class LiveDashboardDaemon:
                       "phone_alarm": self._phone_alarm_status(),
                       # The smart alarm: what fires at the wake and what happened last time.
                       "smart_wake": self._smart_wake_status(),
+                      "wake_alert": self._wake_alert_status(),
                       "autopilot": self._autopilot_status(),
                       "preemption": self.cycle.controller.preemption_summary(),
                       "steering": self.cycle.controller.steering_summary(),
@@ -3456,7 +3468,7 @@ class LiveDashboardDaemon:
         return "night", self.cycle.night_date(w)
 
     def _start_phone_alarm(self, why: str, *, stage: "str | None" = None,
-                           minutes_early: "float | None" = None) -> bool:
+                           minutes_early: "float | None" = None, again: bool = False) -> bool:
         """Ring the phone for this wake. Returns whether a run started; never raises.
 
         Only for an ARMED wake (the night's alarm or a nap's deadline) -- never on a night
@@ -3477,14 +3489,16 @@ class LiveDashboardDaemon:
             last = _svc._kv_get_json(self.repo, self.PHONE_ALARM_RUN_KEY) or {}
             if not isinstance(last, dict):
                 last = {}
-            if last.get(kind) == key:
+            if last.get(kind) == key and not again:      # ``again``: a snooze ran out
                 return False
-            if stage in ("light", "awake") and minutes_early:
+            if again:
+                body = "Snooze is over."
+            elif stage in ("light", "awake") and minutes_early:
                 body = (f"{minutes_early:.0f} min early, from {stage} sleep -- the easiest moment "
                         "to get up.")
-            else:
+            elif not again:
                 body = "Your wake time is here."
-            body += " Open SleepCtl and press \"I'm awake\" to stop the alarm."
+            body += " Open SleepCtl: \"Snooze\" for a few more minutes, \"I'm awake\" to stop."
             run = _pa.PhoneAlarmRun(cfg, title="Time to get up", message=body,
                                     click=_pa.click_url(cfg),
                                     interval_s=self.PHONE_ALARM_REPEAT_S,
@@ -3524,8 +3538,8 @@ class LiveDashboardDaemon:
         """The backstop: ring at the armed wake's deadline if the smart wake has not already.
         Naps included -- a nap's deadline is exactly when it must end."""
         w = getattr(self.context, "required_wake_time", None)
-        if w is None or self._warm_up_only():
-            return False                          # no alarm, or the usual-time guess
+        if w is None or self._warm_up_only() or self._snoozing():
+            return False                          # no alarm, the usual-time guess, or snoozed
         now = now or self._clock_now()
         try:
             due = w <= now < w + timedelta(minutes=self.ALARM_LIGHT_GRACE_MIN)
@@ -3679,6 +3693,206 @@ class LiveDashboardDaemon:
             self.repo.conn.commit()
         except Exception as exc:
             self._skip("wake-once state", exc)
+
+    # ------------------------------------------------------------------ snooze
+    # "Snooze": the bed stops vibrating, the room lights and lamp go off, the phone stops, and
+    # after ``wake_snooze_min`` it all starts again (bed ring, lights, phone). A deadline alarm
+    # due inside the snooze is skipped, since the snooze's own ring replaces it. Persisted, so a
+    # restart mid-snooze still rings at its end. "I'm awake", clearing the alarm or ending the
+    # session ends it.
+    SNOOZE_KV_KEY = "wake_snooze"
+    SNOOZE_MIN_MIN, SNOOZE_MAX_MIN = 1, 30
+
+    def _snooze_state(self) -> Optional[dict]:
+        if hasattr(self, "_snooze_cache"):
+            return self._snooze_cache
+        st = None
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.SNOOZE_KV_KEY,)).fetchone()
+            st = json.loads(row[0]) if row and row[0] else None
+        except Exception:
+            st = None
+        self._snooze_cache = st if isinstance(st, dict) and st.get("until") else None
+        return self._snooze_cache
+
+    def _save_snooze(self, st: Optional[dict]) -> None:
+        self._snooze_cache = st
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.SNOOZE_KV_KEY, json.dumps(st) if st else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("snooze state", exc)
+
+    def _snoozing(self, now: "datetime | None" = None) -> bool:
+        st = self._snooze_state()
+        if not st:
+            return False
+        try:
+            return (now or datetime.now()) < datetime.fromisoformat(st["until"])
+        except Exception:
+            return False
+
+    def _end_snooze(self, why: str) -> None:
+        self._snooze_count_carry = 0
+        if self._snooze_state():
+            self._log(f"snooze ended ({why})")
+            self._save_snooze(None)
+            if getattr(self, "_light_off_until", None) is not None:
+                self._light_off_until = None
+
+    def _lights_off_for_snooze(self, until: datetime) -> None:
+        """Room lights (only if we lit them), the therapy lamp, a wake plug: off, and held off
+        until the snooze ends (the orchestrator and the alarm-time lamp honour the latch)."""
+        self._light_off_until = until
+        self._stop_light_dose("snooze", force=True)
+        try:
+            if self.hue_driver:
+                self.hue_driver.set_level(0.0)
+                self.hue_driver.set_therapy(False, force=True)
+        except Exception as exc:
+            self._log(f"hue off for snooze skipped: {exc}")
+        try:
+            plug = getattr(self, "plug_driver", None)
+            if plug:
+                plug.set_therapy(False)
+        except Exception as exc:
+            self._log(f"wake plug off for snooze skipped: {exc}")
+
+    async def _stop_bed_ringing(self, skip_deadline: bool) -> None:
+        """Stop the vibration now: a smart-wake ring we moved is put back (its deadline ring
+        skipped when the snooze covers it); any other ring (the deadline alarm itself) is
+        dismissed."""
+        if self.dry_run or self.client is None:
+            return
+        st = self._pod_ring_state()
+        if st and hasattr(self.client, "restore_alarm"):
+            # putting the moved alarm back also dismisses its ring
+            try:
+                await self._restore_pod_alarm(st, skip_today=skip_deadline)
+                self._save_pod_ring_state(None)
+                self._pod_ring_awake = False
+            except Exception as exc:
+                self._skip("snooze: alarm restore", exc, note="retrying next tick")
+            return
+        # Otherwise only the deadline alarm can be ringing, and only just after its time. A
+        # dismiss sent with nothing ringing could skip the NEXT ring, so it is sent only then.
+        w = getattr(self.context, "required_wake_time", None)
+        try:
+            ringing = w is not None and w <= datetime.now() < w + timedelta(minutes=15)
+        except TypeError:
+            ringing = False
+        stop = getattr(self.client, "stop_ringing", None)
+        if ringing and callable(stop):
+            try:
+                await stop()
+            except Exception as exc:
+                self._skip("snooze: stop vibration", exc)
+
+    async def _snooze(self, minutes, source: str = "app") -> Optional[dict]:
+        now = datetime.now()
+        try:
+            m = int(round(float(minutes)))
+        except (TypeError, ValueError):
+            m = int(getattr(self.cfg.tunables, "wake_snooze_min", 9) or 9)
+        m = max(self.SNOOZE_MIN_MIN, min(self.SNOOZE_MAX_MIN, m))
+        until = now + timedelta(minutes=m)
+        prev = self._snooze_state() or {}
+        run = getattr(self, "_phone_alarm", None)
+        phone_was_ringing = bool(run is not None and getattr(run, "active", False))
+        ring = self._pod_ring_state()
+        power = int((ring or {}).get("power") or prev.get("power")
+                    or (self.wake or {}).get("vibration_power") or 0)
+        # The deadline alarm due before the snooze ends (or ringing now) must not buzz through it.
+        w = getattr(self.context, "required_wake_time", None)
+        dl = None
+        try:
+            dl = w.timestamp() if w is not None else None
+        except Exception:
+            dl = None
+        covers_deadline = dl is not None and dl <= until.timestamp() + 60
+        await self._stop_bed_ringing(skip_deadline=covers_deadline)
+        if covers_deadline and dl > now.timestamp() and hasattr(self.client, "cancel_wake_alarm"):
+            sent_at = str(getattr(self.cycle, "_wake_alarm_sent_time", "") or "")
+            ours = bool(getattr(self.cycle, "_wake_alarm_sent", False)) and (
+                sent_at[11:16] == w.strftime("%H:%M"))
+            try:
+                await self.client.cancel_wake_alarm(dl, ours=ours)
+            except Exception as exc:
+                self._skip("snooze: deadline skip", exc)
+        self._stop_phone_alarm("snooze")
+        self._lights_off_for_snooze(until)
+        count = int(prev.get("count") or getattr(self, "_snooze_count_carry", 0) or 0) + 1
+        st = {"until": until.isoformat(), "minutes": m, "count": count,
+              "power": power, "phone": phone_was_ringing or bool(prev.get("phone")),
+              "lights": True, "since": now.isoformat(), "source": source}
+        self._save_snooze(st)
+        self._log(f"snooze {st['count']}: quiet until {until:%H:%M} ({source})")
+        self._emit_event("wake", "info", "snoozed", f"Snoozed until {until:%H:%M}.",
+                         {"until": until.isoformat(), "minutes": m, "count": st["count"],
+                          "source": source})
+        return st
+
+    async def _tend_snooze(self, now: "datetime | None" = None) -> None:
+        """At the end of a snooze: ring the bed again, light the room, ring the phone."""
+        st = self._snooze_state()
+        if not st:
+            return
+        now = now or datetime.now()
+        try:
+            until = datetime.fromisoformat(st["until"])
+        except Exception:
+            self._save_snooze(None)
+            return
+        if now < until:
+            return
+        self._save_snooze(None)
+        self._snooze_last = {"count": st.get("count"), "ended": now.isoformat()}
+        self._light_off_until = None
+        self._log(f"snooze {st.get('count')} over: waking you again")
+        self._emit_event("wake", "info", "snooze_over", "Snooze over: waking you again.",
+                         {"count": st.get("count")})
+        power = int(st.get("power") or 0)
+        if power > 0 and not self._pod_ring_state():
+            try:
+                await self._ring_pod_now(power, f"snooze {st.get('count')} over")
+            except Exception as exc:
+                self._skip("snooze re-ring", exc)
+        if st.get("lights", True):
+            try:
+                if self.hue_driver:
+                    self._start_sunrise(60.0)          # quicker than the first: you've been up
+                    self._hue_therapy(True)
+                self._start_light_dose("snooze_over")
+            except Exception as exc:
+                self._skip("snooze lights", exc)
+        if st.get("phone"):
+            self._start_phone_alarm("snooze_over", again=True)
+        self._snooze_count_carry = int(st.get("count") or 0)
+
+    def _wake_alert_status(self) -> dict:
+        """What the app needs for its Snooze / I'm awake bar."""
+        st = self._snooze_state()
+        ring = self._pod_ring_state()
+        run = getattr(self, "_phone_alarm", None)
+        w = getattr(self.context, "required_wake_time", None)
+        now = datetime.now()
+        at_deadline = False
+        try:
+            at_deadline = (w is not None and w <= now < w + timedelta(minutes=15)
+                           and self._session_running())
+        except TypeError:
+            at_deadline = False
+        ringing = bool((ring and not ring.get("test")) or (run is not None and run.active)
+                       or at_deadline)
+        return {"ringing": ringing and not self._snoozing(now),
+                "snoozed_until": st.get("until") if st and self._snoozing(now) else None,
+                "snooze_count": int((st or {}).get("count")
+                                    or getattr(self, "_snooze_count_carry", 0) or 0),
+                "snooze_min": int(getattr(self.cfg.tunables, "wake_snooze_min", 9) or 9)}
 
     def _pod_ring_state(self) -> Optional[dict]:
         if hasattr(self, "_pod_ring_cache"):
@@ -4475,6 +4689,7 @@ class LiveDashboardDaemon:
             self._prev_state = decision.state
         self._last_decision = decision
         self._maybe_alarm_light()         # the lamp at the alarm time set in the app
+        await self._tend_snooze(now)      # a snooze that has run out rings again
         await self._tend_pod_ring(decision, frame, now)   # vibration at the smart-wake moment
         self._note_autopilot_tick(decision)
         self._maybe_phone_alarm()         # the phone, at the deadline, if the smart wake has not

@@ -342,6 +342,9 @@ class Tunables:
     # feed-forward bias comes from it (room colder than your usual -> bed warmer), by a slope
     # learned from your own comfort (sleepctl.learning.room_comfort), within the cap above.
     room_comfort_enabled: bool = True
+    # "Snooze" on a ringing wake: bed vibration, lights and phone stop for this long, then
+    # start again (1-30; the app can ask for another length).
+    wake_snooze_min: int = 9
     # Accurate sleep-onset detection (asleep vs lying in bed awake). Onset is only declared
     # after a *persistent* run of multi-signal sleep evidence; onset is back-dated to its
     # start so latency reflects when you actually fell asleep.

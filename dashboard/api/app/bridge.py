@@ -31,6 +31,8 @@ VALID_COMMANDS = {
     "comfort_cal_start", "comfort_cal_rate", "comfort_cal_cancel",
     # "I'm awake" (end the session + morning light dose) and the wake light by hand
     "woke_up", "light_on", "light_off",
+    # Snooze a ringing wake ({"minutes": 1-30}): bed, lights and phone quiet, then again
+    "snooze",
 }
 
 

@@ -1691,6 +1691,17 @@ class EightSleepDirectClient:
         return {"fire": fire.isoformat(), "fire_unix": fire.timestamp(),
                 "orig": dict(self._ring_restore or {})}
 
+    async def stop_ringing(self) -> bool:
+        """Stop the Pod vibrating now (snooze): dismiss the alarm slot's current ring. The slot,
+        its time and its days stay as they are. Returns whether a dismiss was sent."""
+        slot = await self._alarm_slot(getattr(self, "_alarm_id", None))
+        if not slot or not slot.get("id"):
+            return False
+        await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/"
+                                   f"{slot['id']}/dismiss",
+                            json_body={"ignoreDeviceErrors": False})
+        return True
+
     async def restore_alarm(self, skip_today: bool = True,
                             orig: Optional[dict] = None,
                             deadline_unix: Optional[float] = None) -> Optional[dict]:

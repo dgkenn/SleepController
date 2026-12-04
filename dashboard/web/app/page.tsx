@@ -7,6 +7,7 @@ import StateBadge from '@/components/StateBadge';
 import StatusHero from '@/components/StatusHero';
 import HealthBanner from '@/components/HealthBanner';
 import ArmbandCard from '@/components/ArmbandCard';
+import SnoozeBar from '@/components/SnoozeBar';
 import AlertBanner from '@/components/AlertBanner';
 import EmergencyStop from '@/components/EmergencyStop';
 import QuickTemp from '@/components/QuickTemp';
@@ -82,6 +83,9 @@ function HomeContent() {
               SSE transport like the Live/Polling dot above). Above everything else: a half-asleep
               user should see "is it working" before any coaching content. */}
           <HealthBanner />
+
+          {/* A ringing wake: Snooze / I'm awake, first thing on the screen */}
+          <SnoozeBar alert={data.wake_alert} />
 
           {/* The armband, only while it is being worn (always on Admin) */}
           <ArmbandCard />

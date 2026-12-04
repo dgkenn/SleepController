@@ -118,6 +118,14 @@ export interface RoomInfo {
   reason: string | null;
 }
 
+/** A ringing wake, or one on snooze (drives the Snooze / I'm awake bar). */
+export interface WakeAlert {
+  ringing: boolean;
+  snoozed_until: string | null;
+  snooze_count: number;
+  snooze_min: number;
+}
+
 export interface StatusResponse {
   state: string;
   objective: string;
@@ -135,6 +143,7 @@ export interface StatusResponse {
   updated: string;
   bed_now?: BedNow | null;
   room?: RoomInfo | null;
+  wake_alert?: WakeAlert | null;
   recommendation: Recommendation;
   last_night: LastNight | null;
   alerts: Alert[];
@@ -1294,6 +1303,11 @@ export const api = {
 
   // "I'm awake": ends the session and hands back the night's suspected awakenings to review
   wakeUp: () => apiFetch<WakeReviewPayload>('/api/tonight/wake-up', { method: 'POST' }),
+  snooze: (minutes?: number) =>
+    apiFetch<CommandResponse>('/api/tonight/snooze', {
+      method: 'POST',
+      body: JSON.stringify(minutes ? { minutes } : {}),
+    }),
 
   wakeReview: (date?: string) =>
     apiFetch<WakeReviewPayload>(

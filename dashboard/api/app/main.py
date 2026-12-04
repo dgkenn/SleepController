@@ -1419,6 +1419,20 @@ def get_wake_review(date: str | None = None, repo=Depends(repo_dep), user: str =
     return wake_review.review_payload(repo, date)
 
 
+class SnoozeBody(BaseModel):
+    minutes: int | None = Field(default=None, ge=1, le=30)
+
+
+@app.post("/tonight/snooze")
+def snooze(body: SnoozeBody | None = None, repo=Depends(repo_dep), user: str = AuthDep):
+    """Snooze the wake: the bed stops vibrating and the lights and phone go quiet, then all of
+    it starts again after ``minutes`` (default ``wake_snooze_min``, 9)."""
+    payload = {"source": "app"}
+    if body is not None and body.minutes is not None:
+        payload["minutes"] = int(body.minutes)
+    return _enqueue(repo, "snooze", payload)
+
+
 # "/tonight/wake" is taken: it SETS the wake time (line ~761). This one says you ARE awake.
 @app.post("/tonight/wake-up")
 def wake_up(repo=Depends(repo_dep), user: str = AuthDep):

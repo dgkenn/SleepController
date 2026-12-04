@@ -404,6 +404,12 @@ class FreeSleepClient:
         return {"fire": now.isoformat(timespec="seconds"), "fire_unix": now.timestamp(),
                 "orig": dict(self._alarm or {})}
 
+    async def stop_ringing(self) -> bool:
+        """Stop the vibration now (snooze). free-sleep clears a running alarm with its
+        ``ALARM_CLEAR`` command (not yet tried on a real Pod)."""
+        await self._execute("ALARM_CLEAR")
+        return True
+
     async def cancel_wake_alarm(self, deadline_unix: Optional[float] = None,
                                 ours: bool = False) -> dict:
         """The armed wake was cleared (or the sleeper is up): drop the held alarm. It lives only
