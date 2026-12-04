@@ -38,3 +38,33 @@ def test_the_pod_must_earn_its_vote():
     assert "eightsleep" in wc.GATED and "eightsleep" in wc.REFERENCES
     assert wc.source_kind("Eight Sleep") == "eightsleep"
     assert wc.source_kind("Apple Watch") == "apple"
+
+
+def test_a_restaged_night_replaces_the_stale_stages():
+    """Regression: Eight Sleep re-stages a night it is still processing; INSERT OR IGNORE kept
+    both versions and the consensus rater read the stale one."""
+    from datetime import datetime, timezone
+
+    def day(stages):
+        return [{"day": "2026-11-21", "sessions": [{"ts": "2026-11-21T04:00:00Z", "stages": [
+            {"stage": s, "duration": d} for s, d in stages]}]}]
+    other = [{"day": "2026-11-23", "sessions": [{"ts": "2026-11-23T04:00:00Z",
+                                                  "stages": [{"stage": "deep", "duration": 900}]}]}]
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE health_sleep (start TEXT, end TEXT, stage TEXT, source TEXT, "
+                 "received TEXT)")
+    assert wc.store_pod_hypnogram(conn, session_segments(other)) == 1
+    assert wc.store_pod_hypnogram(conn, session_segments(
+        day([("light", 3600), ("deep", 1800)]))) == 2
+    final = session_segments(day([("light", 3600), ("light", 1800), ("rem", 1800)]))
+    assert wc.store_pod_hypnogram(conn, final) == 2          # the first light hour is unchanged
+    assert wc.store_pod_hypnogram(conn, final) == 0          # re-read unchanged: nothing new
+    rows = conn.execute("SELECT start, stage FROM pod_sleep WHERE start LIKE '2026-11-21%' "
+                        "ORDER BY start").fetchall()
+    assert [st for _, st in rows] == ["light", "light", "rem"]
+    t = datetime(2026, 11, 21, 5, 15, tzinfo=timezone.utc).timestamp()
+    segs = wc._segments(conn, t - 7200, t + 7200)["eightsleep"]
+    assert wc._label_at(segs, t) == "light"
+    # another night is never touched by this one's re-stage
+    assert conn.execute("SELECT COUNT(*) FROM pod_sleep WHERE start LIKE '2026-11-23%'"
+                        ).fetchone()[0] == 1

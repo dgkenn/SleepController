@@ -221,20 +221,62 @@ def store_eight_nights(conn, days) -> int:
     return n
 
 
+#: Pod segments further apart than this belong to separate sessions (re-staged separately).
+POD_SESSION_GAP_S = 3 * 3600
+
+
 def store_pod_hypnogram(conn, segments) -> int:
     """Keep the Pod's own stages (``[{start, end, stage}]``, UTC ISO) for the comparison.
-    Idempotent: the same night re-read every few hours is stored once."""
+
+    Eight Sleep re-reads a night it is still processing and its final staging differs from
+    the early one. The newest read REPLACES what was stored for that stretch of time: every
+    ``pod_sleep`` row overlapping a session's span is dropped before its segments go in.
+    ``INSERT OR IGNORE`` alone kept both versions side by side and the consensus rater read
+    whichever came first. Idempotent: the same night re-read unchanged stores nothing.
+    Returns how many segments were new."""
     if not segments:
         return 0
     ensure_schema(conn)
     now = datetime.now(timezone.utc).isoformat()
-    rows = [(g["start"], g["end"], g["stage"], now) for g in segments
-            if g.get("start") and g.get("end") and g.get("stage")]
-    before = conn.total_changes
-    conn.executemany("INSERT OR IGNORE INTO pod_sleep (start, end, stage, received) "
-                     "VALUES (?,?,?,?)", rows)
+    parsed = []
+    for g in segments:
+        if not (g.get("start") and g.get("end") and g.get("stage")):
+            continue
+        a, b = _to_unix(g["start"]), _to_unix(g["end"])
+        if a is None or b is None or b <= a:
+            continue
+        parsed.append((a, b, (str(g["start"]), str(g["end"]), str(g["stage"]))))
+    parsed.sort(key=lambda x: x[0])
+    sessions: List[List[tuple]] = []
+    for item in parsed:
+        if sessions and item[0] - max(x[1] for x in sessions[-1]) <= POD_SESSION_GAP_S:
+            sessions[-1].append(item)
+        else:
+            sessions.append([item])
+    added = 0
+    for sess in sessions:
+        lo, hi = min(x[0] for x in sess), max(x[1] for x in sess)
+        incoming = {x[2] for x in sess}
+        # String bounds a day wide to narrow the scan; the exact overlap test is numeric.
+        lo_s = datetime.fromtimestamp(lo - 86400, timezone.utc).isoformat()
+        hi_s = datetime.fromtimestamp(hi + 86400, timezone.utc).isoformat()
+        stored = set()
+        for st, en, stage in conn.execute(
+                "SELECT start, end, stage FROM pod_sleep WHERE source = 'eightsleep' "
+                "AND end > ? AND start < ?", (lo_s, hi_s)).fetchall():
+            a, b = _to_unix(st), _to_unix(en)
+            if a is not None and b is not None and b > lo and a < hi:
+                stored.add((str(st), str(en), str(stage)))
+        if stored == incoming:
+            continue
+        conn.executemany("DELETE FROM pod_sleep WHERE source = 'eightsleep' AND start = ? "
+                         "AND end = ? AND stage = ?", sorted(stored - incoming))
+        new = sorted(incoming - stored)
+        conn.executemany("INSERT OR IGNORE INTO pod_sleep (start, end, stage, received) "
+                         "VALUES (?,?,?,?)", [(a, b, st, now) for a, b, st in new])
+        added += len(new)
     conn.commit()
-    return conn.total_changes - before
+    return added
 
 
 def _segments(conn, lo: float, hi: float) -> Dict[str, List[Tuple[float, float, str]]]:

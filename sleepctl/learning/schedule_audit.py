@@ -20,7 +20,7 @@ Private (never in the health snapshot).
 from __future__ import annotations
 
 import statistics
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from sleepctl.learning import recovery
@@ -34,12 +34,28 @@ MAX_EXTRA_MIN = 60.0
 REPAY_NIGHTS = 7.0
 
 
-def _nights(conn, limit: int) -> List[dict]:
+def _nights(conn, limit: int, today: Optional[date] = None) -> List[dict]:
+    """Apple-STAGED nights from the last ``limit`` days (counted back from ``today``).
+
+    The same nights the plan uses (``recovery.watch_measured_nights``): "the last 14 stored
+    nights" reached back months over a gap, and a partial sync that is one unstaged "asleep"
+    block measures neither the whole night nor when you fell asleep, so the card showed a
+    different debt and bedtime from the one the controller planned with."""
+    today = today or date.today()
     out = []
     for nd, lo, hi in recent_nights(conn, limit=limit * 2 + 4):
+        try:
+            age = (today - datetime.fromisoformat(str(nd)[:10]).date()).days
+        except ValueError:
+            continue
+        if age > limit:
+            break           # newest first: everything after this is older still
         ref = recovery.night_outcomes(conn, lo, hi)
         if ref is None:
             continue
+        if not ((ref.get("deep_min") or 0) + (ref.get("rem_min") or 0)
+                + (ref.get("light_min") or 0)) > 0:
+            continue        # Apple did not stage it (an "asleep"-only block)
         segs = recovery._apple_segments(conn, lo, hi)
         sleep = [(a, b) for a, b, s in segs if s in ("core", "deep", "rem", "asleep")]
         in_bed = [a for a, _, s in segs if s == "in_bed" and a <= ref["onset_unix"]]
@@ -94,8 +110,9 @@ def _hhmm_to_min(s: str) -> Optional[int]:
 
 
 def audit(conn, wake_time: Optional[str] = None, need_min: float = NEED_MIN,
-          wake_is_usual: bool = False, latency_fallback_min: Optional[float] = None) -> dict:
-    nights = _nights(conn, HORIZON)
+          wake_is_usual: bool = False, latency_fallback_min: Optional[float] = None,
+          today: Optional[date] = None) -> dict:
+    nights = _nights(conn, HORIZON, today=today)
     out: Dict = {"nights": len(nights), "need_h": round(need_min / 60.0, 1)}
     if not nights:
         out["message"] = "No nights with Watch sleep yet."
