@@ -331,9 +331,10 @@ def test_the_review_feeds_the_check_in_the_trial_and_the_note_parsers(repo):
                "note": "woke 3:10, a bit cold"}
     wake_review.save_review(repo, payload)
     wake_review.save_review(repo, payload)                      # a re-save does not stack
-    assert repo.get_context(NIGHT).subjective_quality == 4.0
+    # 4 on the review's 1..5 is 7.5 on the 0..10 scale the check-in and every reader use
+    assert repo.get_context(NIGHT).subjective_quality == 7.5
     row = repo.conn.execute("SELECT subjective_rating FROM thermal_trials WHERE night_date=?",
                             (NIGHT,)).fetchone()
-    assert row[0] == 4.0
+    assert row[0] == 7.5
     notes = repo.conn.execute("SELECT date, text FROM notes").fetchall()
     assert len(notes) == 1 and notes[0][0] == "2026-09-22" and "woke 3:10" in notes[0][1]

@@ -145,18 +145,46 @@ def checkin_status(repo) -> dict:
     """Whether a morning check-in is due for the most recent night, + that night's
     objective benchmark score to compare the survey against."""
     nights = repo.recent_nights(1)
-    if not nights:
+    date = _checkin_night_date(repo, nights)
+    if date is None:
         return {"due": False, "date": None, "last_night": None, "perfect_sleep": None}
-    last = nights[-1]
-    ctx = repo.get_context(last.date)
+    last = next((n for n in nights if n.date == date), None)
+    ctx = repo.get_context(date)
     done = ctx is not None and getattr(ctx, "subjective_quality", None) is not None
     mode = current_mode(repo)
     return {
         "due": not done,
-        "date": last.date,
-        "last_night": _night_brief(last),
-        "perfect_sleep": perfect_sleep_index(last, mode, history=_history(repo)),
+        "date": date,
+        # None while the night is recorded but not closed out yet (still in bed, or the
+        # close-out failed): the rating still belongs to that night, not the one before.
+        "last_night": _night_brief(last) if last is not None else None,
+        "perfect_sleep": (perfect_sleep_index(last, mode, history=_history(repo))
+                          if last is not None else None),
     }
+
+
+def _checkin_night_date(repo, nights) -> "str | None":
+    """The night a morning check-in is about: the newest night the controller actually ran a
+    session for (a non-idle ``raw_samples`` tick), when that is newer than the last CLOSED
+    night summary. Using the last summary alone filed the rating under the night BEFORE
+    whenever this morning's close-out had not run yet (still in bed, or it failed)."""
+    last = nights[-1].date if nights else None
+    try:
+        row = repo.conn.execute(
+            "SELECT MAX(night_date) FROM raw_samples WHERE night_date IS NOT NULL "
+            "AND controller_state IS NOT NULL AND controller_state != 'idle'").fetchone()
+        recorded = str(row[0]) if row and row[0] else None
+    except Exception:
+        recorded = None
+    if recorded and (last is None or recorded > str(last)):
+        return recorded
+    return last
+
+
+#: Check-in factor chips: (key the card sends, ContextRecord field). Stress is separate (0-10).
+_CHECKIN_CHIPS = (("caffeine", "caffeine"), ("alcohol", "alcohol"),
+                  ("late_work", "late_night_work"), ("illness", "illness"),
+                  ("travel", "travel"))
 
 
 def submit_checkin(repo, payload: dict) -> dict:
@@ -166,8 +194,8 @@ def submit_checkin(repo, payload: dict) -> dict:
     from sleepctl.ml.reward import night_outcome_score
 
     nights = repo.recent_nights(60)
-    date = payload.get("date") or (nights[-1].date if nights else
-                                   datetime.now().date().isoformat())
+    date = (payload.get("date") or _checkin_night_date(repo, nights)
+            or datetime.now().date().isoformat())
     ctx = repo.get_context(date) or ContextRecord(date=date)
 
     rested = payload.get("rested")
@@ -176,19 +204,14 @@ def submit_checkin(repo, payload: dict) -> dict:
     ctx.subjective_quality = rested
     ctx.grogginess = grog
     ctx.daytime_performance = energy
-    f = payload.get("factors") or {}
-    if "caffeine" in f:
-        ctx.caffeine = bool(f["caffeine"])
-    if "alcohol" in f:
-        ctx.alcohol = bool(f["alcohol"])
-    if "late_work" in f:
-        ctx.late_night_work = bool(f["late_work"])
-    if "illness" in f:
-        ctx.illness = bool(f["illness"])
-    if "travel" in f:
-        ctx.travel = bool(f["travel"])
-    if f.get("stress"):
-        ctx.stress = 8.0
+    f = payload.get("factors")
+    if isinstance(f, dict):
+        # The card sends its whole chip set: a chip that is not ticked is a "no", so an
+        # earlier tick is cleared on a re-submit. Explicit False / 0.0, never None --
+        # save_context keeps the stored value for a None (COALESCE), so None never un-ticks.
+        for key, attr in _CHECKIN_CHIPS:
+            setattr(ctx, attr, bool(f.get(key)))
+        ctx.stress = 8.0 if f.get("stress") else 0.0
     repo.save_context(ctx)
     try:
         from sleepctl.learning import felt
@@ -890,7 +913,19 @@ def _bcg_processor(fs: float):
 def _fs_from_times(times_ns: list) -> "float | None":
     """Estimate the sample rate (Hz) from a batch of per-sample UTC-epoch-nanosecond timestamps
     (Sensor Logger's ``time`` field), so the user never has to hand-match it. None if unusable."""
-    ts = sorted(float(t) for t in times_ns if t is not None)
+    ts = []
+    for t in times_ns or []:
+        # One malformed timestamp ("zz", a bool, an overflow) must not 500 the whole batch:
+        # skip it and estimate from the rest.
+        if t is None or isinstance(t, bool):
+            continue
+        try:
+            v = float(t)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(v):
+            ts.append(v)
+    ts.sort()
     if len(ts) < 2:
         return None
     span_s = (ts[-1] - ts[0]) / 1e9

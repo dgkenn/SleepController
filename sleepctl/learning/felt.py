@@ -69,8 +69,54 @@ def _strength(rho: float, n: int) -> str:
     return "strong" if a >= 0.6 else "moderate" if a >= 0.4 else "weak"
 
 
+KV_SCALE_FIXED = "felt_review_scale_v1"
+
+
+def fix_legacy_review_scale(conn) -> int:
+    """One-time repair of ratings the wake review stored on its own 1..5 scale.
+
+    Until the review converted its answer, it wrote the raw 1..5 into
+    ``context.subjective_quality`` (and ``thermal_trials.subjective_rating``), whose scale is
+    0..10, so "5/5 fully rested" read as a so-so 5/10. A stored value that equals that night's
+    ``wake_review.rested`` exactly is such a legacy write and is rescaled ((r - 1) * 2.5); a
+    converted value can never equal its own 1..5 answer, so this is safe to run after the fix.
+    Runs once (a ``settings_kv`` flag). Returns the number of nights rescaled."""
+    try:
+        if conn.execute("SELECT 1 FROM settings_kv WHERE key = ?",
+                        (KV_SCALE_FIXED,)).fetchone():
+            return 0
+    except Exception:
+        return 0
+    n = 0
+    try:
+        rows = conn.execute(
+            "SELECT w.night_date, w.rested FROM wake_review w JOIN context c "
+            "ON c.date = w.night_date WHERE w.rested BETWEEN 1 AND 5 "
+            "AND c.subjective_quality = w.rested").fetchall()
+    except Exception:
+        rows = []   # no wake_review table (engine-only DB): nothing to repair
+    for night_date, rested in rows:
+        score = (float(rested) - 1.0) * 2.5
+        conn.execute("UPDATE context SET subjective_quality = ? WHERE date = ?",
+                     (score, night_date))
+        try:
+            conn.execute("UPDATE thermal_trials SET subjective_rating = ? WHERE night_date = ? "
+                         "AND subjective_rating = ?", (score, night_date, float(rested)))
+        except Exception:
+            pass
+        n += 1
+    try:
+        conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) "
+                     "DO UPDATE SET value = excluded.value", (KV_SCALE_FIXED, str(n)))
+        conn.commit()
+    except Exception:
+        pass
+    return n
+
+
 def ratings(conn) -> Dict[str, dict]:
     """{night_date: {"rested", "groggy", "awakenings_felt", "onset_feel"}} of rated nights."""
+    fix_legacy_review_scale(conn)
     out: Dict[str, dict] = {}
     try:
         for d, q, g in conn.execute("SELECT date, subjective_quality, grogginess FROM context "
@@ -151,4 +197,4 @@ def analyse(conn) -> dict:
     return out
 
 
-__all__ = ["analyse", "ratings", "remember_extra", "spearman"]
+__all__ = ["analyse", "fix_legacy_review_scale", "ratings", "remember_extra", "spearman"]

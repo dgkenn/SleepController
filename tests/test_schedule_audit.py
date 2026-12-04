@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -48,7 +48,7 @@ def _night(repo, date, onset_h=23.0, hours=7.0, latency=20):
 def test_a_regular_but_short_schedule(repo):
     for i in range(10):
         _night(repo, f"2026-11-{i + 1:02d}", onset_h=23.0, hours=7.0)
-    a = sa.audit(repo.conn, wake_time="06:30")
+    a = sa.audit(repo.conn, wake_time="06:30", today=date(2026, 11, 11))
     assert a["nights"] == 10 and a["avg_sleep_h"] == 7.0
     assert a["debt_h"] == 7.3            # an hour short, ten nights, recent ones weighted most
     assert a["sri"] == 100.0 and a["onset_sd_min"] == 0
@@ -63,7 +63,7 @@ def test_a_regular_but_short_schedule(repo):
 def test_an_irregular_schedule_scores_low_and_says_so(repo):
     for i in range(10):
         _night(repo, f"2026-11-{i + 1:02d}", onset_h=22.0 if i % 2 else 26.0, hours=8.0)
-    a = sa.audit(repo.conn)
+    a = sa.audit(repo.conn, today=date(2026, 11, 11))
     assert a["sri"] < 50 and a["onset_sd_min"] == 120
     assert any("Regularity" in f for f in a["findings"])
     assert "tonight" not in a
@@ -74,4 +74,30 @@ def test_weekend_drift_is_social_jet_lag(repo):
         d = datetime(2026, 11, 2) + timedelta(days=i)          # Monday onward
         late = d.weekday() in (4, 5)
         _night(repo, d.date().isoformat(), onset_h=25.0 if late else 23.0, hours=8.0)
-    assert sa.audit(repo.conn)["social_jetlag_min"] == 120
+    assert sa.audit(repo.conn, today=date(2026, 11, 16))["social_jetlag_min"] == 120
+
+
+def _asleep_only(repo, night, onset_h=23.75, hours=3.25):
+    t = datetime.fromisoformat(night) + timedelta(hours=onset_h)
+    repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
+                      (_u(t), _u(t + timedelta(hours=hours)), "asleep", "Apple Watch", "x"))
+    repo.conn.executemany("INSERT INTO raw_samples (ts, night_date) VALUES (?,?)",
+                          [((t - timedelta(hours=1)).isoformat(), night),
+                           ((t + timedelta(hours=8)).isoformat(), night)])
+    repo.conn.commit()
+
+
+def test_audit_uses_only_the_last_14_days_and_staged_nights(repo):
+    """Regression: the card took the last 14 STORED nights however old (August, over a gap)
+    and counted an unstaged "asleep"-only partial sync as a short night, so its debt and
+    bedtime disagreed with the plan (recovery.watch_measured_nights)."""
+    for i in range(11):                                        # short nights, months ago
+        _night(repo, (date(2026, 8, 1) + timedelta(days=i)).isoformat(), hours=5.0)
+    for d in ("2026-11-30", "2026-12-01", "2026-12-02"):       # good recent nights
+        _night(repo, d, hours=8.0)
+    _asleep_only(repo, "2026-12-03")                           # partial, unstaged
+    a = sa.audit(repo.conn, wake_time="06:30", today=date(2026, 12, 4))
+    assert a["nights"] == 3
+    assert a["avg_sleep_h"] == 8.0 and a["debt_h"] == 0.0 and a["short_nights"] == 0
+    # nothing recent at all: no nights, not August's
+    assert sa.audit(repo.conn, today=date(2027, 3, 1))["nights"] == 0
