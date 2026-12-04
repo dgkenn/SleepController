@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { api, type BedNow } from '@/lib/api';
+import { api, type BedNow, type RoomInfo } from '@/lib/api';
 import BedNowLine from '@/components/BedNowLine';
 
 interface QuickTempProps {
@@ -12,12 +12,14 @@ interface QuickTempProps {
   heldHint?: boolean;
   /** Where the bed is now and where it is heading (shown under the dial). */
   bed?: BedNow | null;
+  /** The bedroom temperature and the bed's compensation for it. */
+  room?: RoomInfo | null;
 }
 
 /** Realtime bed-temperature control on the Home screen. The +/- buttons send a
  *  relative nudge the daemon applies within ~1s; the value reconciles with the
  *  live status stream. */
-export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false, bed }: QuickTempProps) {
+export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false, bed, room }: QuickTempProps) {
   const [optimistic, setOptimistic] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -73,7 +75,7 @@ export default function QuickTemp({ targetF, powerOn, step = 1, heldHint = false
           +
         </button>
       </div>
-      <BedNowLine bed={bed} powerOn={powerOn} />
+      <BedNowLine bed={bed} room={room} powerOn={powerOn} />
       {heldHint && powerOn && (
         <p className="text-[11px] text-gray-600 text-center mt-2">
           A change holds for an hour, then Autopilot takes over again (and learns from it).

@@ -306,6 +306,7 @@ def build_status(repo) -> dict:
         "device_level": extra.get("device_level"),                 # bed's reported actual level
         "device_target_level": extra.get("device_target_level"),   # level the bed accepted
         "bed_now": bed_now(rt),                                    # now -> heading, in °F
+        "room": _room_brief(extra.get("room")),                    # bedroom + its bed bias
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
         "session_mode": extra.get("session_mode"),
@@ -375,6 +376,27 @@ def bed_now(rt: dict) -> dict:
         trend = None
     return {"now_f": now_f, "now_level": now_level, "now_measured": bool(is_measured),
             "heading_f": to_f, "heading_level": to_level, "trend": trend}
+
+
+def _room_brief(room) -> Optional[dict]:
+    """The bedroom temperature and what the bed is doing about it (finite numbers only)."""
+    if not isinstance(room, dict):
+        return None
+
+    def num(v, lo, hi):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return round(f, 1) if math.isfinite(f) and lo <= f <= hi else None
+
+    out = {"f": num(room.get("f"), 40, 100), "usual_f": num(room.get("usual_f"), 40, 100),
+           "bias_f": num(room.get("bias_f"), -10, 10),
+           "age_min": num(room.get("age_min"), 0, 10000),
+           "source": room.get("source") if room.get("source") in
+           ("sensor", "pod", "water", "saved") else None,
+           "reason": str(room.get("reason"))[:200] if room.get("reason") else None}
+    return out if out["f"] is not None else None
 
 
 def _status_alerts(repo) -> list[dict]:

@@ -761,6 +761,9 @@ class EightSleepDirectClient:
             "respiratory_rate": _last("respiratoryRate"),
             "bed_temp_c": _last("tempBedC"),
             "room_temp_c": _last("tempRoomC"),
+            # its own timestamp: the room changes slowly, so a reading too old for the
+            # physiology gate is still a good bedroom temperature (room_reading)
+            "room_time": _last_ts("tempRoomC"),
             "tnt": _last("tnt"),
             "stage": stage,
             "presence_start": session.get("presenceStart") or day.get("presenceStart"),
@@ -911,6 +914,28 @@ class EightSleepDirectClient:
         """Is the frame's movement the bed's own real-time signal (the live feed is flowing)?"""
         live = getattr(self, "live", None)
         return bool(live is not None and live.fresh())
+
+    def room_reading(self) -> Optional[tuple]:
+        """The bedroom temperature from the Pod's own room sensor: ``(°F, utc datetime)`` of the
+        newest ``tempRoomC`` sample, however old (the caller decides how old is still useful).
+
+        Eight Sleep only reports it inside a recorded session, 35-70 minutes late. A bedroom
+        moves a degree or two an hour at most, so an hour-old reading is still the room, which is
+        why this is NOT gated on physiology freshness the way ``read_frame.room_temp_f`` is."""
+        phys = getattr(self, "_physiology", None) or {}
+        c, ts = phys.get("room_temp_c"), phys.get("room_time")
+        if c is None or ts is None:
+            return None
+        try:
+            f = float(c) * 9.0 / 5.0 + 32.0
+            d = _parse_iso(ts) if not isinstance(ts, datetime) else ts
+        except Exception:
+            return None
+        if d is None or not math.isfinite(f) or not (40.0 <= f <= 100.0):
+            return None
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return (round(f, 1), d)
 
     def bed_breathing(self) -> Optional[dict]:
         """Breathing rate/regularity from the live feed (``eight_live.LiveState.breathing``)."""

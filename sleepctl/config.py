@@ -338,6 +338,10 @@ class Tunables:
     precomp_cold_threshold_f: float = 40.0     # below this => warm bias
     precomp_f_per_deg: float = 8.0             # °F outdoor per 1°F of bed bias
     precomp_max_bias_f: float = 2.0            # cap the feed-forward bias
+    # Follow the BEDROOM, not just the forecast: when the Pod reports the room temperature, the
+    # feed-forward bias comes from it (room colder than your usual -> bed warmer), by a slope
+    # learned from your own comfort (sleepctl.learning.room_comfort), within the cap above.
+    room_comfort_enabled: bool = True
     # Accurate sleep-onset detection (asleep vs lying in bed awake). Onset is only declared
     # after a *persistent* run of multi-signal sleep evidence; onset is back-dated to its
     # start so latency reflects when you actually fell asleep.

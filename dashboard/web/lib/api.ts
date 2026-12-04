@@ -108,6 +108,16 @@ export interface BedNow {
   trend: 'warming' | 'cooling' | 'steady' | null;
 }
 
+/** The bedroom temperature (the Pod's room sensor) and how the bed is compensating for it. */
+export interface RoomInfo {
+  f: number;
+  usual_f: number | null;
+  bias_f: number | null;
+  age_min: number | null;
+  source: 'sensor' | 'pod' | 'water' | 'saved' | null;
+  reason: string | null;
+}
+
 export interface StatusResponse {
   state: string;
   objective: string;
@@ -124,6 +134,7 @@ export interface StatusResponse {
   stale: boolean;
   updated: string;
   bed_now?: BedNow | null;
+  room?: RoomInfo | null;
   recommendation: Recommendation;
   last_night: LastNight | null;
   alerts: Alert[];

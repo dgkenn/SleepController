@@ -20,7 +20,7 @@ import threading
 import sys
 import time
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 
@@ -128,6 +128,13 @@ class LiveDashboardDaemon:
         self.weather = weather
         self.precomp = compute_precompensation(None, cfg)
         self._precomp_checked = 0.0
+        # The bedroom temperature (Pod room sensor, else estimates) and the room bias it drives
+        # (sleepctl.learning.room_comfort); the model is refit a few times a day.
+        self.room: dict = {"f": None, "source": None, "age_min": None}
+        self._room_model: Optional[dict] = None
+        self._room_model_at: Optional[datetime] = None
+        self._room_recorded_key: Optional[str] = None
+        self._room_recorded_at: Optional[datetime] = None
         controller = SleepController(cfg, setpoints=repo.latest_setpoints())
         self.cycle = ControlCycle(cfg, repo, controller)
         self.nightly = NightlyUpdater(cfg, repo)
@@ -834,7 +841,10 @@ class LiveDashboardDaemon:
             if cur.get("night_date") != nd:
                 late = float(getattr(self.cfg.tunables, "late_phase_warm_f", 1.0) or 0.0)
                 sham = (self.efficacy_trial_arm or {}).get("arm") == "sham"
-                cur = autopilot.plan(self.repo.conn, nd, room_temp_f=self.context.room_temp_est_f,
+                room_f = (getattr(self, "room", None) or {}).get("f")
+                cur = autopilot.plan(self.repo.conn, nd,
+                                     room_temp_f=room_f if room_f is not None
+                                     else self.context.room_temp_est_f,
                                      night_type=self.context.night_type, sham=sham,
                                      late_warm_f=late)
                 autopilot.record_plan_history(self.repo.conn, cur)
@@ -1804,6 +1814,88 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("ambient precompensation", exc)
 
+    ROOM_MODEL_REFIT_S = 6 * 3600
+
+    def _room_now(self, frame, now) -> dict:
+        """The bedroom temperature and where it came from, freshest source first:
+
+        * ``sensor``: the frame's own measured room (free-sleep's ambient, or Eight Sleep's
+          while its physiology is fresh);
+        * ``pod``: the Pod's newest room sample, up to ``room_comfort.MAX_AGE_MIN`` old (Eight
+          Sleep's arrive 35-70 min late, and a bedroom moves slowly);
+        * ``water``: the idle Pod's settled water (only after hours switched off);
+        * ``saved``: the last reading kept across a restart, within the same age limit.
+        """
+        from sleepctl.learning import room_comfort as rc
+        f = getattr(frame, "room_temp_f", None) if frame is not None else None
+        if f is not None and rc._finite(f) is not None:
+            return {"f": round(float(f), 1), "source": "sensor", "age_min": 0.0}
+        reader = getattr(self.client, "room_reading", None)
+        if callable(reader):
+            try:
+                got = reader()
+            except Exception:
+                got = None
+            if got:
+                rf, at = got
+                age = (datetime.now(timezone.utc) - at).total_seconds() / 60.0
+                if -10.0 <= age <= rc.MAX_AGE_MIN:
+                    return {"f": rf, "source": "pod", "age_min": round(max(0.0, age), 0),
+                            "sample_at": at.isoformat()}
+        est = getattr(frame, "room_temp_est_f", None) if frame is not None else None
+        if est is not None and rc._finite(est) is not None:
+            return {"f": round(float(est), 1), "source": "water", "age_min": None}
+        saved = rc.last_reading(self.repo.conn)
+        if saved:
+            sf, at = saved
+            ref = at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - ref).total_seconds() / 60.0
+            if 0.0 <= age <= rc.MAX_AGE_MIN:
+                return {"f": sf, "source": "saved", "age_min": round(age, 0)}
+        return {"f": None, "source": None, "age_min": None}
+
+    def _refresh_room(self, frame, now) -> None:
+        """Follow the ROOM, not just the forecast: a bedroom colder than your usual warms the bed
+        (and a warmer one cools it) by your learned slope, bounded by ``precomp_max_bias_f``.
+        Without a room reading the forecast's bias stands, exactly as before. Never raises."""
+        try:
+            from sleepctl.learning import room_comfort as rc
+            room = self._room_now(frame, now)
+            self.room = room
+            if not bool(getattr(self.cfg.tunables, "room_comfort_enabled", True)):
+                return
+            stamp = datetime.now(timezone.utc)
+            if (self._room_model is None or self._room_model_at is None
+                    or (stamp - self._room_model_at).total_seconds() > self.ROOM_MODEL_REFIT_S):
+                self._room_model = rc.fit(self.repo.conn)
+                self._room_model_at = stamp
+            forecast_bias = float(self.precomp.get("bias_f", 0.0) or 0.0)
+            if room.get("f") is None:
+                self.precomp["room"] = {**room, "model": self._room_model, "bias_f": None,
+                                        "reason": "bedroom temperature unknown -- following "
+                                                  "the forecast"}
+                return
+            cap = float(getattr(self.cfg.tunables, "precomp_max_bias_f", 2.0) or 0.0)
+            bias, why = rc.bias_for(room["f"], self._room_model, cap)
+            self.cycle.controller.thermal.set_ambient_bias(bias)
+            self.precomp["room"] = {**room, "model": self._room_model, "bias_f": bias,
+                                    "forecast_bias_f": round(forecast_bias, 2), "reason": why}
+            # A new Pod sample (or a measured room every 10 min) joins tonight's record, with the
+            # bias the bed ran, which is what the slope learns from.
+            if self._session_running() and room["source"] in ("sensor", "pod"):
+                key = room.get("sample_at") or None
+                due = (self._room_recorded_at is None
+                       or (stamp - self._room_recorded_at).total_seconds() >= 600)
+                if (key is not None and key != self._room_recorded_key) or \
+                        (key is None and due):
+                    nd = self.cycle.night_date(now)
+                    rc.record(self.repo.conn, nd, room["f"], bias)
+                    rc.remember_last(self.repo.conn, room["f"], stamp)
+                    self._room_recorded_key = key
+                    self._room_recorded_at = stamp
+        except Exception as exc:
+            self._skip("room comfort", exc)
+
     BIAS_FLOOR_KV_KEY = "night_bias_floor"
 
     def _load_bias_floor(self, now) -> Optional[float]:
@@ -2640,6 +2732,13 @@ class LiveDashboardDaemon:
                       "data_quality": self.cycle.controller.data_quality_summary(),
                       "guardrail": self.cycle.controller.guardrail_summary(),
                       "precompensation": self.precomp,
+                      "room": {"f": (self.room or {}).get("f"),
+                               "source": (self.room or {}).get("source"),
+                               "age_min": (self.room or {}).get("age_min"),
+                               "bias_f": (self.precomp.get("room") or {}).get("bias_f"),
+                               "usual_f": ((self.precomp.get("room") or {}).get("model")
+                                           or {}).get("usual_room_f"),
+                               "reason": (self.precomp.get("room") or {}).get("reason")},
                       "device": self._safe_device_status(),
                       "experiment": self.active_experiment,
                       "efficacy_arm": self.efficacy_arm,
@@ -4275,6 +4374,7 @@ class LiveDashboardDaemon:
         if getattr(frame, "room_temp_est_f", None) is not None:
             self.context.room_temp_est_f = round(float(frame.room_temp_est_f), 1)
         self._refresh_precomp(now)
+        self._refresh_room(frame, now)
         self._refresh_shift_plan()
         decision = None
         if self.power_on and not self.paused and not self.away:
