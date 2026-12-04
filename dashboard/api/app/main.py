@@ -1086,6 +1086,7 @@ def tonight(repo=Depends(repo_dep), user: str = AuthDep):
         "nap_deadline": extra.get("nap_deadline"),
         "device": extra.get("device"),
         "thermal_health": extra.get("thermal_health"),
+        "bed_now": services.bed_now(rt),
         "stale": rt.get("stale", True),
         "daemon_alive": rt.get("daemon_alive", False),
         "schedule": services.schedule_brief(repo),

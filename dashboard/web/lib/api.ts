@@ -97,6 +97,17 @@ export interface WakeInfo {
   night_type?: string;
 }
 
+/** Where the bed is right now and where it is heading (the Eight Sleep app's "now -> target"). */
+export interface BedNow {
+  now_f: number | null;
+  now_level: number | null;
+  /** true when now_f is a measured bed temperature, false when it is read off the Pod's level */
+  now_measured: boolean;
+  heading_f: number | null;
+  heading_level: number | null;
+  trend: 'warming' | 'cooling' | 'steady' | null;
+}
+
 export interface StatusResponse {
   state: string;
   objective: string;
@@ -112,6 +123,7 @@ export interface StatusResponse {
   daemon_alive: boolean;
   stale: boolean;
   updated: string;
+  bed_now?: BedNow | null;
   recommendation: Recommendation;
   last_night: LastNight | null;
   alerts: Alert[];
@@ -180,6 +192,7 @@ export interface TonightResponse {
   nap_deadline: string | null;
   device?: DeviceStatus | null;
   thermal_health?: ThermalHealth | null;
+  bed_now?: BedNow | null;
   stale?: boolean;
   daemon_alive?: boolean;
   schedule: Schedule | null;

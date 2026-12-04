@@ -5,6 +5,7 @@ import AuthGuard from '@/components/AuthGuard';
 import BottomNav from '@/components/BottomNav';
 import ModeToggle from '@/components/ModeToggle';
 import TempStepper from '@/components/TempStepper';
+import BedNowLine from '@/components/BedNowLine';
 import WakeTimePicker from '@/components/WakeTimePicker';
 import PowerControls from '@/components/PowerControls';
 import SleepSessionCard from '@/components/SleepSessionCard';
@@ -294,6 +295,7 @@ function TonightContent() {
               onChange={handleTempChange}
               disabled={mode === 'auto' || mode === 'view'}
             />
+            <BedNowLine bed={data?.bed_now} powerOn={data?.power_on ?? true} />
             <p className="text-xs text-gray-600 text-center">
               {mode === 'manual'
                 ? 'You set the temperature · applies within a second'

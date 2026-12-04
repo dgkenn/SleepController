@@ -305,6 +305,7 @@ def build_status(repo) -> dict:
         "target_level": rt.get("target_level"),                    # commanded device level
         "device_level": extra.get("device_level"),                 # bed's reported actual level
         "device_target_level": extra.get("device_target_level"),   # level the bed accepted
+        "bed_now": bed_now(rt),                                    # now -> heading, in °F
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
         "session_mode": extra.get("session_mode"),
@@ -323,6 +324,57 @@ def build_status(repo) -> dict:
         "alerts": _status_alerts(repo),
         "schedule": schedule_brief(repo),
     }
+
+
+
+def bed_now(rt: dict) -> dict:
+    """What the bed is doing right now, the way the Eight Sleep app shows it: where the Pod is
+    (its current level as °F) and where it is heading (the level it accepted as °F).
+
+    The Pod ramps slowly, so these two differ for minutes after any change; "warming" /
+    "cooling" says which way it is going. A measured bed-surface temperature (``bed_temp_f``)
+    is preferred for "now" when the daemon has one. Never raises: an unknown level reads null."""
+    from sleepctl.controller.calibration import level_to_fahrenheit
+    extra = rt.get("extra") or {}
+
+    def _f(level):
+        try:
+            if level is None:
+                return None
+            lv = float(level)
+            if not math.isfinite(lv):
+                return None
+            return round(level_to_fahrenheit(int(round(lv))), 1)
+        except Exception:
+            return None
+
+    def _lvl(v):
+        try:
+            if v is None or isinstance(v, bool):
+                return None
+            fv = float(v)
+            return int(round(fv)) if math.isfinite(fv) and -100 <= fv <= 100 else None
+        except Exception:
+            return None
+
+    now_level = _lvl(extra.get("device_level"))
+    to_level = _lvl(extra.get("device_target_level"))
+    if to_level is None:
+        to_level = _lvl(rt.get("target_level"))
+    measured = rt.get("bed_temp_f")
+    is_measured = isinstance(measured, (int, float)) and not isinstance(measured, bool) \
+        and math.isfinite(float(measured))
+    now_f = round(float(measured), 1) if is_measured else _f(now_level)
+    to_f = _f(to_level)
+    trend = None
+    try:
+        if now_level is not None and to_level is not None:
+            gap = float(to_level) - float(now_level)
+            trend = "warming" if gap >= 2 else "cooling" if gap <= -2 else "steady"
+    except Exception:
+        trend = None
+    return {"now_f": now_f, "now_level": now_level, "now_measured": bool(is_measured),
+            "heading_f": to_f, "heading_level": to_level, "trend": trend}
 
 
 def _status_alerts(repo) -> list[dict]:
