@@ -1,0 +1,99 @@
+# Feature catalogue
+
+Every user-facing feature, where it lives, and how it is verified. Kept current with each
+end-to-end test pass (the last one: 2026-12-04, see the bottom). Personal data never leaves the
+box: everything marked **private** is login- or token-gated and absent from the public health
+snapshot.
+
+Legend for "in the app": Home, Tonight, Data, Learning, More (Report, Insights, Analytics,
+Diagnostics, Admin, Settings, Import).
+
+## 1. The night: temperature control
+
+| Feature | What it does | Code | In the app |
+|---|---|---|---|
+| Sessions | A night starts on bed presence (19:00-05:00) or "help me fall asleep"; induction -> maintenance -> wake window -> idle; ends when you get up | `dashboard/daemon/live_daemon.py`, `sleepctl/loop/cycle.py`, `sleepctl/controller/controller.py` | Tonight (state), Home (bedtime view) |
+| Falling-asleep warmth | Warm the bed to fall asleep, then cool once asleep (learned induction warmth) | `controller.py`, `learning/onset_tuning.py` | Tonight > Fall asleep & naps |
+| Naps | Power / cycle / trap naps with a deadline | `controller/nap.py`, daemon `start_nap` | Tonight > Fall asleep & naps |
+| Modes | Auto (the controller), Manual (your temperature), View | daemon `set_mode`; API `/tonight/mode` | Tonight |
+| Temperature + / - | In Auto during a night: a held 60-min override, like the Eight Sleep dial, learned from; otherwise sets Manual | daemon `_app_override`; API `/tonight/temp`, `/tonight/temp/nudge` | Tonight, Home |
+| Autopilot | Research curve (early -0.5, middle 0, late +1.0 F around your neutral) that learns every night; changes start early by the bed's reach time + skin lag | `sleepctl/learning/autopilot.py`; daemon `_apply_autopilot` | Tonight > Autopilot card |
+| Comfort neutral | Your measured neutral temperature (comfort calibration sweep) | `controller/thermal.py`, daemon comfort-cal | Settings / Admin |
+| Cold-weather bias | Forecast-driven warmth; held through the night (never falls), survives a restart | daemon `_refresh_precomp`, `sleepctl/precompensation.py` | Tonight > How it's going |
+| Wake prevention | Sustained arousal signs warm the bed by a learned dose; heat signs hold; random withheld controls measure the effect | `controller.py` (pre-empt), `learning/prevention.py` | Tonight > How it's going, Learning |
+| Pod guard | Keeps Eight Sleep's own schedule / Autopilot / Hot Flash off the bed; honours a person's change (held an hour); parks the Pod's phase levels at ours | daemon `_guard_pod`, `_park_phase_levels`; `adapters/eightsleep_direct.py` | Settings (toggle), Diagnostics |
+| Power / away / prime | Eight Sleep app parity | daemon commands | Tonight > Bed controls |
+| Emergency stop / safe default | Back to a safe temperature, controller paused | daemon `safe_default`, `stop` | Tonight |
+| Safety guardrails | 55-110 F bounds, slew limits, data-quality gating | `controller/thermal.py`, `/safety/*` | Tonight > How it's going |
+
+## 2. Waking up
+
+| Feature | What it does | Code | In the app |
+|---|---|---|---|
+| Smart alarm | Pick a time; it wakes you in the window when you surface or are in light sleep (never from deep); the deadline always fires | `controller/wake_orchestrator.py`; daemon `set_wake` | Tonight > Smart wake |
+| Eight Sleep alarm sync | An alarm set in the Eight Sleep app arms the smart wake; the Pod's alarm holds the deadline | `loop/cycle.py` `pending_alarm` | Tonight |
+| Usual-wake arm | No alarm by 20:00: your usual wake time, warm-up only, never a buzz | daemon `_arm_usual_wake`, `learning/habitual_wake.py` | Tonight |
+| Pod vibration | Gentle building vibration at the chosen moment (cloud: alarm moved to the next minute and restored; free-sleep: rung locally) | daemon `_ring_pod_now` / `_tend_pod_ring`; `eightsleep_direct.ring_now/restore_alarm`; `freesleep.py` | Tonight |
+| Wake warm-up | The bed warms into the wake | `controller.py` wake ramp | - |
+| Sunrise | Room lights fade from the dimmest warm to full daylight over 10 min at the wake | `adapters/hue.py` `sunrise`; daemon `_start_sunrise` | Tonight > Wake-up extras |
+| Therapy lamp | Bright lamp (Hue plug or Wi-Fi plug) at the wake and the post-wake dose | `hue.py`, `adapters/smart_plug.py`; daemon `_drive_dawn` | Tonight > Wake-up extras |
+| Phone alarm backstop | The phone rings at the deadline if the smart wake has not | daemon phone alarm; `/wake/phone-alarm/*` | Tonight > Wake-up extras |
+| "I'm awake" / light on-off | Ends the night, light dose | daemon `woke_up`, `light_on/off` | Home, Tonight |
+| Wake test | Run the wake sequence now (or the sunrise alone) | daemon `wake_test`; `/wake/test` | Tonight > Smart wake |
+| Wake review | Morning review of how you were woken (teaches the wake tuner) | `/tonight/wake-review` | Home |
+
+## 3. Evening and night light
+
+| Feature | What it does | Code | In the app |
+|---|---|---|---|
+| Evening wind-down | An hour before your in-bed time, lights that are on fade warm and dim (once an evening) | daemon `_maybe_wind_down`, `hue.wind_down` | Hue card toggle |
+| Night path light | Out of bed in the night: dimmest warm light on the room's dimmable bulbs (never the therapy lamp), off a minute after you are back | daemon `_tend_path_light`, `hue.path_on/path_off` | Hue card toggle |
+
+## 4. Your sleep, measured (private)
+
+| Feature | What it does | Code | In the app |
+|---|---|---|---|
+| Apple Watch ingest | Health Auto Export, Shortcut, export.zip, AutoSleep, HDS live heart rate | `dashboard/api/app/apple_health.py`, `apple_export.py`, `hds_port.py` | Import, Admin |
+| Eight Sleep nights | Each night's stages, heart rate, breathing, snoring stored for comparison | `learning/wearable_consensus.py` | Data |
+| Bed live feed | Movement, breathing rate, presence from the Pod | `adapters/eightsleep_direct.py` live; free-sleep raw stream | Data |
+| Stage consensus + calibration | Our stager vs Apple vs Eight Sleep; personal calibration after 3 paired nights | `wearable_consensus.py`, `learning/eeg_calibration.py` | Learning |
+| Recovery score | Apple-measured outcomes and a personal recovery score; strain/illness flag | `learning/recovery.py` | Data, Home |
+| Doctor report | Breathing, blood oxygen, snoring, heart-rate jumps, awakenings, how rested; printable | `learning/airway.py`; `/report/doctor` | More > Report for my doctor |
+| Bedtime + sleep debt + regularity | Tonight's in-bed time from the alarm, need, debt and time to fall asleep; Sleep Regularity Index; social jet lag | `learning/schedule_audit.py`; `/sleep/audit` | Tonight > Your bedtime |
+| Morning check-in | A few taps: rested, groggy, wake-ups remembered, anything last night | `services.submit_checkin`; `CheckInCard` | Home |
+| What matches how you feel | Which measurements track your rating | `learning/felt.py`; `/outcomes/felt` | Learning |
+| What disrupts your sleep | Nights with vs without each factor, permutation-tested | `learning/disruptors.py`; `/outcomes/disruptors` | Learning |
+| Night history, analytics | Per-night summaries, samples, hypnograms, trends | `/nights/*`, `/analytics/*` | Data, More > Analytics |
+
+## 5. Learning (each improves a knob)
+
+| Learner | Knob | Code |
+|---|---|---|
+| Autopilot | Per-phase temperature offsets | `learning/autopilot.py` |
+| Prevention dose | Warm dose per pre-empt episode | `learning/prevention.py` |
+| Prevention timing | Lead time before the awakening | `learning/prevention_timing.py`, `learning/lead_time.py` |
+| Awakening precursors | Which signals predict an awakening | `learning/wake_causation.py` and maintenance profile |
+| Onset tuning | Falling-asleep warmth | `learning/onset_tuning.py` |
+| Wake tuning | Smart-wake window and lift bar (from grogginess) | `learning/wake_tuning.py` |
+| Comfort / setpoints | Neutral, floors, ceilings | `learning/setpoints.py`, `comfort_feedback.py` |
+| Stage calibration | Our stager against Apple | `learning/eeg_calibration.py` |
+| Experiments / efficacy | n-of-1 trials (stand down while Autopilot is on) | `sleepctl/experiments.py`, `ml/thermal_trial.py` |
+
+## 6. Operations
+
+| Feature | What it does | Code |
+|---|---|---|
+| Watchdog + self-updater | Supervises API, web, daemon; deploys the branch, smoke-tests, rolls back; defers during a protected session | `scripts/windows-watchdog.ps1` |
+| Public health snapshot | Counts and flags only, to the `health` branch every 3 min | `dashboard/api/app/health_snapshot.py` |
+| Private diagnostics | Token-gated `/diag*`: checks, night audit, logs, history, inventory | `dashboard/api/app/main.py`, `diagnostics.py` |
+| Alerts + push | Health alerts, web push | `health_monitor.py`, `/push/*` |
+| Backups + archive restore | Daily DB backups; archived wearable rows merged back once | watchdog; `bridge.restore_archived_sensor_samples` |
+| Free-sleep (local Pod) | Same interface as the cloud client, LAN control and raw sensors | `adapters/freesleep.py`, `scripts/pod_raw_forwarder.py`, `docs/POD3_UPGRADE.md` |
+
+## Test pass 2026-12-04
+
+Each area above was tested end to end on a local copy (throwaway database, simulated bed and a
+mocked Hue/Eight Sleep layer; nothing touched the live bed), with deliberate attempts to break
+it: odd command orders, restarts at every stage, midnight and DST, flapping presence, bridge
+and network failures, duplicated and malformed data, fuzzed API inputs, every page at phone
+width. Findings and fixes are listed in the commit that updates this section.
