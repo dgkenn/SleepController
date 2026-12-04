@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import useSWR from 'swr';
 import { api, fetcher, AutopilotInfo, StatusResponse } from '@/lib/api';
+import { hhmmToMinutes } from '@/lib/format';
 
 const clock = (m: number) => {
   const x = ((m % 1440) + 1440) % 1440;
@@ -24,12 +25,10 @@ export default function BedtimePanel({ data }: { data: StatusResponse }) {
   const w = data.wake;
   let alarm: string | null = null;
   let window: string | null = null;
-  if (w?.wake_time) {
-    const [h, m] = w.wake_time.split(':').map((x) => parseInt(x, 10));
-    if (!Number.isNaN(h)) {
-      alarm = clock(h * 60 + m);
-      if (w.window_min) window = `${clock(h * 60 + m - w.window_min)} – ${alarm}`;
-    }
+  const wakeMin = hhmmToMinutes(w?.wake_time);
+  if (w && wakeMin != null) {
+    alarm = clock(wakeMin);
+    if (w.window_min) window = `${clock(wakeMin - w.window_min)} – ${alarm}`;
   }
   const curve = ap?.enabled ? ap.tonight ?? ap.best : null;
 

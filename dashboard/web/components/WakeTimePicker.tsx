@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, SmartWakeStatus } from '@/lib/api';
+import { hhmmToMinutes, isValidHHMM } from '@/lib/format';
 
 interface WakeTimePickerProps {
   value: string; // "HH:MM"
@@ -40,6 +41,14 @@ export default function WakeTimePicker({
   armed = false,
 }: WakeTimePickerProps) {
   const [testMsg, setTestMsg] = useState('');
+  // What the time field shows while it is being edited. Clearing it (or a half-typed time) is
+  // never sent: only a complete HH:MM reaches onChange, so a blank field can't arm "wake at ''".
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const emit = (t: string, w: number, v: number, nt: string) => {
+    if (!isValidHHMM(t)) return;
+    onChange(t, w, v, nt);
+  };
   const [testing, setTesting] = useState(false);
   const runTest = async (lightsOnly = false) => {
     setTesting(true);
@@ -59,13 +68,15 @@ export default function WakeTimePicker({
   const fmt = (iso?: string | null) =>
     iso ? new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
   const win = windowMin > 0 ? windowMin : 30;
-  const [hh, mm] = value.split(':').map((x) => parseInt(x, 10));
-  const startMin = (((hh * 60 + mm - win) % 1440) + 1440) % 1440;
-  const clock = (m: number) =>
-    `${Math.floor(m / 60) % 12 || 12}:${String(m % 60).padStart(2, '0')}${m < 720 ? ' am' : ' pm'}`;
-  const windowStart = clock(startMin);
-  const windowEnd = Number.isNaN(hh) ? value : clock(hh * 60 + mm);
-  const fallbackStart = clock((((hh * 60 + mm - Math.round(win * 0.4)) % 1440) + 1440) % 1440);
+  const wakeMin = hhmmToMinutes(value);
+  const clock = (m: number | null) => {
+    if (m == null || !Number.isFinite(m)) return '—';
+    const d = ((Math.round(m) % 1440) + 1440) % 1440;
+    return `${Math.floor(d / 60) % 12 || 12}:${String(d % 60).padStart(2, '0')}${d < 720 ? ' am' : ' pm'}`;
+  };
+  const windowStart = clock(wakeMin == null ? null : wakeMin - win);
+  const windowEnd = clock(wakeMin);
+  const fallbackStart = clock(wakeMin == null ? null : wakeMin - Math.round(win * 0.4));
   const steps: { on: boolean; short: string; label: string }[] = [
     { on: vibration > 0 && (status?.vibration ?? true), short: 'Vibration', label: 'Bed vibration (starts gentle, builds)' },
     { on: !!status?.lamp, short: 'Therapy lamp', label: 'Therapy lamp' },
@@ -98,7 +109,7 @@ export default function WakeTimePicker({
               key={n.value}
               disabled={disabled}
               title={n.hint}
-              onClick={() => onChange(value, windowMin, vibration, n.value)}
+              onClick={() => emit(value, windowMin, vibration, n.value)}
               className={`py-2 rounded-xl text-xs font-medium transition-all min-h-[40px] disabled:opacity-40 ${
                 nightType === n.value
                   ? 'bg-brand text-surface'
@@ -116,9 +127,12 @@ export default function WakeTimePicker({
           <label className="block text-xs text-gray-500 mb-1">Wake by</label>
           <input
             type="time"
-            value={value}
+            value={draft}
             disabled={disabled}
-            onChange={(e) => onChange(e.target.value, windowMin, vibration, nightType)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              emit(e.target.value, windowMin, vibration, nightType);
+            }}
             className="
               w-full bg-surface-card border border-surface-border rounded-xl
               px-4 py-3 text-xl font-semibold text-white
@@ -134,7 +148,7 @@ export default function WakeTimePicker({
           <select
             value={windowMin}
             disabled={disabled}
-            onChange={(e) => onChange(value, parseInt(e.target.value), vibration, nightType)}
+            onChange={(e) => emit(value, parseInt(e.target.value, 10) || 0, vibration, nightType)}
             className="
               w-full bg-surface-card border border-surface-border rounded-xl
               px-3 py-3 text-white text-sm font-medium
@@ -161,7 +175,7 @@ export default function WakeTimePicker({
             <button
               key={o.value}
               disabled={disabled}
-              onClick={() => onChange(value, windowMin, o.value, nightType)}
+              onClick={() => emit(value, windowMin, o.value, nightType)}
               className={`py-2 rounded-xl text-xs font-medium transition-all min-h-[40px] disabled:opacity-40 ${
                 vibration === o.value
                   ? 'bg-brand text-surface'
@@ -175,7 +189,9 @@ export default function WakeTimePicker({
       </div>
 
       <p className="text-xs text-gray-400">
-        {windowMin > 0 ? (
+        {wakeMin == null ? (
+          <>Pick a wake-by time to set the smart wake.</>
+        ) : windowMin > 0 ? (
           <>
             Between <b className="text-white">{windowStart}</b> and <b className="text-white">{windowEnd}</b>{' '}
             it wakes you when you start to surface on your own; if you don&apos;t, at your first light
