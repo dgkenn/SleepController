@@ -220,3 +220,53 @@ def test_a_picked_window_is_honoured_exactly_even_in_sleep_debt():
         now, f, [f], deadline, debt_min=600, window_min=30, fixed_window=True)
     assert auto.should_wake is False          # Auto: the debt narrows the window
     assert fixed.should_wake is True          # picked: 7:31 is inside 7:30-8:00
+
+
+# ------------------------------------------------------------------ the armed wake's strength
+def test_the_spec_takes_the_armed_wakes_own_strength():
+    """Bug 1: a wake armed at strength 0 (the usual-time guess, a vibration-off app alarm) got
+    the tunable's strength in the Pod's deadline alarm, and buzzed."""
+    from sleepctl.controller.smart_wake import SmartWakeRoutine
+    cfg = AppConfig.default()
+    cfg.tunables.wake_vibration_enabled = True
+    cfg.tunables.wake_vibration_power = 50
+    wake = datetime(2026, 8, 1, 7, 0)
+    swr = SmartWakeRoutine(cfg)
+    assert swr.alarm_spec(wake - timedelta(minutes=5), wake, vibration_power=0).vibration_power == 0
+    assert swr.alarm_spec(wake - timedelta(minutes=5), wake, vibration_power=60).vibration_power == 60
+    assert swr.alarm_spec(wake - timedelta(minutes=5), wake, vibration_power=150).vibration_power == 100
+    assert swr.alarm_spec(wake - timedelta(minutes=5), wake).vibration_power == 50   # unknown
+
+
+def test_the_controller_programs_a_no_buzz_wake_without_vibration():
+    """The controller's deadline alarm follows the daemon's live lookup of the wake's strength,
+    and the orchestrator's escalation never raises it."""
+    from sleepctl.controller.controller import SleepController
+    from sleepctl.models import ContextRecord, ControllerState, SensorFrame, SleepStage
+    for power, expect in ((0, 0), (60, 60)):
+        c = SleepController(AppConfig.default())
+        c.wake_vibration_power = lambda p=power: p
+        wake = datetime(2026, 9, 26, 7, 0)
+        ctx = ContextRecord(date="2026-09-25", required_wake_time=wake)
+        c._bed_entry_time = wake - timedelta(hours=8)
+        c._sleep_onset_time = wake - timedelta(hours=7, minutes=40)
+        c.sm.state = ControllerState.MAINTENANCE
+        for m in (25, 10, 2):
+            t = wake - timedelta(minutes=m)
+            c.decide(SensorFrame(timestamp=t, stage=SleepStage.LIGHT, heart_rate=58.0,
+                                 movement=0.5, presence=True, data_age_seconds=10.0),
+                     ctx, [], t)
+        assert c.pending_wake_alarm is not None
+        assert c.pending_wake_alarm.vibration_power == expect
+
+
+def test_the_spec_is_still_offered_just_after_the_deadline():
+    """Bug 7's other half: a restart just after the deadline starts with nothing written, and
+    free-sleep's alarm lives only in the process -- the spec is offered for a few minutes past
+    the deadline (the cloud client never writes a passed one)."""
+    from sleepctl.controller.smart_wake import SmartWakeRoutine
+    cfg = AppConfig.default()
+    wake = datetime(2026, 8, 1, 7, 0)
+    swr = SmartWakeRoutine(cfg)
+    assert swr.alarm_spec(wake + timedelta(minutes=1), wake) is not None
+    assert swr.alarm_spec(wake + timedelta(minutes=30), wake) is None

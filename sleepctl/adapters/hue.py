@@ -289,9 +289,25 @@ class HueDawnDriver:
                 continue
         return n
 
-    def set_therapy(self, on: bool) -> None:
-        """Turn the bright therapy lamp on/off (only on a state change)."""
-        if not self.therapy_ids or on == self._therapy_on:
+    def set_therapy(self, on: bool, force: bool = False) -> None:
+        """Turn the bright therapy lamp on/off (only on a state change).
+
+        Never switches off a lamp this driver did not turn on: after any restart the state is
+        unknown (None), and "off" used to go out on the first tick -- switching off a lamp the
+        user had turned on themselves. ``force``: an explicit "Light off" from the user, which
+        is sent whatever the driver knows."""
+        if not self.therapy_ids:
+            return
+        on = bool(on)
+        if not on and not force and self._therapy_on is not True:
+            return
+        if on == self._therapy_on and not force:
             return
         if set_power(self.bridge_ip, self.token, self.therapy_ids, on):
             self._therapy_on = on
+
+    def adopt_therapy_on(self) -> None:
+        """The lamp was turned on by us before a restart (the daemon keeps a record), so this
+        driver owns switching it off again."""
+        if self._therapy_on is None:
+            self._therapy_on = True

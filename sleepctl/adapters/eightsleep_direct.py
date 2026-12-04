@@ -1497,22 +1497,83 @@ class EightSleepDirectClient:
         )
         await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{target_id}", json_body=payload)
 
+    _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+    @classmethod
+    def _weekdays_ringing_on(cls, weekdays, day: Optional[datetime]) -> dict:
+        """The slot's own repeat days, plus the day the alarm must ring on.
+
+        The alarm slot is the user's app alarm: writing it with every day on turned a weekday
+        alarm into a daily one. Its days are kept; only the day of the ring we need is added
+        (a weekday-only slot would otherwise never ring a Saturday wake)."""
+        out = {d: bool((weekdays or {}).get(d)) for d in cls._WEEKDAYS} if isinstance(
+            weekdays, dict) else {d: False for d in cls._WEEKDAYS}
+        if day is not None:
+            out[cls._WEEKDAYS[day.weekday()]] = True
+        return out
+
+    def _next_occurrence(self, time_str: str) -> Optional[datetime]:
+        """The next wall-clock moment (Pod-local) an ``HH:MM[:SS]`` alarm time rings."""
+        try:
+            hh, mm = (int(x) for x in str(time_str)[:5].split(":"))
+            now = self._local_now()
+            cand = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            return cand if cand > now else cand + timedelta(days=1)
+        except Exception:
+            return None
+
+    async def _alarm_slot(self, alarm_id: Optional[str] = None) -> Optional[dict]:
+        """The alarm slot as the server has it now (the one we drive), or None."""
+        data = await self._request("GET", f"{APP_API_URL}/users/{self._user_id}/alarms")
+        alarms = [a for a in (data or {}).get("alarms") or [] if isinstance(a, dict)]
+        if not alarms:
+            return None
+        if alarm_id:
+            for a in alarms:
+                if a.get("id") == alarm_id:
+                    return a
+        return alarms[0]
+
     async def set_wake_alarm(self, spec) -> None:
-        """Program the heat + gentle-vibration smart wake alarm (audio OFF for silence)."""
+        """Program the heat + gentle-vibration smart wake alarm (audio OFF for silence).
+
+        The slot's repeat days are kept (plus the deadline's own day). A wake with no vibration
+        (power 0) does not rewrite the user's alarm into a silent one: the slot is left alone
+        unless it would buzz at this deadline (or at the time we last wrote), when its vibration
+        is switched off."""
         time_val = spec.time
         time_str = time_val.strftime("%H:%M:%S") if isinstance(time_val, datetime) else str(time_val)
         if len(time_str) == 5:
             time_str += ":00"
+        if isinstance(time_val, datetime):
+            try:
+                passed = time_val.timestamp() <= self._local_now().timestamp()
+            except Exception:
+                passed = False
+            if passed:
+                return            # a deadline already past would only arm TOMORROW's ring
         alarm_id = await self._resolve_alarm_id()
         if alarm_id is None:
             raise RuntimeError(
                 "No alarm slot exists on the Pod to drive. Create one wake alarm in the "
                 "Eight Sleep app once -- sleepctl then manages its time/level silently."
             )
+        slot = await self._alarm_slot(alarm_id)
+        power = max(0, min(100, int(spec.vibration_power or 0)))
+        if power <= 0:
+            vib = (slot or {}).get("vibration") or {}
+            slot_time = str((slot or {}).get("time") or "")[:5]
+            if not (slot and slot.get("enabled") and vib.get("enabled")):
+                return                    # nothing on the Pod can buzz: nothing to write
+            if slot_time not in (time_str[:5], getattr(self, "_alarm_written_time", None)):
+                return                    # the user's own alarm at another time: theirs
+        day = time_val if isinstance(time_val, datetime) else self._next_occurrence(time_str)
+        weekdays = self._weekdays_ringing_on(
+            ((slot or {}).get("repeat") or {}).get("weekDays"), day)
         payload = self._full_alarm_payload(
             alarm_id, enabled=True, time_str=time_str,
-            vibration_enabled=spec.vibration_power > 0,
-            vibration_power=max(0, min(100, int(spec.vibration_power))),
+            vibration_enabled=power > 0,
+            vibration_power=power,
             # the pattern chosen in the app; RISE (starts gentle, builds) if none known
             vibration_pattern=getattr(self, "_alarm_pattern", None) or "RISE",
             thermal_enabled=False, thermal_level=50,
@@ -1522,9 +1583,41 @@ class EightSleepDirectClient:
             # deadline backstop, not a second smart alarm firing on its own schedule.
             smart_light_sleep=False, smart_sleep_cap=False,
             smart_sleep_cap_minutes=0,
+            weekdays=weekdays,
         )
+        # Armed for tonight: a skip left by an earlier clear or "I'm awake" must not eat it.
+        payload["skipNext"] = False
         await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{alarm_id}", json_body=payload)
         self._alarm_written_time = time_str[:5]
+
+    async def cancel_wake_alarm(self, deadline_unix: Optional[float] = None,
+                                ours: bool = False) -> dict:
+        """The armed wake was cleared (or the sleeper is up): the deadline alarm WE wrote must
+        not ring. Its next ring is skipped (the slot, its time and its days are the user's and
+        stay as they are). Only when the slot rings at that deadline, we wrote it (``ours``, or
+        the time this process wrote), and the deadline is still ahead."""
+        out = {"cancelled": False}
+        if deadline_unix is None:
+            return out
+        now = self._local_now()
+        if float(deadline_unix) <= now.timestamp():
+            return out
+        try:
+            dl = datetime.fromtimestamp(float(deadline_unix), now.tzinfo)
+        except Exception:
+            dl = datetime.fromtimestamp(float(deadline_unix))
+        hhmm = dl.strftime("%H:%M")
+        slot = await self._alarm_slot(self._alarm_id)
+        if not slot or not slot.get("enabled") or str(slot.get("time") or "")[:5] != hhmm:
+            return out
+        if not (ours or getattr(self, "_alarm_written_time", None) == hhmm):
+            return out
+        body = {k: v for k, v in slot.items() if k not in self._ALARM_SERVER_FIELDS}
+        body["skipNext"] = True
+        await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{slot['id']}",
+                            json_body=body)
+        out.update(cancelled=True, time=hhmm)
+        return out
 
     #: Server-managed alarm fields that must not be written back.
     _ALARM_SERVER_FIELDS = ("nextTimestamp", "startTimestamp", "endTimestamp", "dismissedUntil",
@@ -1563,7 +1656,10 @@ class EightSleepDirectClient:
             thermal_enabled=False, thermal_level=50,
             audio_enabled=False, audio_level=0, audio_track="futuristic",
             smart_light_sleep=False, smart_sleep_cap=False, smart_sleep_cap_minutes=0,
-            weekdays=((orig.get("repeat") or {}).get("weekDays")))
+            # The slot's own days (restored afterwards), plus the day of this ring: a ring on a
+            # day the slot is off (a Saturday, past midnight) would otherwise never sound.
+            weekdays=self._weekdays_ringing_on(
+                (orig.get("repeat") or {}).get("weekDays"), fire))
         await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{orig['id']}",
                             json_body=payload)
         self._alarm_written_time = fire.strftime("%H:%M")
@@ -1571,10 +1667,16 @@ class EightSleepDirectClient:
                 "orig": dict(self._ring_restore or {})}
 
     async def restore_alarm(self, skip_today: bool = True,
-                            orig: Optional[dict] = None) -> Optional[dict]:
+                            orig: Optional[dict] = None,
+                            deadline_unix: Optional[float] = None) -> Optional[dict]:
         """Put back the alarm :meth:`ring_now` moved. With ``skip_today`` the restored alarm skips
-        its next ring when that ring is still to come TODAY (the sleeper is already up); a time
-        already past today needs no skip (the next ring is tomorrow's)."""
+        its next ring when that ring is this wake's deadline still to come (the sleeper is
+        already up); a deadline already past needs no skip (the next ring is tomorrow's).
+
+        ``deadline_unix``: the deadline's real moment. "Still ahead today" on the wall clock got
+        a ring across midnight wrong (rung 23:50 for a 00:10 alarm, up at 23:55: 00:10 is not
+        "later today", so it was not skipped). Without it, the alarm's next occurrence within
+        12 hours counts as this wake's."""
         # ``orig``: the copy the daemon persisted, so a restart between the ring and the restore
         # still puts the user's alarm back.
         orig = orig or getattr(self, "_ring_restore", None)
@@ -1591,8 +1693,12 @@ class EightSleepDirectClient:
         now = self._local_now()
         skip = False
         try:
-            hh, mm = (int(x) for x in str(orig.get("time", "00:00"))[:5].split(":"))
-            skip = bool(skip_today and now.replace(hour=hh, minute=mm, second=0) > now)
+            if deadline_unix is not None:
+                skip = bool(skip_today and float(deadline_unix) > now.timestamp())
+            else:
+                nxt = self._next_occurrence(str(orig.get("time", "00:00")))
+                skip = bool(skip_today and nxt is not None
+                            and (nxt - now) <= timedelta(hours=12))
         except Exception:
             skip = False
         body["skipNext"] = skip

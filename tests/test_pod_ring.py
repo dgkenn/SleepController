@@ -133,3 +133,140 @@ def test_the_pods_own_phase_levels_are_parked_at_ours_in_one_write():
     assert put == {"enabled": False, "bedTimeLevel": -41, "initialSleepLevel": -41,
                    "finalSleepLevel": -41}
     assert _run(c.park_phase_levels(-43))["changed"] is False     # within tolerance: no write
+
+
+WEEKDAYS_ONLY = {"monday": True, "tuesday": True, "wednesday": True, "thursday": True,
+                 "friday": True, "saturday": False, "sunday": False}
+
+
+def _slot_client(now: datetime, slot: dict):
+    """A client over one alarm slot that PUTs write back to (so a GET sees the last write)."""
+    c = EightSleepDirectClient("u@example.com", "pw", timezone="America/New_York", side="right")
+    c._user_id = "U"
+    store = {"a": dict(slot)}
+    calls = []
+
+    async def req(method, url, json_body=None, **kw):
+        calls.append((method, url, json_body))
+        if method == "GET":
+            return {"alarms": [dict(store["a"])]}
+        if not url.endswith("/dismiss"):
+            store["a"] = dict(json_body)
+        return {}
+    c._request = req
+    c._local_now = lambda: now
+    return c, calls, store
+
+
+def _puts(calls):
+    return [b for m, u, b in calls if m == "PUT" and not u.endswith("/dismiss")]
+
+
+def test_the_deadline_alarm_keeps_the_slots_repeat_days():
+    """Bug 2: the deadline write had no weekdays, so a weekday-only alarm became daily. Its days
+    are kept; only the deadline's own day is added when the slot is off that day."""
+    from types import SimpleNamespace
+    slot = {**ORIG, "repeat": {"enabled": True, "weekDays": dict(WEEKDAYS_ONLY)}}
+    c, calls, _ = _slot_client(datetime(2026, 12, 3, 22, 0), slot)        # Thursday night
+    _run(c.set_wake_alarm(SimpleNamespace(time=datetime(2026, 12, 4, 7, 0), vibration_power=50)))
+    assert _puts(calls)[-1]["repeat"]["weekDays"] == WEEKDAYS_ONLY       # Friday: unchanged
+    assert _puts(calls)[-1]["skipNext"] is False                          # armed for tonight
+    c, calls, _ = _slot_client(datetime(2026, 12, 4, 22, 0), slot)        # Friday night
+    _run(c.set_wake_alarm(SimpleNamespace(time=datetime(2026, 12, 5, 7, 0), vibration_power=50)))
+    assert _puts(calls)[-1]["repeat"]["weekDays"] == {**WEEKDAYS_ONLY, "saturday": True}
+
+
+def test_a_ring_on_a_day_the_slot_is_off_still_sounds():
+    slot = {**ORIG, "repeat": {"enabled": True, "weekDays": dict(WEEKDAYS_ONLY)}}
+    c, calls, _ = _slot_client(datetime(2026, 12, 5, 6, 40), slot)        # Saturday morning
+    _run(c.ring_now(60))
+    assert _puts(calls)[-1]["repeat"]["weekDays"]["saturday"] is True
+    _run(c.restore_alarm(skip_today=False))
+    assert _puts(calls)[-1]["repeat"]["weekDays"] == WEEKDAYS_ONLY       # put back as it was
+
+
+def test_a_no_vibration_wake_never_writes_a_buzz_and_leaves_the_users_alarm_alone():
+    """Bug 1 (the Pod's half): a wake at strength 0 does not rewrite the slot; a slot that would
+    buzz at this deadline has its vibration switched off."""
+    from types import SimpleNamespace
+    spec = SimpleNamespace(time=datetime(2026, 12, 4, 7, 0), vibration_power=0)
+    c, calls, _ = _slot_client(datetime(2026, 12, 3, 22, 0), {**ORIG, "time": "06:15:00"})
+    _run(c.set_wake_alarm(spec))
+    assert _puts(calls) == []                         # the user's 06:15 alarm is theirs
+    c, calls, _ = _slot_client(datetime(2026, 12, 3, 22, 0),
+                               {**ORIG, "vibration": {"enabled": False, "powerLevel": 0}})
+    _run(c.set_wake_alarm(spec))
+    assert _puts(calls) == []                         # cannot buzz: nothing to write
+    c, calls, _ = _slot_client(datetime(2026, 12, 3, 22, 0), {**ORIG, "time": "07:00:00"})
+    _run(c.set_wake_alarm(spec))
+    put = _puts(calls)[-1]
+    assert put["time"] == "07:00:00" and put["vibration"]["enabled"] is False
+
+
+def test_a_deadline_already_past_is_not_written():
+    from types import SimpleNamespace
+    c, calls, _ = _slot_client(datetime(2026, 12, 4, 7, 1), dict(ORIG))
+    _run(c.set_wake_alarm(SimpleNamespace(time=datetime(2026, 12, 4, 7, 0), vibration_power=60)))
+    assert _puts(calls) == []                         # it would only arm tomorrow's ring
+
+
+def test_restore_skip_is_judged_against_the_real_deadline_across_midnight():
+    """Bug 14: rung 23:50 for a 00:10 alarm, up at 23:55 -- 00:10 is not "later today", so the
+    alarm was put back without skipping and rang 15 minutes later."""
+    slot = {**ORIG, "time": "00:10:00"}
+    c, calls, _ = _slot_client(datetime(2026, 12, 3, 23, 50), slot)
+    _run(c.ring_now(60))
+    c._local_now = lambda: datetime(2026, 12, 3, 23, 55)
+    deadline = datetime(2026, 12, 4, 0, 10).timestamp()
+    assert _run(c.restore_alarm(skip_today=True, deadline_unix=deadline))["skip_next"] is True
+    c, calls, _ = _slot_client(datetime(2026, 12, 3, 23, 50), slot)       # no deadline given
+    _run(c.ring_now(60))
+    c._local_now = lambda: datetime(2026, 12, 3, 23, 55)
+    assert _run(c.restore_alarm(skip_today=True))["skip_next"] is True
+    c, calls, _ = _slot_client(datetime(2026, 12, 4, 0, 5), slot)         # deadline passed
+    _run(c.ring_now(60))
+    c._local_now = lambda: datetime(2026, 12, 4, 0, 20)
+    out = _run(c.restore_alarm(skip_today=True, deadline_unix=deadline))
+    assert out["skip_next"] is False                   # the next ring is tomorrow's
+
+
+def test_cancel_skips_only_the_deadline_we_wrote():
+    """Bug 6 (the Pod's half): a cleared wake's deadline alarm is skipped -- only ours, only
+    while still ahead; the slot keeps its time and days."""
+    from types import SimpleNamespace
+    deadline = datetime(2026, 12, 4, 7, 0)
+    c, calls, store = _slot_client(datetime(2026, 12, 4, 6, 35), dict(ORIG))
+    _run(c.set_wake_alarm(SimpleNamespace(time=deadline, vibration_power=60)))
+    out = _run(c.cancel_wake_alarm(deadline.timestamp()))
+    assert out["cancelled"] is True
+    assert store["a"]["skipNext"] is True and store["a"]["time"] == "07:00:00"
+    # not ours (a fresh process, no word from the daemon): left alone
+    c, calls, store = _slot_client(datetime(2026, 12, 4, 6, 35), {**ORIG, "time": "07:00:00"})
+    assert _run(c.cancel_wake_alarm(deadline.timestamp()))["cancelled"] is False
+    assert _run(c.cancel_wake_alarm(deadline.timestamp(), ours=True))["cancelled"] is True
+    # another time, or a deadline already past: nothing to skip
+    c, calls, store = _slot_client(datetime(2026, 12, 4, 6, 35), {**ORIG, "time": "06:15:00"})
+    assert _run(c.cancel_wake_alarm(deadline.timestamp(), ours=True))["cancelled"] is False
+    c, calls, store = _slot_client(datetime(2026, 12, 4, 7, 5), {**ORIG, "time": "07:00:00"})
+    assert _run(c.cancel_wake_alarm(deadline.timestamp(), ours=True))["cancelled"] is False
+
+
+def test_hue_never_switches_off_a_therapy_lamp_it_did_not_turn_on(monkeypatch):
+    """Bug 13: after any restart the lamp state is unknown, and "off" went out on the first
+    tick -- switching off a lamp the user had turned on."""
+    import sleepctl.adapters.hue as hue
+    sent = []
+    monkeypatch.setattr(hue, "set_power", lambda ip, tok, ids, on: sent.append(on) or True)
+    d = HueDawnDriver("1.2.3.4", "tok", ["1"], therapy_ids=["9"])
+    d.set_therapy(False)
+    assert sent == []                                  # not ours: left on
+    d.set_therapy(True)
+    d.set_therapy(False)
+    assert sent == [True, False]                       # ours: switched off
+    d2 = HueDawnDriver("1.2.3.4", "tok", ["1"], therapy_ids=["9"])
+    d2.set_therapy(False, force=True)                  # the user's own "Light off"
+    assert sent[-1] is False and len(sent) == 3
+    d3 = HueDawnDriver("1.2.3.4", "tok", ["1"], therapy_ids=["9"])
+    d3.adopt_therapy_on()                              # lit by us before a restart
+    d3.set_therapy(False)
+    assert len(sent) == 4 and sent[-1] is False

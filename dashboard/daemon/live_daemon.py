@@ -1401,13 +1401,23 @@ class LiveDashboardDaemon:
                     self._user_override = None
                     await self._set_level(self.cycle.controller.thermal.to_level(self.manual_target_f))
                 elif t == "set_wake":
-                    self.wake = cs.build_wake_dict(self.cfg, p)
+                    raw_time = p.get("wake_time")
+                    # Time normalized ("07:00:00" -> "07:00"), window clamped to 10-60 min,
+                    # strength to 0-100: the queue is not trusted to have been validated.
+                    p = cs.sanitize_wake_payload(p)
                     wk = _parse_wake_dt(p.get("wake_time"))
                     if wk is None:
-                        self._log(f"set_wake ignored: bad wake_time {p.get('wake_time')!r}")
-                        self.wake = None
-                        self.context.required_wake_time = None
+                        # A malformed time leaves the armed wake exactly as it was. It used to
+                        # wipe it: "7:00 AM" silently cancelled tonight's alarm.
+                        self._log(f"set_wake ignored: bad wake_time {raw_time!r}; "
+                                  "the armed wake is unchanged")
                     else:
+                        self.wake = cs.build_wake_dict(self.cfg, p)
+                        # A new alarm: no "I'm awake" from before carries over, and a "cleared
+                        # for tonight" is lifted.
+                        self._pod_ring_awake = False
+                        self._save_wake_cleared(None)
+                        self.cycle.controller.wake_vibration_power = self._armed_wake_power
                         # Gym advisor wires into the alarm: a GO call moves the deadline earlier.
                         normal_wk = wk
                         try:
@@ -1438,7 +1448,13 @@ class LiveDashboardDaemon:
                     self._persist_wake()
                 elif t == "clear_wake":
                     self._stop_phone_alarm("alarm cleared")
+                    # The bed must stop too: a ring in progress is put back with today's ring
+                    # skipped, and the deadline alarm we wrote (free-sleep's held one included)
+                    # is disarmed. Clearing used to leave both, so the bed still buzzed.
+                    await self._disarm_wake("alarm cleared")
+                    self._note_wake_cleared()
                     cs.apply_clear_wake(self)
+                    self.cycle.controller.wake_vibration_power = self._armed_wake_power
                     self._persist_wake()
                 elif t == "autopilot":
                     from sleepctl.learning import autopilot
@@ -1463,7 +1479,11 @@ class LiveDashboardDaemon:
                     # the room. The user is up, so tonight's alarm is done with.
                     was_nap = self.session_mode == "nap"
                     self._stop_phone_alarm("woke_up")
-                    self._pod_ring_awake = True        # a ring in progress stops, no backstop
+                    # A ring in progress stops (no backstop) and a deadline alarm we wrote does
+                    # not ring. The "awake" flag is set only while a ring is out (a failed put-
+                    # back is retried with the skip): set with nothing ringing it outlived the
+                    # morning and made the NEXT night's ring stand down after a minute.
+                    await self._disarm_wake("woke_up")
                     self._end_session("user is awake", clear_alarm=not was_nap)
                     if not was_nap:
                         self._start_light_dose("woke_up")
@@ -1471,10 +1491,15 @@ class LiveDashboardDaemon:
                     self._light_off_until = None
                     self._start_light_dose("manual", minutes=p.get("minutes"), manual=True)
                 elif t == "light_off":
-                    self._stop_light_dose("manual")
+                    self._stop_light_dose("manual", force=True)
                     # Latch past the orchestrator's post-wake window (window close + margin).
                     close_min = float(getattr(self.cfg.tunables, "wake_window_close_min", 60.0))
                     self._light_off_until = datetime.now() + timedelta(minutes=close_min + 30)
+                    # ...and this wake's alarm-time lamp dose is spent: it used to start a fresh
+                    # 30-minute dose at the deadline right after "Light off".
+                    w = getattr(self.context, "required_wake_time", None)
+                    if w is not None:
+                        self._alarm_light_fired = w.isoformat()
                 elif t == "self_test":
                     await self._run_self_test(p.get("mode", "full"))
                 elif t == "self_test_cancel":
@@ -1938,6 +1963,10 @@ class LiveDashboardDaemon:
                 from app import services as _svc
                 if self._adopt_app_alarm():
                     return
+                if self._wake_cleared_tonight() is not None:
+                    # Cleared by hand tonight: no calendar alarm and no usual-time guess comes
+                    # back in its place (a restart used to re-arm it).
+                    return
                 auto_wake = _svc.calendar_effective_wake(self.repo)
                 if auto_wake is not None:
                     self.context.required_wake_time = auto_wake
@@ -1977,6 +2006,11 @@ class LiveDashboardDaemon:
         key = (a["time"], str(a.get("next")))
         if getattr(self, "_app_alarm_adopted", None) == key:
             return False
+        cleared = self._wake_cleared_tonight() if replacing is None else None
+        if cleared is not None and str(a["time"])[:5] == cleared.get("time"):
+            # This alarm was cleared tonight on the dashboard: not adopted again (the in-memory
+            # "already adopted" key is lost on a restart). A different app time is a new alarm.
+            return False
         self._app_alarm_adopted = key
         vib = a.get("vibration") or {}
         power = int(vib.get("powerLevel") or 0) if vib.get("enabled") else 0
@@ -2003,6 +2037,8 @@ class LiveDashboardDaemon:
         morning = (now + timedelta(days=1)).date() if now.hour >= 20 else now.date()
         if getattr(self, "_usual_wake_for", None) == morning:
             return
+        if self._wake_cleared_tonight(now) is not None:
+            return                                # tonight's alarm was cleared by hand
         self._usual_wake_for = morning
         from sleepctl.learning.habitual_wake import usual_wake
         hhmm = usual_wake(self.repo.conn, morning, now)
@@ -2012,6 +2048,61 @@ class LiveDashboardDaemon:
                                {"wake_time": hhmm, "vibration_power": 0, "source": "usual"})
         self._log(f"no alarm set: arming your usual {hhmm} wake for {morning} "
                   "(warm-up only, no vibration)")
+
+    #: settings_kv: tonight's alarm was cleared by hand ({"night", "time"}). The auto-arming
+    #: (app alarm, usual-time guess, calendar) honours it, across restarts.
+    WAKE_CLEARED_KV_KEY = "wake_cleared"
+
+    def _wake_cleared_tonight(self, now: "datetime | None" = None) -> Optional[dict]:
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.WAKE_CLEARED_KV_KEY,)).fetchone()
+            v = json.loads(row[0]) if row and row[0] else None
+        except Exception:
+            return None
+        if not isinstance(v, dict):
+            return None
+        night = self.cycle.night_date(now or datetime.now())
+        return v if v.get("night") == night else None
+
+    def _save_wake_cleared(self, value: Optional[dict]) -> None:
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.WAKE_CLEARED_KV_KEY, json.dumps(value) if value else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("wake cleared state", exc)
+
+    def _note_wake_cleared(self) -> None:
+        """Remember tonight's clear, with the time cleared, so nothing re-arms it."""
+        w = getattr(self.context, "required_wake_time", None)
+        hhmm = None
+        if self.wake and self.wake.get("wake_time"):
+            hhmm = str(self.wake.get("wake_time"))[:5]
+        elif w is not None:
+            hhmm = w.strftime("%H:%M")
+        self._save_wake_cleared({"night": self.cycle.night_date(datetime.now()), "time": hhmm})
+
+    def _armed_wake_power(self) -> Optional[int]:
+        """The armed wake's own vibration strength, for the Pod's deadline alarm (the controller
+        calls this). None = not known (a nap, a calendar wake): the tunable default applies."""
+        if self.session_mode == "nap" or self.nap_deadline is not None or not self.wake:
+            return None
+        v = self.wake.get("vibration_power")
+        if v is None:
+            return None
+        try:
+            return max(0, min(100, int(v)))
+        except (TypeError, ValueError):
+            return None
+
+    def _warm_up_only(self) -> bool:
+        """The usual-time guess: the bed warms toward it, nothing else fires -- no buzz, no
+        sunrise, no lamp, no phone."""
+        return (self.session_mode != "nap" and self.nap_deadline is None
+                and (self.wake or {}).get("source") == "usual")
 
     def _record_bed_movement(self, movement) -> None:
         """Keep the bed's live movement, breathing rate and breathing regularity in
@@ -2672,16 +2763,21 @@ class LiveDashboardDaemon:
             pass
 
     def _restore_wake(self) -> None:
-        """Reload a persisted wake on startup. Ignores one already in the past -- a stale
-        deadline from a previous night must not arm a phantom alarm."""
+        """Reload a persisted wake on startup. Ignores one whose wake window has closed -- a
+        stale deadline from a previous night must not arm a phantom alarm. A deadline that has
+        only just passed is still THIS morning's wake (until ``wake_window_close_min`` after
+        it): a restart at or just after the deadline used to drop it, so free-sleep never
+        vibrated and the phone alarm and lamp were lost."""
         try:
+            self.cycle.controller.wake_vibration_power = self._armed_wake_power
             row = self.repo.conn.execute(
                 "SELECT value FROM settings_kv WHERE key=?", (self._WAKE_KV_KEY,)).fetchone()
             if not row or not row[0]:
                 return
             data = json.loads(row[0])
             wk = datetime.fromisoformat(data["required_wake_time"])
-            if wk <= datetime.now():
+            close_min = float(getattr(self.cfg.tunables, "wake_window_close_min", 60.0))
+            if wk + timedelta(minutes=close_min) <= datetime.now():
                 self._log("persisted wake time is in the past; not restoring")
                 return
             self.wake = data.get("wake")
@@ -3048,15 +3144,48 @@ class LiveDashboardDaemon:
         self._push_light(True)
         return True
 
-    def _push_light(self, on: bool) -> None:
+    def _push_light(self, on: bool, force: bool = False) -> None:
         plug = getattr(self, "plug_driver", None)
         try:
             if plug:
                 plug.set_therapy(bool(on))
             if self.hue_driver:
-                self.hue_driver.set_therapy(bool(on))
+                self._hue_therapy(bool(on), force=force)
         except Exception as exc:
             self._log(f"light {'on' if on else 'off'} skipped: {exc}")
+
+    #: settings_kv: the Hue therapy lamp is on because WE turned it on. The driver never
+    #: switches off a lamp it did not light; this lets a restarted daemon still own (and so
+    #: switch off) the lamp its own dose lit before the restart.
+    HUE_THERAPY_KV_KEY = "hue_therapy_ours"
+
+    def _hue_therapy(self, on: bool, force: bool = False) -> None:
+        drv = self.hue_driver
+        if drv is None:
+            return
+        if getattr(drv, "_therapy_on", None) is None and not on:
+            try:
+                row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                             (self.HUE_THERAPY_KV_KEY,)).fetchone()
+                if row and row[0] == "1" and hasattr(drv, "adopt_therapy_on"):
+                    drv.adopt_therapy_on()
+            except Exception:
+                pass
+        before = getattr(drv, "_therapy_on", None)
+        try:
+            drv.set_therapy(on, force=force)
+        except TypeError:                         # a driver without the force flag
+            drv.set_therapy(on)
+        after = getattr(drv, "_therapy_on", None)
+        if after is not None and after != before:
+            try:
+                self.repo.conn.execute(
+                    "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (self.HUE_THERAPY_KV_KEY, "1" if after else ""))
+                self.repo.conn.commit()
+            except Exception as exc:
+                self._skip("therapy lamp state", exc)
 
     #: The alarm dose starts if the daemon sees the alarm time within this long of it passing
     #: (a tick that lands a minute late still fires; a restart an hour later does not).
@@ -3092,11 +3221,16 @@ class LiveDashboardDaemon:
         the calendar's auto-wake -- whether or not a sleep session is running. Not a nap's
         deadline. The user chose this time, so the morning-window rule for "I'm awake" does not
         apply; pressing "I'm awake" first clears the alarm, so it never fires twice."""
+        # The Pod's deadline alarm reads the armed wake's own strength through this lookup
+        # (kept current every tick: the controller is the daemon's for its whole life).
+        self.cycle.controller.wake_vibration_power = self._armed_wake_power
         w = getattr(self.context, "required_wake_time", None)
         if w is None or self.session_mode == "nap":
             return False
         if not (getattr(self, "plug_driver", None) or self.hue_driver):
             return False
+        if self._warm_up_only():
+            return False                          # the usual-time guess: warm-up only
         now = now or self._clock_now()
         try:
             due = w <= now < w + timedelta(minutes=self.ALARM_LIGHT_GRACE_MIN)
@@ -3104,6 +3238,12 @@ class LiveDashboardDaemon:
             due = False
         key = w.isoformat()
         if not due or getattr(self, "_alarm_light_fired", None) == key:
+            return False
+        off_until = getattr(self, "_light_off_until", None)
+        if off_until is not None and now < off_until:
+            # "Light off" by hand holds for the rest of this wake: the deadline used to start a
+            # fresh 30-minute dose minutes after the user switched it off.
+            self._alarm_light_fired = key
             return False
         self._alarm_light_fired = key
         return self._start_light_dose("alarm", manual=True, now=now)
@@ -3196,8 +3336,8 @@ class LiveDashboardDaemon:
         """The backstop: ring at the armed wake's deadline if the smart wake has not already.
         Naps included -- a nap's deadline is exactly when it must end."""
         w = getattr(self.context, "required_wake_time", None)
-        if w is None:
-            return False
+        if w is None or self._warm_up_only():
+            return False                          # no alarm, or the usual-time guess
         now = now or self._clock_now()
         try:
             due = w <= now < w + timedelta(minutes=self.ALARM_LIGHT_GRACE_MIN)
@@ -3270,13 +3410,14 @@ class LiveDashboardDaemon:
             pass
         return datetime.now()
 
-    def _stop_light_dose(self, why: str) -> None:
+    def _stop_light_dose(self, why: str, force: bool = False) -> None:
         if self._light_dose_until is not None:
             self._log(f"light dose stopped ({why})")
         self._light_dose_until = None
         self._light_dose_why = None
-        # An explicit "off" must reach the lamp even if nothing else is driving it this tick.
-        self._push_light(False)
+        # An explicit "off" must reach the lamp even if nothing else is driving it this tick
+        # (``force``: the user's own "Light off", sent even to a lamp we did not light).
+        self._push_light(False, force=force)
 
     def _light_dose_active(self, now: "datetime | None" = None) -> bool:
         until = getattr(self, "_light_dose_until", None)
@@ -3307,9 +3448,20 @@ class LiveDashboardDaemon:
     #: back sooner (after POD_RING_MIN_HOLD_MIN).
     POD_RING_HOLD_MIN = 12.0
     POD_RING_MIN_HOLD_MIN = 1.0
-    #: Closer than this to the deadline the alarm at the deadline rings by itself (the moved
-    #: alarm must be back in place a minute before the deadline, after ringing for a while).
-    POD_RING_MIN_LEAD_S = 300.0
+    #: The original alarm is put back at least this long before the deadline. Control ticks
+    #: come every ~61-62 s, so a put-back aimed at "a minute before" landed with under 45 s to
+    #: go (or after the deadline) most of the time, and the deadline's backstop ring was lost.
+    POD_RING_RESTORE_LEAD_S = 150.0
+    #: A put-back that would land with less than this left cannot be relied on to ring: the
+    #: deadline is covered by ringing again instead.
+    POD_RING_RESTORE_MIN_LEFT_S = 45.0
+    #: Closer than this to the deadline the alarm at the deadline rings by itself. Covers the
+    #: ring's own lead (the next whole minute >= 45 s ahead: up to 105 s), a minute of ringing
+    #: and the put-back lead, with a tick to spare.
+    POD_RING_MIN_LEAD_S = 360.0
+    #: Out of bed only counts as up once it has lasted this long: one presence=False reading
+    #: mid-ring (a glitch, a roll to the edge) stood the ring down and skipped the backstop.
+    POD_RING_ABSENT_S = 180.0
 
     WAKE_ONCE_KV_KEY = "wake_once"
 
@@ -3393,12 +3545,73 @@ class LiveDashboardDaemon:
             "fire_unix": res.get("fire_unix"), "fire": res.get("fire"), "orig": res.get("orig"),
             "why": why, "power": int(power), "min_hold_min": hold,
             "deadline_unix": deadline_unix, "test": bool(test)})
+        self._pod_ring_awake = False              # only an "I'm awake" during THIS ring counts
         self._smart_wake_last = {"fire": res.get("fire"), "why": why,
                                  "stage": getattr(self, "_wake_last_stage", None)}
         self._log(f"smart wake: Pod vibration set for {str(res.get('fire'))[11:16]} ({why})")
         self._emit_event("wake", "info", "pod_ring", "Bed vibration started (smart wake).",
                          {"fire": res.get("fire"), "why": why})
         return True
+
+    async def _restore_pod_alarm(self, st: dict, skip_today: bool, deadline_unix=None):
+        """Put the moved alarm back (``client.restore_alarm``), passing the deadline's real
+        moment where the client takes it, so "skip today's ring" is judged against the actual
+        deadline, not "later today" on the wall clock."""
+        kwargs = {"skip_today": bool(skip_today), "orig": st.get("orig")}
+        dl = deadline_unix if deadline_unix is not None else st.get("deadline_unix")
+        if dl is not None:
+            try:
+                import inspect
+                params = inspect.signature(self.client.restore_alarm).parameters
+                if "deadline_unix" in params or any(
+                        v.kind is inspect.Parameter.VAR_KEYWORD for v in params.values()):
+                    kwargs["deadline_unix"] = float(dl)
+            except (TypeError, ValueError):
+                pass
+        return await self.client.restore_alarm(**kwargs)
+
+    async def _disarm_wake(self, why: str) -> None:
+        """The armed wake is off (cleared, or the sleeper says they are up): the bed must not
+        buzz for it. A ring in progress is put back with the deadline's ring skipped; the
+        deadline alarm we wrote is disarmed (cloud: its next ring skipped; free-sleep: the
+        held alarm dropped); the controller's pending alarm is forgotten. Never raises."""
+        w = getattr(self.context, "required_wake_time", None)
+        try:
+            dl = w.timestamp() if w is not None else None
+        except Exception:
+            dl = None
+        if self.dry_run or self.client is None:
+            return
+        st = self._pod_ring_state()
+        if st and hasattr(self.client, "restore_alarm"):
+            try:
+                res = await self._restore_pod_alarm(
+                    st, skip_today=not st.get("test"),
+                    deadline_unix=st.get("deadline_unix") or dl)
+                self._save_pod_ring_state(None)
+                self._pod_ring_awake = False
+                self._log(f"smart wake: ring stopped ({why}); alarm put back to "
+                          f"{(res or {}).get('time')} (skip today's ring: "
+                          f"{(res or {}).get('skip_next')})")
+            except Exception as exc:
+                # Retried by _tend_pod_ring on the next tick, as "awake": with the skip.
+                self._pod_ring_awake = True
+                self._skip("alarm restore", exc, note=f"{why}; retrying next tick")
+        if dl is not None and hasattr(self.client, "cancel_wake_alarm"):
+            sent_at = str(getattr(self.cycle, "_wake_alarm_sent_time", "") or "")
+            ours = bool(getattr(self.cycle, "_wake_alarm_sent", False)) and (
+                sent_at[11:16] == w.strftime("%H:%M"))
+            try:
+                res = await self.client.cancel_wake_alarm(dl, ours=ours)
+                if (res or {}).get("cancelled"):
+                    self._log(f"deadline alarm {w:%H:%M} disarmed ({why})")
+            except Exception as exc:
+                self._skip("deadline alarm disarm", exc)
+        try:
+            self.cycle.controller.pending_wake_alarm = None
+            self.cycle._wake_alarm_sent = False
+        except Exception:
+            pass
 
     async def _tend_pod_ring(self, decision, frame, now) -> None:
         """Ring the Pod at the smart-wake moment; put the alarm back after it."""
@@ -3410,9 +3623,22 @@ class LiveDashboardDaemon:
             now_ts = time.time()
         st = self._pod_ring_state()
         la = (decision.log_payload or {}).get("wake_action") if decision else None
+        if not st:
+            # "I'm awake" only means something while a ring is out: a flag left from a morning
+            # with nothing ringing stood the NEXT night's ring down after a minute.
+            self._pod_ring_awake = False
         if st:
             fire = float(st.get("fire_unix") or 0.0)
-            out_of_bed = frame is not None and getattr(frame, "presence", None) is False
+            # Out of bed = SUSTAINED absence (persisted with the ring, so a restart keeps it).
+            presence = getattr(frame, "presence", None) if frame is not None else None
+            if presence is False and not st.get("absent_since"):
+                st["absent_since"] = now_ts
+                self._save_pod_ring_state(st)
+            elif presence is True and st.get("absent_since"):
+                st["absent_since"] = None
+                self._save_pod_ring_state(st)
+            since = st.get("absent_since")
+            out_of_bed = bool(since) and now_ts - float(since) >= self.POD_RING_ABSENT_S
             # Awake counts as up even in bed: "I'm awake" pressed, or the orchestrator has
             # confirmed the wake (surfacing signs). Otherwise lying awake past the hold had the
             # deadline backstop buzz a second time (2026-12-03 07:43 ring, 08:00 backstop).
@@ -3420,18 +3646,40 @@ class LiveDashboardDaemon:
                      or bool(la and la.get("phase") in ("post_wake", "done")))
             held = now_ts - fire
             hold_s = 60.0 * self.POD_RING_HOLD_MIN
+            min_hold_s = 60.0 * float(st.get("min_hold_min") or 1.0)
             dl = st.get("deadline_unix")
-            if dl:
-                # Back in place a minute before the deadline, so the deadline still rings.
-                hold_s = max(60.0, min(hold_s, float(dl) - fire - 60.0))
-            if ((awake and held >= 60.0 * float(st.get("min_hold_min") or 1.0))
-                    or held >= hold_s):
+            if st.get("test"):
+                hold_s = min_hold_s               # a wake test is put back after its ~2 min
+            elif dl and not st.get("rerung"):
+                # Back in place well before the deadline, so the deadline still rings.
+                hold_s = max(60.0, min(hold_s, float(dl) - fire - self.POD_RING_RESTORE_LEAD_S))
+            if (awake and held >= min_hold_s) or held >= hold_s:
+                left = float(dl) - now_ts if dl else None
+                if (not awake and not st.get("test") and not st.get("rerung")
+                        and getattr(self.client, "moves_alarm_to_ring", True)
+                        and left is not None and left < self.POD_RING_RESTORE_MIN_LEFT_S
+                        and left > -60.0 * float(getattr(self.cfg.tunables,
+                                                         "wake_window_close_min", 60.0))):
+                    # Too late to put the original back in time for the deadline (a slow or
+                    # failed tick, a restart): ring again instead, so the deadline still buzzes.
+                    # The original stays on record; it is put back after this ring.
+                    try:
+                        res = await self.client.ring_now(int(st.get("power") or 0) or 60)
+                        st.update(fire_unix=res.get("fire_unix"), fire=res.get("fire"),
+                                  rerung=True)
+                        self._log(f"smart wake: too close to the deadline to put the alarm "
+                                  f"back; ringing again at {str(res.get('fire'))[11:16]}")
+                    except Exception as exc:
+                        st["rerung"] = True
+                        self._skip("deadline re-ring", exc, note="putting the alarm back")
+                    self._save_pod_ring_state(st)
+                    return
                 try:
                     # Up: the deadline's own ring today is skipped. Still asleep in bed: it is
                     # left armed, so the deadline rings again as the backstop. A wake test never
                     # skips the next real ring.
-                    res = await self.client.restore_alarm(
-                        skip_today=bool(awake and not st.get("test")), orig=st.get("orig"))
+                    res = await self._restore_pod_alarm(
+                        st, skip_today=bool(awake and not st.get("test")))
                     self._save_pod_ring_state(None)
                     self._pod_ring_awake = False
                     self._log(f"smart wake: alarm put back to {(res or {}).get('time')} "
@@ -3540,6 +3788,9 @@ class LiveDashboardDaemon:
         # can never disagree about whether it is time to get up. A dose started by "I'm awake"
         # (or by hand) holds the lamp on alongside it.
         should = bool(la.get("should_wake")) if la else False
+        warm_up_only = getattr(self, "_warm_up_only", None)
+        if should and warm_up_only is not None and warm_up_only():
+            should = False          # the usual-time guess: the bed warms, the room stays dark
         # "Light off" by hand wins over the orchestrator for the rest of this wake: it keeps
         # should_wake true through its ~20-minute post-wake dose, so the next control tick
         # switched the lamp straight back on.
@@ -3556,7 +3807,7 @@ class LiveDashboardDaemon:
                     # Outside the wake window: only a sunrise WE started and that never reached
                     # a wake (alarm cleared) is turned off; lights the user put on are theirs.
                     self.hue_driver.set_level(0.0)
-                    self.hue_driver.set_therapy(dose)
+                    self._hue_therapy(dose)
                 elif should and self._wake_once("hue") != key:
                     # The wake moment: the room's sunrise -- the dimmest warm light, fading to
                     # full daylight over wake_sunrise_min (the bridge runs the fade) -- once,
@@ -3565,11 +3816,11 @@ class LiveDashboardDaemon:
                     self._release_path_light()      # the sunrise owns the bulbs now
                     self._start_sunrise(60.0 * float(
                         getattr(self.cfg.tunables, "wake_sunrise_min", 10.0) or 10.0))
-                    self.hue_driver.set_therapy(True)
+                    self._hue_therapy(True)
                 else:
                     # Before the wake the room lights stay as they are (no light before the
                     # wake moment), and after it they are the user's.
-                    self.hue_driver.set_therapy(should or dose)
+                    self._hue_therapy(should or dose)
         except Exception as exc:
             self._log(f"hue drive skipped: {exc}")
         try:
@@ -3693,6 +3944,33 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("path light state", exc)
 
+    #: settings_kv: this trip out of bed already had its path light (timed out, or the room was
+    #: lit): kept across a restart, which used to relight the path on the same trip.
+    PATH_DONE_KV_KEY = "path_light_done"
+
+    def _path_is_done(self) -> bool:
+        v = getattr(self, "_path_done", None)
+        if v is None:
+            try:
+                row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                             (self.PATH_DONE_KV_KEY,)).fetchone()
+                v = bool(row and row[0] == "1")
+            except Exception:
+                v = False
+            self._path_done = v
+        return bool(v)
+
+    def _set_path_done(self, done: bool) -> None:
+        self._path_done = bool(done)
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.PATH_DONE_KV_KEY, "1" if done else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("path light state", exc)
+
     def _release_path_light(self) -> None:
         """The wake sunrise takes the bulbs over: stop owning them without switching off."""
         if self._path_state():
@@ -3711,8 +3989,8 @@ class LiveDashboardDaemon:
         self._take_path_result()
         if getattr(self, "_path_busy", False):
             return
-        if presence is True:
-            self._path_done = False             # back in bed: the next trip may light again
+        if presence is True and self._path_is_done():
+            self._set_path_done(False)          # back in bed: the next trip may light again
         owned = self._path_state()
         if owned:
             try:
@@ -3731,14 +4009,14 @@ class LiveDashboardDaemon:
                 self._save_path_state(None)
                 self._path_back_since = None
                 if not back:
-                    self._path_done = True      # timed out: no relighting on this trip
+                    self._set_path_done(True)   # timed out: no relighting on this trip
                 self._hue_async(lambda: drv.path_off(lights), "path light off")
                 self._log(f"path light off ({'back in bed' if back else 'timed out' if enabled else 'switched off'})")
             return
         in_night = (bool(getattr(self, "_saw_sleep", False)) and decision.state in (
             ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY))
         if (not enabled or not in_night or presence is not False
-                or getattr(self, "_path_done", False)):
+                or self._path_is_done()):
             self._path_absent = 0
             return
         self._path_absent = int(getattr(self, "_path_absent", 0)) + 1
@@ -3769,7 +4047,7 @@ class LiveDashboardDaemon:
             self._emit_event("lights", "info", "path_light", "Path light on.",
                              {"bulbs": len(lit)})
         else:
-            self._path_done = True              # room already lit or bridge down: not again
+            self._set_path_done(True)           # room already lit or bridge down: not again
 
     def _capture_wake(self, decision, frame, now) -> None:
         """Record how the user was woken (stage, how early, forced) for the grogginess learner."""
@@ -3785,7 +4063,7 @@ class LiveDashboardDaemon:
         # Push the wake to the phone the moment the orchestrator commits to it, alongside the
         # bed's vibration (_tend_pod_ring) and the lights. Best-effort and idempotent per night:
         # a push failure must never disturb the control loop that owns the ramp itself.
-        if la.get("should_wake"):
+        if la.get("should_wake") and not self._warm_up_only():
             mins_early = None
             dl = la.get("target_time")
             if dl:

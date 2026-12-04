@@ -1373,9 +1373,21 @@ class SleepController:
             self.last_wake_action = action
             intent, self.should_wake = action.thermal_intent, action.should_wake
             # Program the device's native vibration+heat smart alarm as the hardware backstop.
-            self.pending_wake_alarm = self.smart_wake.alarm_spec(now, required_wake,
-                                                                 window_min=wake_window_min)
-            if self.pending_wake_alarm is not None and action.vibration_power:
+            # Its strength is the ARMED WAKE's own (``wake_vibration_power``, set by the daemon
+            # from the wake it armed): 0 means no buzz at all -- the usual-wake guess is "warm-up
+            # only" and used to get the tunable's strength anyway -- and a restart mid-escalation
+            # must not rewrite the deadline at the orchestrator's full 100. Unknown (None) keeps
+            # the old behaviour: the tunable, raised by the orchestrator's escalation.
+            wake_power = getattr(self, "wake_vibration_power", None)
+            if callable(wake_power):                 # the daemon hands over a live lookup
+                try:
+                    wake_power = wake_power()
+                except Exception:
+                    wake_power = None
+            self.pending_wake_alarm = self.smart_wake.alarm_spec(
+                now, required_wake, window_min=wake_window_min, vibration_power=wake_power)
+            if (self.pending_wake_alarm is not None and action.vibration_power
+                    and wake_power is None):
                 self.pending_wake_alarm.vibration_power = action.vibration_power
         else:
             intent = ThermalIntent.NEUTRAL

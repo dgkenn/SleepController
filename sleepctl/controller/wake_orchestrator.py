@@ -70,6 +70,10 @@ class WakeConfig:
     last_resort_min: int = 6        # if still deep this close to the deadline, wake anyway...
     hard_buffer_s: int = 120        # ...unless within this buffer we MUST engage no matter what
     confirm_ticks: int = 2          # consecutive surfacing ticks needed to confirm you're up
+    # Out of bed confirms the wake only once it has lasted this long: one presence=False reading
+    # (a Pod glitch, rolling to the edge) used to confirm on the spot, so the ring stood down
+    # and the deadline backstop was skipped while the sleeper lay asleep in bed.
+    confirm_absent_s: float = 180.0
     gentle_vibration: int = 30
     strong_vibration: int = 70
     max_vibration: int = 100
@@ -140,6 +144,9 @@ class WakeOrchestrator:
         self._up_streak = 0
         self._confirmed = False
         self._confirmed_at: Optional[datetime] = None
+        self._absent_since: Optional[datetime] = None
+        # The deadline this wake state belongs to: a different one is a new wake.
+        self._target: Optional[datetime] = None
         # Measured warm-up runway from the in-bed self-test (heat-lag + margin): the dawn ramp
         # must start at least this early or the bed won't be warm by the deadline. None = use cfg.
         self._warm_lead_min: Optional[float] = None
@@ -148,11 +155,17 @@ class WakeOrchestrator:
         self._warm_lead_min = warm_lead_min
 
     def reset(self) -> None:
+        self._reset_wake()
+        self._target = None
+        self.predictor.reset()
+
+    def _reset_wake(self) -> None:
+        """Forget this wake's engagement and confirmation (not the night's cycle history)."""
         self._engaged_at = None
         self._up_streak = 0
         self._confirmed = False
         self._confirmed_at = None
-        self.predictor.reset()
+        self._absent_since = None
 
     def observe_stage(self, now, stage) -> None:
         """Feed the ultradian cycle predictor one stage observation.
@@ -186,8 +199,7 @@ class WakeOrchestrator:
             return None
 
     def _signs_up(self, frame: SensorFrame, p_wake: Optional[float]) -> bool:
-        if frame.presence is False:
-            return True
+        # Out of bed is judged on its own clock (confirm_absent_s), not one reading.
         if frame.stage is SleepStage.AWAKE and (frame.movement or 0) >= 0.4:
             return True
         return p_wake is not None and p_wake >= self.cfg.p_wake_up
@@ -267,6 +279,12 @@ class WakeOrchestrator:
         if required_wake is None:
             self.reset()
             return WakeAction("idle", False, 0, ThermalIntent.NEUTRAL, None, reason="no wake time")
+        if self._target is not None and required_wake != self._target:
+            # A NEW wake time (re-set alarm, snooze, moved app alarm): its wake starts from
+            # scratch. A wake confirmed early for the old time used to carry over, so the new
+            # alarm lit the room at its dawn while the sleeper was asleep and never rang.
+            self._reset_wake()
+        self._target = required_wake
 
         self.predictor.observe(now, frame.stage)
         p_wake = self._p_wake(frame, recent, hr_base, hrv_base)
@@ -296,9 +314,16 @@ class WakeOrchestrator:
                               0.0, cyc, "before wake window")
 
         # Wake confirmation / anti-relapse: only stand down once truly up.
+        if frame.presence is False:
+            self._absent_since = self._absent_since or now
+        elif frame.presence is True:
+            self._absent_since = None
         if not self._confirmed:
+            absent_s = ((now - self._absent_since).total_seconds()
+                        if self._absent_since is not None else 0.0)
             if frame.presence is False:
-                self._confirmed, self._confirmed_at = True, now
+                if absent_s >= c.confirm_absent_s:
+                    self._confirmed, self._confirmed_at = True, now
             elif self._signs_up(frame, p_wake):
                 self._up_streak += 1
                 if self._up_streak >= c.confirm_ticks:

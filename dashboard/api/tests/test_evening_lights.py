@@ -21,7 +21,7 @@ from sleepctl.models import ControllerState  # noqa: E402
 from app.db import get_repo  # noqa: E402
 from live_daemon import LiveDashboardDaemon  # noqa: E402
 
-KEYS = ("wake_once", "path_light_state")
+KEYS = ("wake_once", "path_light_state", "path_light_done", "hue_therapy_ours")
 
 
 class FakeHue:
@@ -175,3 +175,49 @@ def test_the_sunrise_takes_the_bulbs_over(monkeypatch):
     d._release_path_light()                            # the wake's sunrise started
     d._hue_evening(_dec(ControllerState.WAKE_WINDOW), IN, t + timedelta(minutes=5))
     assert d.hue_driver.calls == [("path", True)]
+
+
+def test_a_timed_out_path_light_is_not_relit_after_a_restart_on_the_same_trip(monkeypatch):
+    """Bug 15: "done for this trip" lived only in memory, so a restart after the 20-minute
+    timeout lit the path again while the user was still up."""
+    d = _daemon(monkeypatch)
+    d._saw_sleep = True
+    t = datetime(2026, 12, 4, 3, 0)
+    for k in range(25):
+        d._hue_evening(M, OUT, t + timedelta(minutes=k))
+    assert d.hue_driver.calls == [("path", True), ("path", False, ("7", "8"))]
+    d2 = _daemon(monkeypatch)                          # a deploy while still up
+    d2._saw_sleep = True
+    for k in range(25, 30):
+        d2._hue_evening(M, OUT, t + timedelta(minutes=k))
+    assert d2.hue_driver.calls == []
+    d2._hue_evening(M, IN, t + timedelta(minutes=31))  # back in bed: the next trip may light
+    d2._hue_evening(M, OUT, t + timedelta(minutes=60))
+    d2._hue_evening(M, OUT, t + timedelta(minutes=61))
+    assert d2.hue_driver.calls == [("path", True)]
+
+
+def test_the_lamp_the_user_turned_on_is_left_on_after_a_restart(monkeypatch):
+    """Bug 13: after a restart the first tick switched off a therapy lamp the user had turned on.
+    A dose WE lit before the restart is still ours to switch off; "Light off" always is."""
+    import sleepctl.adapters.hue as hue
+    sent = []
+    monkeypatch.setattr(hue, "set_power", lambda ip, tok, ids, on: sent.append(on) or True)
+
+    def lamp_daemon():
+        d = _daemon(monkeypatch)
+        d.hue_driver = hue.HueDawnDriver("1.2.3.4", "tok", ["1"], therapy_ids=["9"])
+        return d
+    d = lamp_daemon()
+    d._drive_dawn(None)                                # afternoon, no dose: not ours, left on
+    assert sent == []
+    d._start_light_dose("manual", minutes=5, manual=True)
+    assert sent == [True]
+    d2 = lamp_daemon()                                 # restart mid-dose
+    d2._drive_dawn(None)                               # the dose is gone: ours, so off
+    assert sent == [True, False]
+    d3 = lamp_daemon()
+    d3._drive_dawn(None)
+    assert sent == [True, False]                       # already off: nothing more
+    d3._stop_light_dose("manual", force=True)          # the user's own "Light off"
+    assert sent == [True, False, False]
