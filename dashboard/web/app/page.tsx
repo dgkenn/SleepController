@@ -27,6 +27,10 @@ function HomeContent() {
     '/api/checkin/status', fetcher, { refreshInterval: 60000 }
   );
   const [alerts, setAlerts] = useState(data?.alerts ?? []);
+  // The check-in just saved on this visit. Saving makes the check-in no longer due, which used
+  // to unmount the card the instant it was saved, so its confirmation never showed. It stays
+  // until the user leaves the page.
+  const [checkinSaved, setCheckinSaved] = useState<{ date: string | null } | null>(null);
 
   // Sync alerts when data changes
   const currentAlerts = data?.alerts ?? alerts;
@@ -156,9 +160,19 @@ function HomeContent() {
           {/* Wake-up exit survey (shown when a check-in is due). Below the summary, not above
               it: a 20-second form is a lot to put between a half-awake person and "how did I
               sleep", and it only appears on mornings anyway. */}
-          {!bedtime && checkin?.due && (
-            <Disclosure title="How did you sleep?" summary="20-second check-in" storageKey="home-checkin">
-              <CheckInCard date={checkin.date} onDone={() => mutateCheckin()} />
+          {!bedtime && (checkin?.due || checkinSaved) && (
+            <Disclosure
+              title="How did you sleep?"
+              summary={checkinSaved ? 'saved' : '20-second check-in'}
+              storageKey="home-checkin"
+            >
+              <CheckInCard
+                date={checkinSaved ? checkinSaved.date : checkin?.date ?? null}
+                onDone={() => {
+                  setCheckinSaved({ date: checkin?.date ?? null });
+                  mutateCheckin();
+                }}
+              />
             </Disclosure>
           )}
 

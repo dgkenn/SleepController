@@ -41,6 +41,10 @@ def _clamp(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, x))
 
 
+_NUMERIC_FIELDS = ("early_offset_min", "sufficient_sleep_h", "min_safe_sleep_h",
+                   "opportunity_value")
+
+
 @dataclass
 class GymConfig:
     """User-tunable policy for the advisor."""
@@ -68,7 +72,18 @@ class GymConfig:
         for k in ("enabled", "early_offset_min", "sufficient_sleep_h", "min_safe_sleep_h",
                   "opportunity_value", "lean", "gym_days"):
             if k in d and d[k] is not None:
-                setattr(c, k, d[k])
+                v = d[k]
+                if k in _NUMERIC_FIELDS:
+                    # A stored NaN/Infinity (or a non-number) is treated as missing: it once made
+                    # every read of this config 500, and a NaN threshold decides nothing.
+                    try:
+                        f = float(v)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if isinstance(v, bool) or not math.isfinite(f):
+                        continue
+                    v = int(f) if k == "early_offset_min" else f
+                setattr(c, k, v)
         if c.lean not in _LEAN_THRESHOLD:
             c.lean = "balanced"
         return c

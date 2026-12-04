@@ -18,11 +18,23 @@ from typing import Literal
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from pydantic import Field, field_validator
 
 from app import bridge, phone_alarm, services
 from app.config import settings
+# Every body model below rejects NaN/Infinity (StrictModel); every JSON body is parsed strictly
+# and every response sends a stored NaN as null (see app/request_safety.py).
+from app.request_safety import (
+    OriginGuard,
+    SafeJSONResponse as JSONResponse,
+    StrictJSONRoute,
+    StrictModel as BaseModel,
+    cors_origin_list,
+    finite_or_none,
+    validation_error_handler,
+)
 from app.db import get_repo
 from app.security import (
     AuthDep,
@@ -33,11 +45,18 @@ from app.security import (
     _token_from_request,
 )
 
-app = FastAPI(title="sleepctl dashboard", version="1.0.0")
+app = FastAPI(title="sleepctl dashboard", version="1.0.0", default_response_class=JSONResponse)
+app.router.route_class = StrictJSONRoute     # must precede every route declaration below
+app.add_exception_handler(RequestValidationError, validation_error_handler)
+# Cross-origin access: none unless CORS_ORIGINS lists explicit origins ("*" grants nothing --
+# with the login waived it let any website drive the bed). The web UI is same-origin through
+# the Next proxy and needs no CORS. OriginGuard refuses writes sent from another website.
+_CORS_ORIGINS = cors_origin_list(settings.cors_origins)
 app.add_middleware(
-    CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
+    CORSMiddleware, allow_origins=_CORS_ORIGINS, allow_credentials=bool(_CORS_ORIGINS),
     allow_methods=["*"], allow_headers=["*"],
 )
+app.add_middleware(OriginGuard, allowed_origins=_CORS_ORIGINS)
 
 
 @app.on_event("startup")
@@ -207,7 +226,8 @@ class LoginBody(BaseModel):
 
 
 class TempBody(BaseModel):
-    target_f: float = Field(ge=40.0, le=120.0, allow_inf_nan=False)
+    # The Pod's range; the daemon clamps to the same 55-110F, so anything outside is a mistake.
+    target_f: float = Field(ge=55, le=110, allow_inf_nan=False)
 
 
 class NudgeBody(BaseModel):
@@ -392,7 +412,8 @@ def hue_config_update(body: HueConfigBody, repo=Depends(repo_dep), user: str = A
 class PlugConfigBody(BaseModel):
     enabled: bool | None = None
     backend: str | None = None          # "tuya" (local LAN) | "http" (on/off URLs)
-    max_on_min: float | None = None     # hard ceiling on lamp on-time (safety)
+    # Hard ceiling on lamp on-time (safety): 1-45 min, never disabled (see services).
+    max_on_min: float | None = Field(default=None, ge=1, le=45)
     config: dict | None = None          # backend-specific; holds the plug's local key
 
 
@@ -830,11 +851,16 @@ def staging_consensus(request: Request, token: str | None = None, repo=Depends(r
 
 
 @app.post("/staging/consensus/run")
-def staging_consensus_run(request: Request, token: str | None = None, repo=Depends(repo_dep)):
-    """Rebuild the comparison and refit now (normally automatic after each Health upload)."""
+def staging_consensus_run(request: Request, token: str | None = None):
+    """Rebuild the comparison and refit now (normally automatic after each Health upload).
+
+    The pass takes 4-10 s, so it runs off the request on its own DB connection -- the same
+    background runner the Health upload uses, which also keeps the two from overlapping -- and
+    this returns at once. GET /staging/consensus shows the result when it is done."""
     _bcg_auth(request, token)
-    from sleepctl.learning import wearable_consensus as wc
-    return wc.run(repo)
+    from app import apple_health
+    status = apple_health.kick_consensus(force=True)
+    return {"status": status, "started": status == "started"}
 
 
 @app.post("/apple/shortcut")
@@ -1062,20 +1088,45 @@ def self_test_status(repo=Depends(repo_dep), user: str = AuthDep):
 @app.post("/control/comfort-cal")
 def comfort_cal_start(body: dict | None = Body(default=None), repo=Depends(repo_dep),
                       user: str = AuthDep):
-    """Start the interactive in-bed comfort sweep. Optional body {"steps_f": [..]}."""
+    """Start the interactive in-bed comfort sweep. Optional body {"steps_f": [..]}: 2-12
+    finite temperatures within the Pod's 55-110F (the daemon drives the bed to each one and
+    saves the band from them, so [500] used to write the top level and a 500F band)."""
     payload = {}
-    if body and body.get("steps_f"):
-        payload["steps_f"] = body["steps_f"]
+    if body is not None and not isinstance(body, dict):
+        raise HTTPException(422, "body must be an object")
+    steps = (body or {}).get("steps_f")
+    if steps not in (None, []):
+        payload["steps_f"] = _comfort_steps(steps)
     return _enqueue(repo, "comfort_cal_start", payload)
+
+
+COMFORT_STEP_MIN_F, COMFORT_STEP_MAX_F = 55.0, 110.0
+
+
+def _comfort_steps(steps) -> list[float]:
+    if not isinstance(steps, list) or not 2 <= len(steps) <= 12:
+        raise HTTPException(422, "steps_f must be a list of 2-12 temperatures (F)")
+    out = []
+    for s in steps:
+        f = finite_or_none(s) if not isinstance(s, str) else None
+        if f is None or not COMFORT_STEP_MIN_F <= f <= COMFORT_STEP_MAX_F:
+            raise HTTPException(
+                422, f"steps_f values must be numbers within {COMFORT_STEP_MIN_F:.0f}-"
+                     f"{COMFORT_STEP_MAX_F:.0f}F (got {s!r})"[:200])
+        out.append(round(f, 1))
+    return out
 
 
 @app.post("/control/comfort-cal/rate")
 def comfort_cal_rate(body: dict = Body(...), repo=Depends(repo_dep), user: str = AuthDep):
     """Rate the current comfort step: -2 too cold .. 0 just right .. +2 too warm."""
-    rating = (body or {}).get("rating")
+    rating = body.get("rating") if isinstance(body, dict) else None
     if rating is None:
         raise HTTPException(400, "rating required (-2..2)")
-    return _enqueue(repo, "comfort_cal_rate", {"rating": int(rating)})
+    f = finite_or_none(rating) if not isinstance(rating, str) else None
+    if f is None or f != int(f) or not -2 <= f <= 2:
+        raise HTTPException(422, "rating must be a whole number from -2 (too cold) to 2 (too warm)")
+    return _enqueue(repo, "comfort_cal_rate", {"rating": int(f)})
 
 
 @app.post("/control/comfort-cal/cancel")
@@ -1201,8 +1252,9 @@ def tonight_plan(repo=Depends(repo_dep), user: str = AuthDep):
 
 
 class NapBody(BaseModel):
-    duration_min: int | None = None   # e.g. 20 or 90
-    wake_time: str | None = None      # HH:MM (alternative to duration)
+    duration_min: int | None = Field(default=None, ge=5, le=240)   # e.g. 20 or 90
+    # HH:MM, 24-hour (alternative to duration)
+    wake_time: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")
 
 
 @app.post("/tonight/induce")
@@ -1514,7 +1566,22 @@ def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep
     ``max_step_f``, ``hrv_target_ms``, ``wake_events_max`` -- are still accepted so an old client
     does not fail, but NOTHING APPLIES THEM: the controller runs on its config tunables, the
     learned neutral (comfort review), Autopilot's curve and the Smart Wake card's window and
-    vibration. The page no longer offers them."""
+    vibration. The page no longer offers them.
+
+    Only those keys are accepted. Every other settings_kv row belongs to an endpoint that
+    validates it (the plug's safety cap, Hue, the gym config...) or to the daemon itself, and a
+    raw write here used to bypass all of that -- e.g. ``wake_plug_config`` with max_on_min=-1
+    disabled the therapy lamp's hard on-time cap."""
+    unknown = sorted(str(k) for k in body.values if k not in _SETTINGS_KEYS)
+    if unknown:
+        raise HTTPException(422, f"not a Settings-page key: {', '.join(unknown)[:200]} "
+                                 f"(allowed: {', '.join(sorted(_SETTINGS_KEYS))})")
+    for k, v in body.values.items():
+        kind = _SETTINGS_KEYS[k]
+        if kind is bool and not isinstance(v, bool):
+            raise HTTPException(422, f"{k} must be true or false")
+        if kind is float and (finite_or_none(v) is None or isinstance(v, str)):
+            raise HTTPException(422, f"{k} must be a finite number")
     for k, v in body.values.items():
         old = repo.conn.execute("SELECT value FROM settings_kv WHERE key=?", (k,)).fetchone()
         repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?,?) "
@@ -1526,6 +1593,16 @@ def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep
                            old["value"] if old else None, json.dumps(v)))
     repo.conn.commit()
     return {"ok": True}
+
+
+#: The keys PUT /settings stores, and their type: the two toggles the Settings page edits, plus
+#: the legacy numbers an old client may still send (stored, applied by nothing; see above).
+_SETTINGS_KEYS: dict = {
+    "pod_guard": bool, "thermal_trial": bool,
+    **{k: float for k in ("neutral_temp_f", "deep_bias_temp_f", "wake_ramp_temp_f",
+                          "wake_window_min", "wake_vibration_power", "max_step_f",
+                          "hrv_target_ms", "wake_events_max")},
+}
 
 
 def _config_defaults() -> dict:
@@ -1629,8 +1706,8 @@ class ExperimentBody(BaseModel):
     hypothesis: str = ""
     variable: str = ""
     metric: str = "wake_events"
-    min_nights_per_arm: int = 3
-    washout_nights: int = 1
+    min_nights_per_arm: int = Field(default=3, ge=1, le=60)
+    washout_nights: int = Field(default=1, ge=0, le=30)
     arm_a: dict = {"label": "control", "params": {}}
     arm_b: dict = {"label": "treatment", "params": {}}
 
@@ -1642,7 +1719,10 @@ def experiments_list(repo=Depends(repo_dep), user: str = AuthDep):
 
 @app.post("/experiments")
 def experiment_create(body: ExperimentBody, repo=Depends(repo_dep), user: str = AuthDep):
-    return services.experiment_create(repo, body.model_dump())
+    try:
+        return services.experiment_create(repo, body.model_dump())
+    except ValueError as exc:            # e.g. an unknown metric: the client's mistake, not a 500
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.get("/experiments/templates")
@@ -1814,7 +1894,7 @@ def calendar_refresh(repo=Depends(repo_dep), user: str = AuthDep):
 # ---- Standing efficacy trial: "does the controller help?" (opt-in, default OFF) ----
 class EfficacyConfigBody(BaseModel):
     enabled: bool | None = None
-    block_nights: int | None = None
+    block_nights: int | None = Field(default=None, ge=1, le=60)   # (1e30 overflowed SQLite)
 
 
 @app.get("/efficacy")

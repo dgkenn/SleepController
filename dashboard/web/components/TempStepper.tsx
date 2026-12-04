@@ -13,7 +13,7 @@ export default function TempStepper({
   value,
   onChange,
   min = 55,
-  max = 115,
+  max = 110, // the Pod's range (the daemon clamps to 55-110F; the API refuses outside it)
   step = 0.5,
   disabled = false,
 }: TempStepperProps) {
@@ -27,7 +27,7 @@ export default function TempStepper({
     if (next <= max) onChange(next);
   };
 
-  const pct = ((value - min) / (max - min)) * 100;
+  const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
   const isWarm = value > 80;
 
   return (
@@ -105,7 +105,10 @@ export default function TempStepper({
           step={step}
           value={value}
           disabled={disabled}
-          onChange={(e) => onChange(parseFloat(e.target.value))}
+          onChange={(e) => {
+            const v = parseFloat(e.target.value);
+            if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v)));
+          }}
           className="w-full h-2 accent-brand disabled:opacity-30"
           aria-label="Temperature slider"
         />

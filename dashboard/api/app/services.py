@@ -1168,16 +1168,39 @@ def _get_hue_config(repo) -> dict:
 # A NON-Hue Wi-Fi plug driving the bright wake lamp. The Hue path above can only reach plugs
 # paired to a Hue bridge; this is the same "therapy plug" role for an ordinary Wi-Fi plug, fired
 # from the identical wake-orchestrator decision. See sleepctl/adapters/smart_plug.py.
+#: The therapy lamp's hard on-time cap, minutes. It can be lowered, never disabled or raised.
+PLUG_MAX_ON_MIN_LO, PLUG_MAX_ON_MIN_HI = 1.0, 45.0
+
+
+def _plug_max_on_min(value) -> float:
+    """The lamp's on-time cap clamped to 1-45 min. Missing, <= 0, NaN/Infinity or not a number
+    means the default 45 -- never "no cap" (-5 / 0 / NaN used to disable it, 1e9 to defeat it)."""
+    import math
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return PLUG_MAX_ON_MIN_HI
+    if isinstance(value, bool) or not math.isfinite(f) or f <= 0:
+        return PLUG_MAX_ON_MIN_HI
+    return max(PLUG_MAX_ON_MIN_LO, min(PLUG_MAX_ON_MIN_HI, f))
+
+
 def _get_plug_config(repo) -> dict:
     import json as _json
     row = repo.conn.execute(
         "SELECT value FROM settings_kv WHERE key='wake_plug_config'").fetchone()
-    d = _json.loads(row["value"]) if row else {}
+    try:
+        d = _json.loads(row["value"]) if row else {}
+    except (TypeError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    cfg = d.get("config")
     return {
         "enabled": bool(d.get("enabled", False)),
         "backend": d.get("backend") or "tuya",      # "tuya" (local LAN) | "http" (on/off URLs)
-        "max_on_min": float(d.get("max_on_min") or 45.0),
-        "config": d.get("config") or {},            # backend-specific; holds the local key
+        "max_on_min": _plug_max_on_min(d.get("max_on_min")),
+        "config": cfg if isinstance(cfg, dict) else {},   # backend-specific; holds the local key
     }
 
 
@@ -1204,6 +1227,7 @@ def plug_config_update(repo, values: dict) -> dict:
     for k in ("enabled", "backend", "max_on_min", "config"):
         if k in values and values[k] is not None:
             cur[k] = values[k]
+    cur["max_on_min"] = _plug_max_on_min(cur.get("max_on_min"))   # the safety cap, always
     repo.conn.execute(
         "INSERT INTO settings_kv (key, value) VALUES ('wake_plug_config', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_json.dumps(cur),))

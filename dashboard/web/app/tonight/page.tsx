@@ -17,6 +17,7 @@ import HueCard from '@/components/HueCard';
 import AutopilotCard from '@/components/AutopilotCard';
 import ScheduleCard from '@/components/ScheduleCard';
 import { stateLabel } from '@/lib/labels';
+import { fmtClock12, isValidHHMM } from '@/lib/format';
 import WakeLightCard from '@/components/WakeLightCard';
 import PhoneAlarmCard from '@/components/PhoneAlarmCard';
 import DeviceStatusCard from '@/components/DeviceStatusCard';
@@ -126,6 +127,10 @@ function CBTIAdviceCard() {
   );
 }
 
+// The Pod's temperature range: the daemon clamps to it and the API refuses anything outside.
+const TEMP_MIN_F = 55;
+const TEMP_MAX_F = 110;
+
 function TonightContent() {
   const { data, mutate } = useSWR<TonightResponse>('/api/tonight', fetcher, {
     refreshInterval: 15000,
@@ -194,7 +199,10 @@ function TonightContent() {
 
   // Realtime temperature: update the dial instantly and push the change to the
   // daemon (debounced for slider drags). The daemon applies it within ~1s.
-  const handleTempChange = (next: number) => {
+  const handleTempChange = (raw: number) => {
+    if (!Number.isFinite(raw)) return;
+    // The Pod's range (the API refuses anything outside it).
+    const next = Math.min(TEMP_MAX_F, Math.max(TEMP_MIN_F, raw));
     setTargetTemp(next);
     if (mode !== 'manual') return;
     if (tempDebounce.current) clearTimeout(tempDebounce.current);
@@ -204,13 +212,16 @@ function TonightContent() {
   };
 
   const handleWakeSave = async (t: string, w: number, v: number, nt: string) => {
+    // An empty or half-typed time is never sent (it used to arm "wake at ''" and toast
+    // "Smart wake set for ").
+    if (!isValidHHMM(t)) return;
     setWakeTime(t);
     setWindowMin(w);
     setVibration(v);
     setNightType(nt);
     try {
       await api.setWake(t, w, v, undefined, nt);
-      showToast(`Smart wake set for ${t}`);
+      showToast(`Smart wake set for ${fmtClock12(t)}`);
       await Promise.all([mutate(), mutatePlan()]);
     } catch {
       showToast('Failed to update wake time');
@@ -278,6 +289,8 @@ function TonightContent() {
             <ModeToggle value={mode} onChange={handleModeChange} />
             <TempStepper
               value={targetTemp}
+              min={TEMP_MIN_F}
+              max={TEMP_MAX_F}
               onChange={handleTempChange}
               disabled={mode === 'auto' || mode === 'view'}
             />
