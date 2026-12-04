@@ -260,3 +260,16 @@ def test_a_partial_unstaged_apple_night_does_not_replace_ours(repo):
     n = NightSummary(date="2026-12-02", total_sleep_min=554.0, sleep_onset_latency_min=8.1)
     out = recovery.watch_measured_nights(repo.conn, [n], add_missing=False)
     assert out[0].total_sleep_min == 554.0 and out[0].sleep_onset_latency_min == 8.1
+
+
+def test_an_afternoon_nap_is_not_added_to_the_night(repo):
+    _night(repo, "2026-11-01")                        # 23:00-06:00 with a 4-min awakening
+    nap = datetime.fromisoformat("2026-11-02").replace(hour=13)
+    repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
+                      (_u(nap), _u(nap + timedelta(minutes=90)), "core", "Apple Watch", "x"))
+    repo.conn.execute("INSERT INTO raw_samples (ts, night_date) VALUES (?, '2026-11-01')",
+                      ((nap + timedelta(hours=1)).isoformat(),))
+    repo.conn.commit()
+    nd, lo, hi = wc.recent_nights(repo.conn)[0]
+    r = airway.night_airway(repo.conn, lo, hi)
+    assert abs(r["total_sleep_min"] - 416) < 1.0 and r["sleep_efficiency"] > 0.9

@@ -155,9 +155,42 @@ def _health_values(conn, metric: str, lo: float, hi: float) -> List[Tuple[float,
     return [(t, float(v)) for ts, v in rows if (t := _iso_unix(ts)) is not None and v is not None]
 
 
+#: Sleep separated by more than this is a different sleep episode (a nap, not the night).
+EPISODE_GAP_S = 3 * 3600
+
+
+def main_episode(segs: Sequence[Tuple[float, float, str]]) -> Optional[Tuple[float, float]]:
+    """(start, end) of the main sleep episode in ``segs``: sleep split wherever it pauses for
+    more than ``EPISODE_GAP_S`` and the episode with the most sleep kept. A night's window runs
+    from noon to noon, and a 90-minute afternoon nap inside it was being added to the night
+    (430 min became 520, efficiency 0.86 became 0.54)."""
+    sleep = sorted((a, b) for a, b, st in segs if st in ("core", "deep", "rem", "asleep"))
+    if not sleep:
+        return None
+    eps: List[List[float]] = []
+    for a, b in sleep:
+        if eps and a - eps[-1][1] <= EPISODE_GAP_S:
+            eps[-1][1] = max(eps[-1][1], b)
+            eps[-1][2] += b - a
+        else:
+            eps.append([a, b, b - a])
+    best = max(eps, key=lambda e: e[2])
+    return best[0], best[1]
+
+
 def night_outcomes(conn, lo: float, hi: float) -> Optional[dict]:
-    """Apple-measured outcomes for the night inside [lo, hi] (unix), or None if Apple has none."""
+    """Apple-measured outcomes for the night inside [lo, hi] (unix), or None if Apple has none.
+    Only the main sleep episode counts (a nap in the same window is left out)."""
     segs = _apple_segments(conn, lo, hi)
+    ep = main_episode(segs)
+    if ep is not None:
+        # the episode, plus in-bed time up to 3 h before it (lying down) and 1 h after
+        segs = [(max(a, ep[0] - (3 * 3600 if st == "in_bed" else 0)),
+                 min(b, ep[1] + (3600 if st == "in_bed" else 0)), st)
+                for a, b, st in segs
+                if b > ep[0] - (3 * 3600 if st == "in_bed" else 0)
+                and a < ep[1] + (3600 if st == "in_bed" else 0)]
+        segs = [(a, b, st) for a, b, st in segs if b > a]
     sleep = [(a, b, s) for a, b, s in segs if s in ("core", "deep", "rem", "asleep")]
     if not sleep:
         return None

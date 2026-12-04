@@ -212,10 +212,18 @@ def test_history_is_rescored_once_on_the_new_scale_and_seeds_are_scaled():
     finally:
         ap.score_night = real
     assert calls == [nd]                                  # once, then the marker holds
-    # seeds: a count times your average awakening weight
-    t = datetime.now() - timedelta(days=3)
-    for i in range(12):
-        a = t + timedelta(hours=i)
+    # seeds: a count times your average awakening weight -- awakenings INSIDE nights only
+    base = datetime.combine(datetime.now().date(), datetime.min.time())
+    for k in range(2, 14):                       # 12 nights, one 20-min awakening each
+        start = base - timedelta(days=k) + timedelta(hours=23)
+        for j in range(8):
+            a = start + timedelta(hours=j)
+            c.execute("INSERT INTO health_sleep VALUES (?,?, 'core', 'Apple Watch')",
+                      (a.isoformat(), (a + timedelta(minutes=55)).isoformat()))
+        w = start + timedelta(hours=4, minutes=10)
         c.execute("INSERT INTO health_sleep VALUES (?,?, 'awake', 'Apple Watch')",
-                  (a.isoformat(), (a + timedelta(minutes=20)).isoformat()))
+                  (w.isoformat(), (w + timedelta(minutes=20)).isoformat()))
+        p = start - timedelta(minutes=40)        # lying awake before sleep: not an awakening
+        c.execute("INSERT INTO health_sleep VALUES (?,?, 'awake', 'Apple Watch')",
+                  (p.isoformat(), (p + timedelta(minutes=40)).isoformat()))
     assert ap.typical_awakening_weight(c) == 2.0

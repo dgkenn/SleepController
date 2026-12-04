@@ -438,7 +438,9 @@ def plan(conn, night_date: str, *, room_temp_f: Optional[float] = None,
 def _parse(ts) -> Optional[datetime]:
     try:
         d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-        return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
+        # Time-zone AWARE (a naive value is read as local): durations across the DST
+        # fall-back hour stay true -- a 20-minute awakening over the fold read as -40 minutes.
+        return d.astimezone()
     except Exception:
         return None
 
@@ -447,7 +449,12 @@ def _apple_awake(conn, lo: datetime, hi: datetime):
     """Apple's sleep segments in [lo, hi]: (onset, final wake, [awake (start, end)]) or None."""
     try:
         from sleepctl.learning.wearable_consensus import source_kind
-        rows = conn.execute("SELECT start, end, stage, source FROM health_sleep").fetchall()
+        from datetime import timezone as _tz
+        lo_u = (lo.astimezone(_tz.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        hi_u = (hi.astimezone(_tz.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+        # a coarse prefilter by date (stored times are UTC ISO); exact bounds below
+        rows = conn.execute("SELECT start, end, stage, source FROM health_sleep "
+                            "WHERE end >= ? AND start <= ?", (lo_u, hi_u + "T99")).fetchall()
     except Exception:
         return None
     segs = []
@@ -458,14 +465,21 @@ def _apple_awake(conn, lo: datetime, hi: datetime):
         except Exception:
             continue
         a, b = _parse(st), _parse(en)
-        if a is None or b is None or b <= lo or a >= hi:
+        if a is None or b is None or b <= lo.astimezone() or a >= hi.astimezone():
             continue
         segs.append((a, b, str(stage or "").lower()))
     sleep = [s for s in segs if s[2] in ("core", "light", "deep", "rem", "asleep")]
     if len(sleep) < 5:
         return None
-    onset = min(a for a, _, _ in sleep)
-    final = max(b for _, b, _ in sleep)
+    # The main sleep episode only: a nap in the same noon-to-noon window is not the night.
+    from sleepctl.learning.recovery import EPISODE_GAP_S
+    eps = []
+    for a, b, _ in sorted(sleep):
+        if eps and (a - eps[-1][1]).total_seconds() <= EPISODE_GAP_S:
+            eps[-1] = [eps[-1][0], max(eps[-1][1], b), eps[-1][2] + (b - a).total_seconds()]
+        else:
+            eps.append([a, b, (b - a).total_seconds()])
+    onset, final, _ = max(eps, key=lambda e: e[2])
     awake = sorted((a, b) for a, b, s in segs if s in ("awake", "wake") and onset < a < final)
     return onset, final, awake
 
@@ -530,31 +544,28 @@ SCORE_VERSION = 2
 KV_SCORE_VERSION = "autopilot_score_version"
 
 
-def typical_awakening_weight(conn, days: int = 90) -> float:
-    """Your average awakening weight, from Apple's awake segments: the dose trial's older seed
-    nights only have a COUNT of awakenings, so they are put on the same scale with this."""
-    try:
-        since = (datetime.now() - timedelta(days=days)).isoformat()
-        rows = conn.execute("SELECT start, end, source FROM health_sleep WHERE stage = 'awake' "
-                            "AND end >= ?", (since,)).fetchall()
-    except Exception:
-        return 1.0
-    from sleepctl.learning.wearable_consensus import source_kind
-    seen, ws = set(), []
-    for st, en, src in rows:
-        if source_kind(src) != "apple":
+def typical_awakening_weight(conn, days: int = 60) -> float:
+    """Your average awakening weight over recent nights, counting exactly what ``score_night``
+    counts (awake segments between Apple's onset and final wake, merged, at least
+    MIN_AWAKE_MIN): the dose trial's older seed nights only have a COUNT of awakenings, so they
+    are put on the same scale with this. Lying awake before sleep and the morning's final
+    waking are not awakenings (counting them doubled the scale)."""
+    ws = []
+    today = datetime.now().date()
+    for k in range(1, days + 1):
+        d = datetime.combine(today - timedelta(days=k), datetime.min.time())
+        night = _apple_awake(conn, (d + timedelta(hours=16)).astimezone(),
+                             (d + timedelta(hours=38)).astimezone())
+        if night is None:
             continue
-        try:
-            a, b = datetime.fromisoformat(str(st)), datetime.fromisoformat(str(en))
-        except Exception:
-            continue
-        key = (a.replace(second=0, microsecond=0), b.replace(second=0, microsecond=0))
-        if key in seen:                     # the same segment from another import
-            continue
-        seen.add(key)
-        m = (b - a).total_seconds() / 60.0
-        if MIN_AWAKE_MIN <= m <= 240:
-            ws.append(awakening_weight(m))
+        merged = []
+        for x, y in night[2]:
+            if merged and (x - merged[-1][1]).total_seconds() <= 60:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], y))
+            else:
+                merged.append((x, y))
+        ws += [awakening_weight((y - x).total_seconds() / 60.0) for x, y in merged
+               if (y - x).total_seconds() / 60.0 >= MIN_AWAKE_MIN]
     return round(sum(ws) / len(ws), 3) if len(ws) >= 10 else 1.0
 
 
@@ -565,7 +576,7 @@ def score_night(conn, night_date: str, plan_rec: dict,
     ensure_schema(conn)
     offsets = plan_rec.get("offsets") or {}
     d = datetime.fromisoformat(night_date)
-    lo, hi = d + timedelta(hours=16), d + timedelta(hours=38)
+    lo, hi = (d + timedelta(hours=16)).astimezone(), (d + timedelta(hours=38)).astimezone()
     night = _apple_awake(conn, lo, hi)
     source = "apple"
     if night is None:
@@ -701,7 +712,10 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
             continue
         have = conn.execute("SELECT source FROM autopilot_nights WHERE night_date=? LIMIT 1",
                             (nd,)).fetchone()
-        if have and have[0] == "apple" and not rescore_all:
+        # Apple-scored nights are scored again while inside the window: Apple's night often
+        # arrives in parts (a first sync to 05:30, the rest later), and a night scored from the
+        # first part was locked at it.
+        if have and have[0] == "apple" and not rescore_all and age > RESCORE_DAYS:
             continue
         rows = score_night(conn, nd, rec, lag_min=lag_min)
         if rows:
