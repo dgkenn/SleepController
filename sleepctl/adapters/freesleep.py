@@ -389,6 +389,10 @@ class FreeSleepClient:
                 _LOGGER.warning("free-sleep alarm failed: %r", exc)
                 self._alarm_fired_for = None      # retry next tick
 
+    #: The deadline alarm is held here and never moved by a ring, so it needs no put-back in
+    #: time for the deadline (the daemon does not re-ring for a late put-back).
+    moves_alarm_to_ring = False
+
     async def ring_now(self, vibration_power: int, lead_s: int = 45) -> dict:
         """The smart-wake buzz, now (the cloud client moves its alarm a minute ahead; here the
         Pod vibrates on request). The deadline alarm stays held as the backstop."""
@@ -400,9 +404,20 @@ class FreeSleepClient:
         return {"fire": now.isoformat(timespec="seconds"), "fire_unix": now.timestamp(),
                 "orig": dict(self._alarm or {})}
 
-    async def restore_alarm(self, skip_today: bool = True, orig: Optional[dict] = None) -> dict:
+    async def cancel_wake_alarm(self, deadline_unix: Optional[float] = None,
+                                ours: bool = False) -> dict:
+        """The armed wake was cleared (or the sleeper is up): drop the held alarm. It lives only
+        in this process and fires from :meth:`update`, so a clear that left it here still
+        vibrated the bed at the deadline."""
+        had = self._alarm is not None
+        self._alarm = None
+        return {"cancelled": had}
+
+    async def restore_alarm(self, skip_today: bool = True, orig: Optional[dict] = None,
+                            deadline_unix: Optional[float] = None) -> dict:
         """After a smart-wake buzz: when the sleeper is up, today's deadline ring is skipped;
-        still asleep, it stays armed as the backstop."""
+        still asleep, it stays armed as the backstop. (``deadline_unix`` is accepted for
+        parity with the cloud client: the held alarm already carries its real moment.)"""
         a = self._alarm or (dict(orig) if orig and orig.get("at") else None)
         if a and not self._alarm:
             self._alarm = a

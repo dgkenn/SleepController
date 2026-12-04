@@ -49,12 +49,12 @@ def test_set_therapy_only_fires_on_change(monkeypatch):
     calls = []
     monkeypatch.setattr(hue, "set_power", lambda ip, tok, ids, on: (calls.append(on) or True))
     d = hue.HueDawnDriver("1.2.3.4", "tok", [], "lights", therapy_ids=["9"])
-    d.set_therapy(False)         # no-op: already implicitly off (None != False -> one push)
-    d.set_therapy(False)         # unchanged -> skipped
+    d.set_therapy(False)         # unknown state: never switch off a lamp we did not turn on
+    d.set_therapy(False)         # still not ours -> skipped
     d.set_therapy(True)          # change -> push
     d.set_therapy(True)          # unchanged -> skipped
-    d.set_therapy(False)         # change -> push
-    assert calls == [False, True, False]
+    d.set_therapy(False)         # ours, change -> push
+    assert calls == [True, False]
 
 
 def test_set_level_noop_without_sunrise_targets(monkeypatch):

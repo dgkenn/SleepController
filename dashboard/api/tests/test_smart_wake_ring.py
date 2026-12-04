@@ -112,8 +112,10 @@ def test_a_restart_mid_ring_still_restores_from_the_stored_copy():
     now = datetime.now()
     _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=20)),
                           SimpleNamespace(presence=True), now))
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=2)))
     d2 = LiveDashboardDaemon(AppConfig.default(), d.client, d.repo, dry_run=False, verbose=False)
-    _run(d2._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=3)))
+    # Out of bed since +2 min (persisted with the ring): up for good at +5, after a restart.
+    _run(d2._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=5)))
     assert calls[-1] == ("restore", True, "06:00:00")
 
 
@@ -210,10 +212,11 @@ def test_im_awake_stops_the_ring_and_skips_the_backstop():
 
 
 
-def test_a_late_ring_is_back_in_place_a_minute_before_the_deadline():
+def test_a_late_ring_is_back_in_place_well_before_the_deadline():
     """Rung 8 min before the deadline and dismissed in bed: the original alarm must be back
     before the deadline, or the guaranteed deadline ring is lost (the restore after the 12-min
-    hold saw the deadline as past and skipped to tomorrow)."""
+    hold saw the deadline as past and skipped to tomorrow). Back at least 150 s before it:
+    aimed at "a minute before", ~61 s ticks put it back with under 45 s to go."""
     d, calls = _daemon()
     now = datetime.now()
     deadline = now + timedelta(minutes=8)
@@ -221,10 +224,10 @@ def test_a_late_ring_is_back_in_place_a_minute_before_the_deadline():
     st = d._pod_ring_state()
     assert abs(st["deadline_unix"] - deadline.timestamp()) < 2
     fire = st["fire_unix"]
-    before = datetime.fromtimestamp(deadline.timestamp() - 90)
+    before = datetime.fromtimestamp(deadline.timestamp() - 200)
     _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), before))
     assert calls[-1][0] == "ring"                       # not yet
-    at = datetime.fromtimestamp(deadline.timestamp() - 55)
+    at = datetime.fromtimestamp(deadline.timestamp() - 145)
     _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), at))
     assert calls[-1] == ("restore", False, "06:00:00")   # back, armed, before the deadline
     assert fire < deadline.timestamp()
@@ -259,6 +262,7 @@ def test_a_failed_ring_still_gets_the_alarm_put_back():
                           SimpleNamespace(presence=True), now))
     assert d._pod_ring_state()["failed"] is True
     _run(d._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=2)))
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=5)))
     assert calls[-1] == ("restore", True, "06:00:00")
 
 
@@ -309,3 +313,126 @@ def test_outside_a_night_the_app_still_sets_manual():
     bridge.enqueue_command(d.repo.conn, "nudge_temp", {"delta_f": 1.0})
     _run(d._apply_commands())
     assert d.mode == "manual"
+
+
+def test_a_late_ring_is_never_put_back_too_close_to_the_deadline():
+    """Bug 5: with ~61 s control ticks, "back a minute before the deadline" landed with under
+    45 s left (or after the deadline) for most late rings, losing the deadline's backstop.
+    Every ring started is put back at least 45 s before the deadline."""
+    deadline = datetime.now().replace(microsecond=0) + timedelta(minutes=30)
+    clock = {}
+
+    async def ring_now(power):                   # the Pod's rule: next whole minute >= 45 s on
+        fire = (clock["t"] + timedelta(seconds=45)).replace(second=0) + timedelta(minutes=1)
+        calls.append(("ring", power))
+        return {"fire": fire.isoformat(), "fire_unix": fire.timestamp(),
+                "orig": {"id": "a1", "time": "06:00:00"}}
+    for start_s in range(0, 900, 37):
+        for period in (60.5, 61.0, 62.0, 63.0):
+            d, calls = _daemon()
+            d.client.ring_now = ring_now
+            t = deadline - timedelta(minutes=16) + timedelta(seconds=start_s)
+            while t < deadline + timedelta(minutes=3):
+                clock["t"] = t
+                _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True),
+                                      t))
+                if calls and calls[-1][0] == "restore":
+                    break
+                t += timedelta(seconds=period)
+            if not calls:
+                continue                                 # too close: the deadline rings alone
+            assert calls[-1][0] == "restore", (start_s, period, calls)
+            assert (deadline - t).total_seconds() >= 45, (start_s, period, t)
+
+
+def test_a_put_back_that_would_land_too_late_rings_again_instead():
+    """A restore delayed to the last seconds before the deadline (a failed put-back, a slow
+    tick) cannot be relied on: the bed is rung again so the deadline still buzzes."""
+    d, calls = _daemon()
+    now = datetime.now()
+    deadline = now + timedelta(minutes=10)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    late = deadline - timedelta(seconds=20)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), late))
+    assert calls == [("ring", 100), ("ring", 100)]           # rung again, not put back
+    assert d._pod_ring_state()["rerung"] is True
+    assert d._pod_ring_state()["orig"]["time"] == "06:00:00"  # the original still on record
+    after = deadline + timedelta(minutes=d.POD_RING_HOLD_MIN + 1)
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True), after))
+    assert calls[-1] == ("restore", False, "06:00:00")
+
+
+def test_the_put_back_is_judged_against_the_real_deadline():
+    """Bug 14: the client is told the deadline's real moment, so a ring across midnight skips
+    the right ring."""
+    d, calls = _daemon()
+    seen = {}
+
+    async def restore_alarm(skip_today=True, orig=None, deadline_unix=None):
+        seen["deadline_unix"] = deadline_unix
+        calls.append(("restore", skip_today, (orig or {}).get("time")))
+        return {"time": "06:00:00", "skip_next": skip_today}
+    d.client.restore_alarm = restore_alarm
+    now = datetime.now()
+    deadline = now + timedelta(minutes=20)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    d._pod_ring_awake = True
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True), now + timedelta(minutes=3)))
+    assert calls[-1][0] == "restore"
+    assert abs(seen["deadline_unix"] - deadline.timestamp()) < 2
+
+
+def test_a_single_absent_reading_does_not_skip_the_backstop():
+    """Bug 3 (the ring's half): one presence=False reading during a ring is not "up"."""
+    d, calls = _daemon()
+    now = datetime.now()
+    deadline = now + timedelta(minutes=25)
+    _run(d._tend_pod_ring(_decision(True, deadline), SimpleNamespace(presence=True), now))
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=False), now + timedelta(minutes=3)))
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True), now + timedelta(minutes=4)))
+    assert calls == [("ring", 100)]                          # not put back on the glitch
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True),
+                          now + timedelta(minutes=d.POD_RING_HOLD_MIN + 2)))
+    assert calls[-1] == ("restore", False, "06:00:00")       # deadline still armed
+
+
+def test_im_awake_is_only_honoured_while_a_ring_is_out():
+    """Bug 4: "I'm awake" with nothing ringing left a flag that stood down the next ring."""
+    d, calls = _daemon()
+    bridge.enqueue_command(d.repo.conn, "woke_up", {})
+    _run(d._apply_commands())
+    assert not getattr(d, "_pod_ring_awake", False)
+    d._pod_ring_awake = True                     # even if it were left set...
+    now = datetime.now()
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True), now))
+    assert d._pod_ring_awake is False            # ...nothing ringing clears it
+    d.wake = {"wake_time": "06:00", "vibration_power": 100}
+    _run(d._tend_pod_ring(_decision(True, now + timedelta(minutes=20)),
+                          SimpleNamespace(presence=True), now))
+    _run(d._tend_pod_ring(None, SimpleNamespace(presence=True), now + timedelta(minutes=2)))
+    assert calls == [("ring", 100)]              # a fresh ring is not stood down
+
+
+def _queued_payload(command_id):
+    import json as _json
+    row = get_repo().conn.execute("SELECT payload FROM commands WHERE id=?",
+                                  (command_id,)).fetchone()
+    return _json.loads(row[0])
+
+
+def test_wake_body_validates_the_time_and_clamps_window_and_strength(auth_client):
+    """Bugs 8/9 at the API: a malformed time is a 422 (it used to be queued and then wiped the
+    armed alarm); the window is clamped to 10-60 min and the strength to 0-100."""
+    for bad in ("7:00 AM", "24:00", "garbage", "07:60", "7"):
+        r = auth_client.post("/tonight/wake", json={"wake_time": bad})
+        assert r.status_code == 422, bad
+    r = auth_client.post("/tonight/wake", json={"wake_time": "07:00:00", "window_min": 900,
+                                                "vibration_power": 150})
+    assert r.status_code == 200
+    p = _queued_payload(r.json()["command_id"])
+    assert p["wake_time"] == "07:00" and p["window_min"] == 60 and p["vibration_power"] == 100
+    r = auth_client.post("/tonight/wake", json={"wake_time": "6:05", "window_min": -5,
+                                                "vibration_power": -3})
+    assert r.status_code == 200
+    p = _queued_payload(r.json()["command_id"])
+    assert p["wake_time"] == "06:05" and p["window_min"] is None and p["vibration_power"] == 0

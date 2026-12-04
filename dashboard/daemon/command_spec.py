@@ -161,9 +161,66 @@ def apply_clear_wake(state) -> None:
     state.context.is_short_sleep_day = None
 
 
+#: Bounds on a set_wake payload. A window of 900 min armed a 07:00 wake to buzz at 01:00, and a
+#: strength of 150 went to the Pod as is.
+WAKE_WINDOW_MIN, WAKE_WINDOW_MAX = 10, 60
+WAKE_POWER_MIN, WAKE_POWER_MAX = 0, 100
+
+
+def normalize_wake_time(value) -> Optional[str]:
+    """``HH:MM`` (or ``HH:MM:SS``, seconds dropped) -> ``"HH:MM"``; anything else -> None."""
+    try:
+        parts = str(value).strip().split(":")
+        if len(parts) not in (2, 3) or not all(p.isdigit() and len(p) <= 2 for p in parts):
+            return None
+        hh, mm = int(parts[0]), int(parts[1])
+        ss = int(parts[2]) if len(parts) == 3 else 0
+        if not (0 <= hh < 24 and 0 <= mm < 60 and 0 <= ss < 60):
+            return None
+        return f"{hh:02d}:{mm:02d}"
+    except Exception:
+        return None
+
+
+def clamp_wake_window(value) -> Optional[int]:
+    """An explicit smart-wake window clamped to 10-60 min; None/0/negative/garbage = Auto."""
+    try:
+        v = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    return max(WAKE_WINDOW_MIN, min(WAKE_WINDOW_MAX, v))
+
+
+def clamp_wake_power(value) -> Optional[int]:
+    """A vibration strength clamped to 0-100; None/garbage = not given (the default applies)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        v = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return max(WAKE_POWER_MIN, min(WAKE_POWER_MAX, v))
+
+
+def sanitize_wake_payload(payload: dict) -> dict:
+    """A ``set_wake`` payload with its time normalized (None when malformed) and its window
+    and strength clamped. The API validates too; the daemon must not trust the queue."""
+    p = dict(payload or {})
+    p["wake_time"] = normalize_wake_time(p.get("wake_time"))
+    p["window_min"] = clamp_wake_window(p.get("window_min"))
+    p["vibration_power"] = clamp_wake_power(p.get("vibration_power"))
+    return p
+
+
 def build_wake_dict(cfg, payload: dict) -> dict:
     """The plain ``wake`` dict both daemons build from a ``set_wake`` payload, defaulting
-    window/vibration from ``cfg.tunables`` when the picker didn't send an explicit value."""
+    window/vibration from ``cfg.tunables`` when the picker didn't send an explicit value.
+    Window and strength are clamped (10-60 min, 0-100)."""
+    payload = dict(payload or {})
+    payload["window_min"] = clamp_wake_window(payload.get("window_min"))
+    payload["vibration_power"] = clamp_wake_power(payload.get("vibration_power"))
     return {
         "wake_time": payload.get("wake_time"),
         "window_min": payload.get("window_min") or cfg.tunables.wake_window_min,

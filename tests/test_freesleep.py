@@ -155,3 +155,15 @@ def test_smart_wake_buzzes_now_and_skips_the_deadline_only_when_up():
     # after a restart: the held alarm comes back from the persisted copy
     d = Fake()
     assert run(d.restore_alarm(skip_today=True, orig=res["orig"]))["skip_next"] is True
+
+
+def test_a_cleared_wake_drops_the_held_alarm():
+    """Bug 6 (free-sleep): the deadline alarm lives only in this client and fires from update();
+    clearing the wake on the dashboard left it here, and the bed still vibrated at 07:00."""
+    c = Fake()
+    run = lambda coro: asyncio.new_event_loop().run_until_complete(coro)  # noqa: E731
+    at = datetime.now() - timedelta(seconds=30)            # due now
+    run(c.set_wake_alarm(SimpleNamespace(time=at, vibration_power=60)))
+    assert run(c.cancel_wake_alarm(at.timestamp()))["cancelled"] is True
+    run(c._maybe_fire_alarm())
+    assert not [x for x in c.calls if x[1] == "/api/alarm"]

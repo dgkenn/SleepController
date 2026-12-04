@@ -65,8 +65,44 @@ def test_stale_data_falls_back_to_stage_only():
 def test_backs_off_once_user_is_up():
     o = WakeOrchestrator(WakeConfig())
     now = WAKE - timedelta(minutes=10)
-    a = o.evaluate(now, _f(SleepStage.AWAKE, now, movement=0.6, presence=False), [], WAKE)
+    first = o.evaluate(now, _f(SleepStage.AWAKE, now, movement=0.6, presence=False), [], WAKE)
+    assert first.phase != "done"          # one out-of-bed reading is not yet "up"
+    later = now + timedelta(minutes=3)
+    a = o.evaluate(later, _f(SleepStage.AWAKE, later, movement=0.6, presence=False), [], WAKE)
     assert a.should_wake is True and a.vibration_power == 0 and a.phase == "done"
+
+
+def test_one_out_of_bed_glitch_does_not_confirm_the_wake():
+    """A single presence=False reading mid-wake (a Pod glitch, a roll to the edge) used to
+    confirm the wake on the spot: the ring stood down and the deadline backstop was skipped
+    while the sleeper lay asleep in bed."""
+    o = WakeOrchestrator(WakeConfig(window_min=30, wait_for_surfacing=False))
+    t = WAKE - timedelta(minutes=20)
+    assert o.evaluate(t, _f(SleepStage.LIGHT, t), [], WAKE).should_wake is True
+    t += timedelta(minutes=1)
+    glitch = o.evaluate(t, _f(SleepStage.LIGHT, t, presence=False), [], WAKE)
+    assert glitch.phase not in ("post_wake", "done")
+    for _ in range(5):                    # back in bed, asleep: still being woken
+        t += timedelta(minutes=1)
+        a = o.evaluate(t, _f(SleepStage.LIGHT, t), [], WAKE)
+        assert a.phase not in ("post_wake", "done") and a.vibration_power > 0
+
+
+def test_a_new_wake_time_starts_a_new_wake():
+    """Confirmed up early for 07:00, then a new alarm (07:45) is set: its wake starts from
+    scratch. The old confirmation used to carry over, so the new alarm lit the room at its
+    dawn while the sleeper was asleep and never rang."""
+    o = WakeOrchestrator(WakeConfig(window_min=30, confirm_ticks=1))
+    t = WAKE - timedelta(minutes=15)
+    o.evaluate(t, _f(SleepStage.AWAKE, t, movement=0.6), [], WAKE)
+    assert o.evaluate(t + timedelta(minutes=1), _f(SleepStage.AWAKE, t, movement=0.6), [],
+                      WAKE).phase in ("post_wake", "done")
+    new = WAKE + timedelta(minutes=45)
+    t = new - timedelta(minutes=10)
+    a = o.evaluate(t, _f(SleepStage.DEEP, t), [], new)
+    assert a.phase not in ("post_wake", "done")
+    fire = o.evaluate(new, _f(SleepStage.DEEP, new), [], new)
+    assert fire.phase == "fire" and fire.vibration_power > 0
 
 
 def test_last_resort_engages_when_still_deep_near_deadline():

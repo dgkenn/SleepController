@@ -239,12 +239,49 @@ class ModeBody(BaseModel):
     mode: str  # auto | manual | view
 
 
+_WAKE_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$")
+
+
 class WakeBody(BaseModel):
+    """A wake time is ``HH:MM`` (``HH:MM:SS`` accepted, seconds dropped); anything else is a 422.
+    "7:00 AM", "24:00" or "garbage" used to be queued, and the daemon then dropped the alarm
+    already armed. The smart window is clamped to 10-60 min (0/None = Auto; 900 armed a buzz at
+    01:00 for a 07:00 alarm) and the strength to 0-100."""
     wake_time: str  # HH:MM
     window_min: int | None = None
     vibration_power: int | None = None   # 0=off, 20 low, 50 med, 100 high
     thermal_level: int | None = None     # thermal nudge intensity for wake ramp
     night_type: str | None = None        # work | recovery | normal | auto
+
+    @field_validator("wake_time", mode="before")
+    @classmethod
+    def _wake_time_hhmm(cls, v):
+        m = _WAKE_TIME_RE.match(str(v).strip()) if isinstance(v, str) else None
+        if not m:
+            raise ValueError("wake_time must be HH:MM (24-hour)")
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+    @field_validator("window_min", mode="before")
+    @classmethod
+    def _window_clamped(cls, v):
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            n = int(float(v))
+        except (TypeError, ValueError):
+            raise ValueError("window_min must be a number of minutes")
+        return None if n <= 0 else max(10, min(60, n))
+
+    @field_validator("vibration_power", mode="before")
+    @classmethod
+    def _power_clamped(cls, v):
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            n = int(float(v))
+        except (TypeError, ValueError):
+            raise ValueError("vibration_power must be 0-100")
+        return max(0, min(100, n))
 
 
 class NoteBody(BaseModel):
