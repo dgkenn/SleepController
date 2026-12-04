@@ -1,0 +1,164 @@
+import Foundation
+
+public enum APIError: LocalizedError {
+    case notLoggedIn
+    case unauthorized
+    case unreachable(String)
+    case http(Int, String)
+    case decoding(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notLoggedIn: return "Not signed in."
+        case .unauthorized: return "Your sign-in expired. Sign in again."
+        case .unreachable(let why): return "Can't reach the bed's computer (\(why))."
+        case .http(let code, let body): return "The bed's computer said \(code): \(body)"
+        case .decoding(let why): return "Unexpected reply (\(why))."
+        }
+    }
+}
+
+/// The box's REST API (dashboard/api/app/main.py). Tries the address that worked last, then
+/// the home-network address, then the remote one. Auth: the dashboard login's bearer token.
+public final class APIClient: @unchecked Sendable {
+    public static let shared = APIClient()
+    public let store: Store
+    private let session: URLSession
+
+    public init(store: Store = .shared) {
+        self.store = store
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 20
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: cfg)
+    }
+
+    private func orderedBases() -> [URL] {
+        var bases = store.baseURLs
+        if let last = store.lastGoodURL, let i = bases.firstIndex(where: { $0.absoluteString == last }) {
+            bases.insert(bases.remove(at: i), at: 0)
+        }
+        return bases
+    }
+
+    /// One request against each address in turn until one answers (any HTTP reply counts).
+    @discardableResult
+    public func request(_ method: String, _ path: String, json: [String: Any]? = nil,
+                        auth: Bool = true) async throws -> Data {
+        let token = store.token
+        if auth && (token ?? "").isEmpty { throw APIError.notLoggedIn }
+        let bases = orderedBases()
+        if bases.isEmpty { throw APIError.unreachable("no address set") }
+        var lastError = "no answer"
+        for base in bases {
+            guard let url = URL(string: base.absoluteString + path) else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let token, auth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            if let json {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: json)
+            }
+            do {
+                let (data, resp) = try await session.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                store.lastGoodURL = base.absoluteString
+                if code == 401 { throw APIError.unauthorized }
+                guard (200..<300).contains(code) else {
+                    let body = String(data: data.prefix(300), encoding: .utf8) ?? ""
+                    throw APIError.http(code, body)
+                }
+                return data
+            } catch let e as APIError {
+                throw e
+            } catch {
+                lastError = (error as NSError).localizedDescription
+                continue
+            }
+        }
+        throw APIError.unreachable(lastError)
+    }
+
+    public func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+        do { return try JSON.decoder.decode(type, from: data) } catch {
+            throw APIError.decoding(String(describing: error).prefix(120).description)
+        }
+    }
+
+    // MARK: endpoints
+
+    public func login(username: String, password: String) async throws {
+        let data = try await request("POST", "/auth/login",
+                                     json: ["username": username, "password": password,
+                                            "remember": true], auth: false)
+        let r = try decode(LoginResponse.self, data)
+        store.token = r.token
+        store.username = username
+    }
+
+    public func status() async throws -> BedStatus {
+        let s = try decode(BedStatus.self, try await request("GET", "/status"))
+        store.lastStatus = s
+        return s
+    }
+
+    public func nudge(deltaF: Double) async throws {
+        try await request("POST", "/tonight/temp/nudge",
+                          json: ["delta_f": (deltaF * 100).rounded() / 100])
+    }
+
+    public func setTemp(_ f: Double) async throws {
+        try await request("POST", "/tonight/temp", json: ["target_f": (f * 10).rounded() / 10])
+    }
+
+    /// One Eight Sleep dial step (+1 / -1) from where the bed is heading.
+    public func dialStep(_ steps: Int, fromLevel level: Double) async throws {
+        let delta = Dial.stepDeltaF(fromLevel: level, steps: steps)
+        guard abs(delta) > 0.01 else { return }
+        try await nudge(deltaF: max(-20, min(20, delta)))
+    }
+
+    public func setMode(_ mode: String) async throws {
+        try await request("POST", "/tonight/mode", json: ["mode": mode])
+    }
+
+    public func setWake(time: String, windowMin: Int?, vibrationPower: Int?) async throws {
+        var body: [String: Any] = ["wake_time": time]
+        if let w = windowMin { body["window_min"] = w }
+        if let p = vibrationPower { body["vibration_power"] = p }
+        try await request("POST", "/tonight/wake", json: body)
+    }
+
+    public func clearWake() async throws { try await request("DELETE", "/tonight/wake") }
+    public func induce() async throws { try await request("POST", "/tonight/induce") }
+    public func endSession() async throws { try await request("POST", "/tonight/session/end") }
+    public func wakeUp() async throws { try await request("POST", "/tonight/wake-up") }
+
+    public func snooze(minutes: Int? = nil) async throws {
+        var body: [String: Any] = [:]
+        if let m = minutes { body["minutes"] = max(1, min(30, m)) }
+        try await request("POST", "/tonight/snooze", json: body)
+    }
+
+    public func power(_ on: Bool) async throws {
+        try await request("POST", on ? "/control/power-on" : "/control/power-off")
+    }
+
+    /// Health samples in the Shortcuts format (`app/apple_health.py: ingest_shortcut`).
+    @discardableResult
+    public func ingestHealth(kind: String, starts: [String], ends: [String]?, values: [String],
+                             source: String) async throws -> IngestResult {
+        var body: [String: Any] = ["kind": kind, "start": starts, "value": values,
+                                   "source": Array(repeating: source, count: starts.count)]
+        if let ends { body["end"] = ends }
+        return try decode(IngestResult.self, try await request("POST", "/apple/shortcut", json: body))
+    }
+
+    /// One live heart-rate reading, the Health Data Server protocol (`PUT /hds`).
+    public func sendHeartRate(_ bpm: Double) async throws {
+        try await request("PUT", "/hds", json: ["data": "heartRate:\(Int(bpm.rounded()))"])
+    }
+}

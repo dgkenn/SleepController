@@ -1,0 +1,67 @@
+import SwiftUI
+import WatchConnectivity
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var local = Store.shared.localURL
+    @State private var remote = Store.shared.remoteURL
+    @State private var dashboard = Store.shared.defaults.string(forKey: "dashboardURL") ?? ""
+    @State private var notifications: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Home address", text: $local)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("Away address (optional)", text: $remote)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("Dashboard page (optional)", text: $dashboard)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    Button("Save addresses") {
+                        Store.shared.localURL = local
+                        Store.shared.remoteURL = remote
+                        Store.shared.defaults.set(dashboard, forKey: "dashboardURL")
+                        WatchBridge.shared.pushConfig()
+                        Task { await model.refresh() }
+                    }
+                } header: {
+                    Text("The bed's computer")
+                } footer: {
+                    Text("Home: \(Store.defaultLocalURL). Away: your Tailscale address ending in /sleep. The app tries the one that worked last first.")
+                }
+                Section("Alarm on this phone") {
+                    Button("Allow notifications") {
+                        Task {
+                            let ok = await AlarmNotifications.shared.requestPermission()
+                            notifications = ok ? "Allowed." : "Not allowed: turn them on in Settings > Notifications > SleepCtl."
+                            if let s = model.status { AlarmNotifications.shared.sync(with: s) }
+                        }
+                    }
+                    if let n = notifications { Text(n).font(.footnote) }
+                    Text("The phone shows its own alarm at your wake time, with Snooze and I'm awake buttons that work from the lock screen.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Apple Watch") {
+                    LabeledContent("Watch app", value: watchState)
+                    Button("Send settings to the Watch") { WatchBridge.shared.pushConfig() }
+                }
+                Section("Account") {
+                    LabeledContent("Signed in as", value: Store.shared.username ?? "—")
+                    Button("Sign out", role: .destructive) { model.logout() }
+                }
+            }
+            .navigationTitle("Settings")
+        }
+    }
+
+    private var watchState: String {
+        guard WCSession.isSupported() else { return "not supported" }
+        let s = WCSession.default
+        if !s.isPaired { return "no Watch paired" }
+        return s.isWatchAppInstalled ? "installed" : "not installed"
+    }
+}

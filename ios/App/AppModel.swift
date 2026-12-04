@@ -1,0 +1,124 @@
+import Foundation
+import Observation
+import WidgetKit
+
+/// The app's live state: the bed's status, polled every few seconds while the app is open, and
+/// every action the screens can take. Actions refresh the status right after, and push the new
+/// state to the widget, the Watch and the alarm notifications.
+@MainActor
+@Observable
+final class AppModel {
+    var status: BedStatus? = Store.shared.lastStatus
+    var error: String?
+    var busy: String?
+    var loggedIn: Bool = !(Store.shared.token ?? "").isEmpty
+    var lastUpdated: Date? = Store.shared.lastStatusAt
+
+    private let api = APIClient.shared
+    private var pollTask: Task<Void, Never>?
+
+    func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+    }
+
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    func refresh() async {
+        guard loggedIn else { return }
+        do {
+            let s = try await api.status()
+            let changedWake = s.wake != status?.wake || s.wakeAlert != status?.wakeAlert
+            status = s
+            lastUpdated = Date()
+            error = nil
+            if changedWake { AlarmNotifications.shared.sync(with: s) }
+            WatchBridge.shared.push(status: s)
+            WidgetCenter.shared.reloadAllTimelines()
+        } catch APIError.unauthorized {
+            logout()
+            error = APIError.unauthorized.errorDescription
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func login(username: String, password: String) async {
+        busy = "login"
+        defer { busy = nil }
+        do {
+            try await api.login(username: username, password: password)
+            loggedIn = true
+            error = nil
+            WatchBridge.shared.pushConfig()
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func logout() {
+        Store.shared.token = nil
+        loggedIn = false
+        stopPolling()
+        WatchBridge.shared.pushConfig()
+    }
+
+    /// Run an action, show its error, then refresh.
+    func run(_ name: String, _ action: @escaping () async throws -> Void) async {
+        busy = name
+        defer { busy = nil }
+        do {
+            try await action()
+            error = nil
+            try? await Task.sleep(nanoseconds: 1_200_000_000)   // the daemon applies within ~1 s
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: actions
+
+    func dialStep(_ steps: Int) async {
+        let level = status?.headingLevel ?? -40
+        await run("dial") { try await self.api.dialStep(steps, fromLevel: level) }
+    }
+
+    func setMode(_ mode: String) async { await run("mode") { try await self.api.setMode(mode) } }
+
+    func setPower(_ on: Bool) async { await run("power") { try await self.api.power(on) } }
+
+    func snooze(minutes: Int? = nil) async {
+        await run("snooze") { try await self.api.snooze(minutes: minutes) }
+        AlarmNotifications.shared.snoozed(minutes: minutes ?? status?.wakeAlert?.snoozeMin ?? 9)
+    }
+
+    func wakeUp() async {
+        await run("wake") { try await self.api.wakeUp() }
+        AlarmNotifications.shared.cancelAll()
+    }
+
+    func induce() async { await run("induce") { try await self.api.induce() } }
+    func endSession() async { await run("end") { try await self.api.endSession() } }
+
+    func setWake(time: String, windowMin: Int?, vibrationPower: Int?) async {
+        await run("setWake") {
+            try await self.api.setWake(time: time, windowMin: windowMin,
+                                       vibrationPower: vibrationPower)
+        }
+    }
+
+    func clearWake() async {
+        await run("clearWake") { try await self.api.clearWake() }
+        AlarmNotifications.shared.cancelAll()
+    }
+}

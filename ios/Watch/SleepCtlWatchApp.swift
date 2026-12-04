@@ -1,0 +1,147 @@
+import SwiftUI
+
+@main
+struct SleepCtlWatchApp: App {
+    @State private var model = WatchModel()
+    @State private var heart = HeartStreamer()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            WatchHomeView()
+                .environment(model)
+                .environment(heart)
+                .onAppear { model.activate() }
+        }
+        .onChange(of: phase) { _, now in
+            if now == .active { model.start() } else { model.stop() }
+        }
+    }
+}
+
+struct WatchHomeView: View {
+    @Environment(WatchModel.self) private var model
+    @Environment(HeartStreamer.self) private var heart
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 10) {
+                    if !model.configured {
+                        Text("Open SleepCtl on your iPhone and sign in; it sends the settings here.")
+                            .font(.footnote).multilineTextAlignment(.center)
+                    }
+                    if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {
+                        WatchSnooze(alert: a)
+                    }
+                    WatchDial()
+                    WatchSleepControls()
+                    if let e = model.error ?? heart.error {
+                        Text(e).font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+            }
+            .navigationTitle("Bed")
+        }
+    }
+}
+
+struct WatchSnooze: View {
+    @Environment(WatchModel.self) private var model
+    let alert: WakeAlert
+    var body: some View {
+        VStack(spacing: 6) {
+            if let u = alert.snoozedUntil, let d = Self.parse(u) {
+                Text("Snoozed to \(d.formatted(date: .omitted, time: .shortened))").font(.footnote)
+            }
+            Button("Snooze \(alert.snoozeMin ?? 9) min") { Task { await model.snooze() } }
+                .tint(.gray)
+            Button("I'm awake") { Task { await model.wakeUp() } }
+                .tint(.orange)
+        }
+        .disabled(model.busy)
+    }
+
+    static func parse(_ s: String) -> Date? {
+        let l = DateFormatter()
+        l.locale = Locale(identifier: "en_US_POSIX")
+        for f in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss"] {
+            l.dateFormat = f
+            if let d = l.date(from: s) { return d }
+        }
+        return ISO8601DateFormatter().date(from: s)
+    }
+}
+
+struct WatchDial: View {
+    @Environment(WatchModel.self) private var model
+    var body: some View {
+        let s = model.status
+        let on = s?.powerOn ?? true
+        let canChange = on && (s?.mode ?? "auto") != "view" && !model.busy
+        VStack(spacing: 4) {
+            HStack {
+                Button { Task { await model.dialStep(-1) } } label: { Image(systemName: "minus") }
+                    .disabled(!canChange)
+                Text(on ? dialText(s?.headingLevel) : "Off")
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .frame(minWidth: 70)
+                Button { Task { await model.dialStep(1) } } label: { Image(systemName: "plus") }
+                    .disabled(!canChange)
+            }
+            if let b = s?.bedNow, on {
+                Text("now \(dialText(b.nowLevel)) · \(b.trend ?? "")")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if let f = s?.room?.f {
+                Text("Room \(Int(f.rounded()))°F").font(.caption2).foregroundStyle(.secondary)
+            }
+            if let w = s?.wake?.wakeTime {
+                Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func dialText(_ level: Double?) -> String {
+        guard let level else { return "--" }
+        return Dial.format(Dial.dial(level: level))
+    }
+}
+
+/// Bedtime on the wrist: start the fall-asleep program and the overnight heart-rate stream
+/// (what HDS did), or end the night.
+struct WatchSleepControls: View {
+    @Environment(WatchModel.self) private var model
+    @Environment(HeartStreamer.self) private var heart
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if heart.running {
+                Text("Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? ""))
+                    .font(.caption2)
+                Button("Stop heart rate") { Task { await heart.stop() } }.tint(.gray)
+            } else {
+                Button("Going to sleep") {
+                    Task {
+                        await heart.start()
+                        if !(model.status?.isSessionRunning ?? false) { await model.induce() }
+                    }
+                }
+                .tint(.indigo)
+                Text("Starts the fall-asleep program and sends your heart rate to the bed all night.")
+                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            if model.status?.isSessionRunning ?? false {
+                Button("I'm awake") {
+                    Task {
+                        await model.wakeUp()
+                        await heart.stop()
+                    }
+                }
+                .tint(.orange)
+            }
+        }
+        .disabled(model.busy)
+    }
+}

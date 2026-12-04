@@ -1,0 +1,153 @@
+# XcodeGen spec: the ONLY source of the Xcode project. `xcodegen generate` (CI does it) writes
+# SleepCtl.xcodeproj, which is git-ignored and must never be edited by hand (ios/CLAUDE.md).
+name: SleepCtl
+options:
+  bundleIdPrefix: com.dgkenn
+  deploymentTarget:
+    iOS: "17.0"
+    watchOS: "10.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Signed by the owner in Sideloadly with a free Apple ID; CI builds unsigned.
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  SleepCtl:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: SleepCtl
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSHealthShareUsageDescription: >-
+          SleepCtl sends your sleep stages, heart rate, HRV, breathing rate, blood oxygen and
+          wrist temperature to your own bed controller at home, so it can learn how you sleep.
+        NSHealthUpdateUsageDescription: SleepCtl does not write to Health.
+        NSLocalNetworkUsageDescription: >-
+          SleepCtl talks to your bed controller on your home network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIBackgroundModes: [fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.dgkenn.sleepctl.refresh
+        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+    entitlements:
+      path: App/SleepCtl.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+        com.apple.developer.healthkit.background-delivery: true
+        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+    dependencies:
+      - target: SleepCtlWidgets
+      - target: SleepCtlWatch
+        copy:
+          destination: productsDirectory
+          subpath: $(CONTENTS_FOLDER_PATH)/Watch
+
+  SleepCtlWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: SleepCtl
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+    entitlements:
+      path: Widgets/SleepCtlWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+
+  SleepCtlWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Watch
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl.watchkitapp
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: SleepCtl
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.dgkenn.sleepctl
+        WKBackgroundModes: [workout-processing]
+        NSHealthShareUsageDescription: >-
+          SleepCtl streams your heart rate to your bed controller overnight so it can see when
+          you fall asleep and steer the bed.
+        NSHealthUpdateUsageDescription: >-
+          SleepCtl records an overnight session so the Watch keeps measuring your heart rate.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Watch/SleepCtlWatch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+
+  SleepCtlKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  SleepCtl:
+    build:
+      targets:
+        SleepCtl: all
+  SleepCtlKitTests:
+    build:
+      targets:
+        SleepCtlKitTests: all
+    test:
+      targets: [SleepCtlKitTests]

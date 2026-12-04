@@ -1,0 +1,78 @@
+# SleepCtl for iPhone + Apple Watch (read this first)
+
+Native client for the SleepController box. The box (Windows PC, `dashboard/api`) stays the
+brain and the store; the app is a remote control, an alarm with real buttons, a Health uploader,
+a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. Install:
+`docs/ios/INSTALL.md`.
+
+## Hard rules (negative rules work best — follow them exactly)
+
+- **Never create or edit `.pbxproj` / `.xcodeproj`.** The project is generated from
+  `ios/project.yml` by XcodeGen (in CI). A hook blocks it anyway. Add files by putting them in
+  the right folder; change targets/settings/entitlements/Info.plist keys in `project.yml`.
+- **Never commit `Info.plist` or `.entitlements` files** — XcodeGen writes them from
+  `project.yml` (git-ignored).
+- **Never add a capability a free Apple ID can't sign**: no Push Notifications/APNs, iCloud,
+  In-App Purchase, Sign in with Apple, Associated Domains, Time Sensitive/Critical alerts
+  entitlements. Allowed: HealthKit (+ background delivery), Background Modes, App Groups.
+- **Never put secrets, tokens, the owner's Apple ID, emails, IPs other than the documented
+  default, or the funnel hostname in code.** The repo is PUBLIC. Users type addresses and
+  sign in at runtime; the token lives in the Keychain/App Group.
+- **No Core Data, no Combine for new code, no UIKit views** except where SwiftUI has no
+  equivalent (WKWebView). Use SwiftUI + Observation (`@Observable`) + async/await.
+- **No third-party packages** (no SPM deps): every dependency is one more thing that can break
+  the unsigned CI build.
+- **Never change `dashboard/` API behaviour from here** without the API tests
+  (`pytest dashboard/api/tests`); the web app and the box depend on it.
+- Pinned: **iOS 17.0**, **watchOS 10.0**, Swift 5 language mode, iPhone only (no iPad).
+  Owner's Watch: Apple Watch Ultra (1st gen), watchOS 26.
+
+## Build / verify (there is no Mac)
+
+- Push to the deploy branch with changes under `ios/` → GitHub Actions `iOS app` workflow
+  (`.github/workflows/ios.yml`) runs `ios/scripts/ci_build.sh build` and `... test` on
+  `macos-15`.
+- Read the result without a Mac: `curl -s https://api.github.com/repos/dgkenn/SleepController/commits/<sha>/check-runs`
+  then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
+  annotation, `%0A`-separated). Fix until both jobs are green.
+- The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
+- Every push to the deploy branch also restarts the box's services: don't push while a night
+  session is running (check `/tonight` state first; see the root CLAUDE.md).
+
+## File map (purpose of every file)
+
+```
+ios/
+  project.yml                 XcodeGen spec: targets, bundle IDs, Info.plist keys, entitlements, schemes
+  CLAUDE.md                   this file
+  scripts/ci_build.sh         CI: xcodegen, unsigned device build -> dist/SleepCtl.ipa, simulator tests, error annotations
+  Shared/                     compiled into the app, the widget and the Watch app (Foundation only)
+    Dial.swift                Eight Sleep dial (-10..+10) <-> device level <-> water °F; mirrors sleepctl/controller/calibration.py
+    Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case)
+    Store.swift               box addresses, token (Keychain + App Group copy), last status cache
+    APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
+  App/                        the iPhone app
+    SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
+    AppModel.swift            observable app state; 5 s polling while open; all user actions
+    AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
+    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery)
+    BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
+    WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
+    Assets.xcassets           app icon (PNG generated in CI from dashboard/web/public/icon-512.png)
+    Views/RootView.swift      sign-in gate + tab bar; LoginView
+    Views/HomeView.swift      dial card (+/-, bed now, heading to, room), snooze card, alarm, session buttons
+    Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
+    Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
+    Views/HealthView.swift    Health permission, sync now, last result
+    Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
+    Views/Components.swift    Card, labels, error banner, formatting helpers
+  Widgets/
+    SleepCtlWidgets.swift     lock screen + home screen widget: dial, room, alarm (fetches /status itself)
+  Watch/
+    SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep"
+    WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
+    HeartStreamer.swift       overnight workout session -> heart rate -> PUT /hds (replaces the HDS app)
+    Assets.xcassets           Watch icon
+  Tests/
+    DialTests.swift           dial/level/°F agreement with the box; JSON decoding with missing fields
+```

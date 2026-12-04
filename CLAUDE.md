@@ -51,6 +51,11 @@ project's routes.
 - After any change, verify: `GET http://localhost:8000/health` is ok, port 3000 listens,
   `.run\daemon.heartbeat` < 90 s old, `watchdog.log` shows `SMOKE PASS`, and a fresh health push.
 
+## iPhone / Apple Watch app
+
+`ios/` is the native app (SwiftUI, built on GitHub's Macs, sideloaded from the box). Read
+`ios/CLAUDE.md` before touching it: never edit `.pbxproj`/`.xcodeproj` (XcodeGen spec only).
+
 ## Tests
 
 `pytest tests/` (engine) and `pytest dashboard/api/tests` (API). Run the relevant ones before pushing.

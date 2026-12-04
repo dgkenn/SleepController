@@ -1,0 +1,40 @@
+name: iOS app
+
+# Builds the iPhone app (with its widget and Apple Watch app) on GitHub's Macs, unsigned, as
+# SleepCtl.ipa for Sideloadly, and runs the unit tests. Only runs when ios/ changes.
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned app
+        run: bash ios/scripts/ci_build.sh build
+      - name: Upload SleepCtl.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: SleepCtl-ipa
+          path: ios/dist/SleepCtl.ipa
+          retention-days: 30
+
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests (simulator)
+        run: bash ios/scripts/ci_build.sh test

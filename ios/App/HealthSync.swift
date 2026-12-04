@@ -1,0 +1,144 @@
+import Foundation
+import HealthKit
+
+/// Apple Health -> the box, on its own. Replaces the Shortcuts automation: last night's sleep
+/// stages and the Watch's heart rate, HRV, breathing rate, blood oxygen, resting heart rate and
+/// sleeping wrist temperature are read with anchored queries (only what is new since the last
+/// send) and posted to `/apple/shortcut`, the same endpoint the Shortcut used. HealthKit wakes
+/// the app when new samples land (background delivery), and the app also syncs whenever it
+/// opens and on its background refresh.
+final class HealthSync: @unchecked Sendable {
+    static let shared = HealthSync()
+    private let store = HKHealthStore()
+    private let defaults = Store.shared.defaults
+    private let api = APIClient.shared
+
+    /// (HealthKit type, the box's `kind`, unit for numbers or nil for sleep)
+    private var kinds: [(HKSampleType, String, HKUnit?)] {
+        var out: [(HKSampleType, String, HKUnit?)] = []
+        if let t = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { out.append((t, "sleep", nil)) }
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        let q: [(HKQuantityTypeIdentifier, String, HKUnit)] = [
+            (.heartRate, "heart_rate", bpm),
+            (.heartRateVariabilitySDNN, "hrv", .secondUnit(with: .milli)),
+            (.respiratoryRate, "respiratory_rate", bpm),
+            (.oxygenSaturation, "blood_oxygen", .percent()),
+            (.restingHeartRate, "resting_heart_rate", bpm),
+            (.appleSleepingWristTemperature, "wrist_temperature", .degreeCelsius()),
+        ]
+        for (id, kind, unit) in q {
+            if let t = HKObjectType.quantityType(forIdentifier: id) { out.append((t, kind, unit)) }
+        }
+        return out
+    }
+
+    var available: Bool { HKHealthStore.isHealthDataAvailable() }
+
+    var lastSync: Date? { defaults.object(forKey: "health.lastSync") as? Date }
+    var lastResult: String? { defaults.string(forKey: "health.lastResult") }
+
+    func requestAuthorization() async throws {
+        let read = Set(kinds.map { $0.0 as HKObjectType })
+        try await store.requestAuthorization(toShare: [], read: read)
+    }
+
+    /// Ask HealthKit to wake the app when any of these types gets new samples.
+    func enableBackgroundDelivery() {
+        for (type, _, _) in kinds {
+            let q = HKObserverQuery(sampleType: type, predicate: nil) { [weak self] _, done, err in
+                guard err == nil, let self else { done(); return }
+                Task {
+                    _ = await self.sync(only: type)
+                    done()
+                }
+            }
+            store.execute(q)
+            store.enableBackgroundDelivery(for: type, frequency: .hourly) { _, _ in }
+        }
+    }
+
+    private func anchorKey(_ type: HKSampleType) -> String { "health.anchor.\(type.identifier)" }
+
+    private func loadAnchor(_ type: HKSampleType) -> HKQueryAnchor? {
+        guard let d = defaults.data(forKey: anchorKey(type)) else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: d)
+    }
+
+    private func saveAnchor(_ anchor: HKQueryAnchor?, _ type: HKSampleType) {
+        guard let anchor,
+              let d = try? NSKeyedArchiver.archivedData(withRootObject: anchor,
+                                                        requiringSecureCoding: true) else { return }
+        defaults.set(d, forKey: anchorKey(type))
+    }
+
+    private func newSamples(_ type: HKSampleType) async throws -> ([HKSample], HKQueryAnchor?) {
+        // First run: the last 14 days (the box's sleep-debt window), not all of history.
+        let since = Calendar.current.date(byAdding: .day, value: -14, to: Date())
+        let pred = loadAnchor(type) == nil
+            ? HKQuery.predicateForSamples(withStart: since, end: nil) : nil
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKAnchoredObjectQuery(type: type, predicate: pred, anchor: loadAnchor(type),
+                                          limit: 5000) { _, added, _, anchor, err in
+                if let err { cont.resume(throwing: err) } else {
+                    cont.resume(returning: (added ?? [], anchor))
+                }
+            }
+            store.execute(q)
+        }
+    }
+
+    private static let iso: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// Send everything new. Returns a one-line summary.
+    @discardableResult
+    func sync(only: HKSampleType? = nil) async -> String {
+        guard available else { return "Health is not available on this device." }
+        var sent = 0
+        var problems: [String] = []
+        for (type, kind, unit) in kinds where only == nil || only?.identifier == type.identifier {
+            do {
+                let (samples, anchor) = try await newSamples(type)
+                if !samples.isEmpty {
+                    for chunk in stride(from: 0, to: samples.count, by: 500) {
+                        let part = Array(samples[chunk..<min(chunk + 500, samples.count)])
+                        try await send(part, kind: kind, unit: unit)
+                    }
+                    sent += samples.count
+                }
+                saveAnchor(anchor, type)        // only after the box has them
+            } catch {
+                problems.append("\(kind): \(error.localizedDescription)")
+            }
+        }
+        let summary = problems.isEmpty
+            ? "Sent \(sent) new sample\(sent == 1 ? "" : "s")."
+            : "Sent \(sent); problems: " + problems.prefix(2).joined(separator: "; ")
+        defaults.set(Date(), forKey: "health.lastSync")
+        defaults.set(summary, forKey: "health.lastResult")
+        return summary
+    }
+
+    private func send(_ samples: [HKSample], kind: String, unit: HKUnit?) async throws {
+        var starts: [String] = [], ends: [String] = [], values: [String] = []
+        for s in samples {
+            starts.append(Self.iso.string(from: s.startDate))
+            ends.append(Self.iso.string(from: s.endDate))
+            if let c = s as? HKCategorySample {
+                values.append(String(c.value))          // HKCategoryValueSleepAnalysis raw value
+            } else if let q = s as? HKQuantitySample, let unit {
+                var v = q.quantity.doubleValue(for: unit)
+                if kind == "blood_oxygen" { v *= 100 }  // 0.97 -> 97 %
+                values.append(String(format: "%.3f", v))
+            }
+        }
+        guard values.count == starts.count, !starts.isEmpty else { return }
+        let source = samples.first?.sourceRevision.source.name ?? "Apple Health"
+        try await api.ingestHealth(kind: kind, starts: starts,
+                                   ends: kind == "sleep" ? ends : nil,
+                                   values: values, source: source)
+    }
+}

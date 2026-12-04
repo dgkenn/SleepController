@@ -1,0 +1,124 @@
+import Foundation
+import UserNotifications
+
+/// The wake on the phone, with real buttons: "Snooze" and "I'm awake".
+///
+/// A free developer account gets no push notifications from a server, so the phone schedules
+/// its OWN alarm notification at the armed wake time (and again at the end of each snooze).
+/// The bed's smart wake may ring earlier; this is the phone's backstop and the place the
+/// buttons live. A button press goes straight to the box (`/tonight/snooze`, `/tonight/wake-up`)
+/// without opening the app.
+final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = AlarmNotifications()
+
+    static let category = "SLEEPCTL_WAKE"
+    static let snoozeAction = "SLEEPCTL_SNOOZE"
+    static let awakeAction = "SLEEPCTL_AWAKE"
+    private let wakeID = "sleepctl.wake"
+    private let snoozeID = "sleepctl.snooze"
+
+    private var center: UNUserNotificationCenter { .current() }
+
+    func configure() {
+        center.delegate = self
+        let snooze = UNNotificationAction(identifier: Self.snoozeAction, title: "Snooze",
+                                          options: [])
+        let awake = UNNotificationAction(identifier: Self.awakeAction, title: "I'm awake",
+                                         options: [])
+        let cat = UNNotificationCategory(identifier: Self.category, actions: [snooze, awake],
+                                         intentIdentifiers: [], options: [])
+        center.setNotificationCategories([cat])
+    }
+
+    func requestPermission() async -> Bool {
+        (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
+    private func content(_ title: String, _ body: String) -> UNMutableNotificationContent {
+        let c = UNMutableNotificationContent()
+        c.title = title
+        c.body = body
+        c.sound = .default
+        c.categoryIdentifier = Self.category
+        c.interruptionLevel = .timeSensitive
+        return c
+    }
+
+    /// Keep the phone's alarm in step with the box: armed wake -> one notification at that time;
+    /// snoozed -> one at the snooze's end; nothing armed -> none.
+    func sync(with status: BedStatus) {
+        if let until = status.wakeAlert?.snoozedUntil, let d = Self.parse(until), d > Date() {
+            schedule(id: snoozeID, at: d, title: "Snooze is over",
+                     body: "Time to get up. Snooze again or tell the bed you're awake.")
+            return
+        }
+        center.removePendingNotificationRequests(withIdentifiers: [snoozeID])
+        guard let w = status.wake, (w.vibrationPower ?? 50) > 0, let when = status.wakeDate(),
+              when > Date() else {
+            center.removePendingNotificationRequests(withIdentifiers: [wakeID])
+            return
+        }
+        schedule(id: wakeID, at: when, title: "Time to get up",
+                 body: "Snooze for a few more minutes, or tell the bed you're awake.")
+    }
+
+    func snoozed(minutes: Int) {
+        center.removeDeliveredNotifications(withIdentifiers: [wakeID, snoozeID])
+        schedule(id: snoozeID, at: Date().addingTimeInterval(Double(minutes) * 60),
+                 title: "Snooze is over",
+                 body: "Time to get up. Snooze again or tell the bed you're awake.")
+    }
+
+    func cancelAll() {
+        center.removePendingNotificationRequests(withIdentifiers: [wakeID, snoozeID])
+        center.removeDeliveredNotifications(withIdentifiers: [wakeID, snoozeID])
+    }
+
+    private func schedule(id: String, at date: Date, title: String, body: String) {
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second],
+                                                    from: date)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        center.add(UNNotificationRequest(identifier: id, content: content(title, body),
+                                         trigger: trigger))
+    }
+
+    static func parse(_ iso: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: iso) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        if let d = f.date(from: iso) { return d }
+        // The daemon writes naive local ISO ("2026-12-04T07:09:00.123456").
+        let l = DateFormatter()
+        l.locale = Locale(identifier: "en_US_POSIX")
+        l.timeZone = .current
+        for fmt in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss"] {
+            l.dateFormat = fmt
+            if let d = l.date(from: iso) { return d }
+        }
+        return nil
+    }
+
+    // MARK: delegate
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async
+        -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        switch response.actionIdentifier {
+        case Self.snoozeAction:
+            let mins = Store.shared.lastStatus?.wakeAlert?.snoozeMin ?? 9
+            try? await APIClient.shared.snooze(minutes: mins)
+            snoozed(minutes: mins)
+        case Self.awakeAction:
+            try? await APIClient.shared.wakeUp()
+            cancelAll()
+        default:
+            break
+        }
+    }
+}

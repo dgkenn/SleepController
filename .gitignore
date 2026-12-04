@@ -23,8 +23,24 @@ scratch_data/
 # codespace-up.sh runtime logs
 .run/
 
-# Claude Code agent worktrees (harness scratch; never commit)
-.claude/
+# Claude Code: agent worktrees and local settings are scratch; the shared hooks are committed
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+.claude/settings.local.json
+.claude/worktrees/
+# iOS: the Xcode project is GENERATED from ios/project.yml (XcodeGen) -- never committed
+ios/*.xcodeproj/
+ios/build/
+ios/DerivedData/
+*.ipa
+ios/dist/
+ios/build.log
+# Info.plist and .entitlements files are generated from ios/project.yml by XcodeGen
+ios/App/Info.plist
+ios/Widgets/Info.plist
+ios/Watch/Info.plist
+ios/*/*.entitlements
 # deploy env files hold real secrets (DASHBOARD_PASSWORD, JWT_SECRET, VAPID keys, Eight
 # Sleep creds) once `make up`/the operator fills them in — only .env.example is tracked.
 deploy/.env
@@ -36,3 +52,4 @@ cache/
 
 # Every night's raw Eight Sleep live stream (private training data on the controller)
 pod_live/
+ios/*/Assets.xcassets/AppIcon.appiconset/icon-1024.png
