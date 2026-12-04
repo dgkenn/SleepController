@@ -79,3 +79,27 @@ def test_pause_off_keeps_the_old_rule():
     now, recent = _asleep(c, datetime(2026, 12, 1, 0, 0), ctx)
     d = c.decide(_empty(now), ctx, recent, now)
     assert "night paused" not in d.reason and not c.night_pauses
+
+
+def test_getting_up_again_before_falling_asleep_ends_the_session():
+    """2026-12-03 19:17 lay down, 19:41 got up for the evening: the session sat paused in
+    INDUCTION until the 90-minute limit, conditioning an empty bed."""
+    cfg = AppConfig.default()
+    c = SleepController(cfg)
+    ctx = ContextRecord(date="2026-12-03", required_wake_time=datetime(2026, 12, 4, 6, 12))
+    now = datetime(2026, 12, 3, 19, 17)
+    recent = []
+    for _ in range(20):                                   # lying awake, not asleep
+        f = _frame(now, stage=SleepStage.AWAKE, heart_rate=80.0, movement=0.3)
+        c.decide(f, ctx, recent, now)
+        recent.append(f)
+        now += timedelta(minutes=1)
+    assert c.sm.state is ControllerState.INDUCTION
+    for _ in range(8):                                    # a quick trip: still paused
+        c.decide(_empty(now), ctx, recent, now)
+        now += timedelta(minutes=1)
+    assert c.sm.state is ControllerState.INDUCTION
+    for _ in range(5):                                    # past 10 min: the session ends
+        c.decide(_empty(now), ctx, recent, now)
+        now += timedelta(minutes=1)
+    assert c.sm.state is ControllerState.IDLE and "night ended" in c.sm.reason

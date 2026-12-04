@@ -506,6 +506,9 @@ class Tunables:
     # sessions the same way (2026-12-01: dropped at 00:08 while the sleeper never left the bed).
     # Away longer than this, or a wake window opening, ends the night as before. 0 = old rule.
     bed_exit_pause_max_min: float = 90.0
+    # ...but BEFORE sleep onset (INDUCTION) a trip out of bed may last only this long: lying
+    # down for a while in the evening and getting up again ends that session.
+    induction_exit_pause_min: float = 10.0
     # Entry is a different question: someone who just lay down still has a walked-up heart rate
     # but IS lying still, so stillness is the gate and the ceiling sits far below the 120 bpm
     # that let a morning of walking around open a brand-new "night" every day.

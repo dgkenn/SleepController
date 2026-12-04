@@ -1596,6 +1596,14 @@ class SleepController:
         max_min = float(getattr(self.cfg.tunables, "bed_exit_pause_max_min", 0.0) or 0.0)
         if max_min <= 0 or wake_window_open or self.sm.state is ControllerState.IDLE:
             return False
+        if self.sm.state is ControllerState.INDUCTION:
+            # Not asleep yet: up for longer than a quick trip is not "the night, paused" -- the
+            # night has not started. 2026-12-03 19:17 lay down, 19:41 got up for the evening,
+            # and the session sat paused in INDUCTION until 21:11, conditioning an empty bed.
+            max_min = min(max_min, float(getattr(self.cfg.tunables,
+                                                 "induction_exit_pause_min", 10.0) or 0.0))
+            if max_min <= 0:
+                return False
         if str(getattr(self, "session_mode", "night") or "night").startswith("nap"):
             return False                     # a nap ends when you get up
         if self._away_since is not None and (now - self._away_since).total_seconds() / 60.0 > max_min:
