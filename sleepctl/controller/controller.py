@@ -2150,6 +2150,16 @@ class SleepController:
             return
         if warmer:
             new_floor = prior + 1.0
+            # ...and at least HALFWAY to what they chose: 2026-12-03 the user went from ~70 F
+            # to 76.5 F; a floor of 71 F let the bed fall straight back to cold after the hold.
+            if level is not None:
+                try:
+                    from sleepctl.controller.calibration import level_to_fahrenheit
+                    chosen = float(level_to_fahrenheit(int(level)))
+                    if chosen > prior:
+                        new_floor = max(new_floor, prior + 0.5 * (chosen - prior))
+                except Exception:
+                    pass
             cur = getattr(self, "session_floor_f", None)
             self.session_floor_f = new_floor if cur is None else max(cur, new_floor)
         else:

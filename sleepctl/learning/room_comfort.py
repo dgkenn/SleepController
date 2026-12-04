@@ -266,6 +266,14 @@ def bias_for(room_f: Optional[float], model: dict, cap_f: float) -> Tuple[float,
     if abs(gap) < DEADBAND_F:
         return 0.0, f"Bedroom {f:.0f}°F, your usual — no room adjustment."
     bias = max(-cap_f, min(cap_f, float(model.get("slope", PRIOR_SLOPE)) * gap))
+    # Until your usual room is LEARNED (MIN_NIGHTS_FOR_USUAL nights), "usual" is the 70 F
+    # default: warming for a room colder than that is safe, cooling for a room "warmer than
+    # usual" is a guess -- and on 2026-12-04 it cooled a sleeper who was already cold.
+    if bias < 0 and int(model.get("nights_with_room", MIN_NIGHTS_FOR_USUAL) or 0) \
+            < MIN_NIGHTS_FOR_USUAL:
+        return 0.0, (f"Bedroom {f:.0f}°F — not cooling the bed for a warm room until your "
+                     f"usual room is learned ({int(model.get('nights_with_room') or 0)} of "
+                     f"{MIN_NIGHTS_FOR_USUAL} nights).")
     word = "colder" if gap > 0 else "warmer"
     way = "warmer" if bias > 0 else "cooler"
     return round(bias, 2), (f"Bedroom {f:.0f}°F, {abs(gap):.0f}°F {word} than your usual "

@@ -596,6 +596,33 @@ class LiveDashboardDaemon:
                 # from a hot sleeper -- double-counting that resolved to 62.5 F on a night whose
                 # own data showed 63-64 F waking them.
                 controller.thermal.set_measured_neutral(float(comfort["neutral_f"]))
+            # ...and then on what you have actually been CHOOSING in bed (Manual settings,
+            # hands on the Pod), which outranks a summer sweep: the band is re-centred on it.
+            # Warmer choices are taken at once; cooler ones part-way per night of evidence.
+            # Works with or without a stored band. sleepctl/learning/comfort_revealed.py.
+            try:
+                from sleepctl.learning import comfort_revealed as cr
+                rev = cr.revealed(self.repo.conn)
+                model_n = (float(comfort["neutral_f"])
+                           if comfort and comfort.get("neutral_f") is not None
+                           else float(controller.thermal.profile.neutral_f))
+                new_n, why = cr.blend(model_n, rev)
+                self._comfort_revealed = {**(rev or {}), "model_neutral_f": model_n,
+                                          "neutral_f": new_n, "why": why}
+                if rev and abs(new_n - model_n) > 1e-6:
+                    late = float((rev.get("phase_extra_f") or {}).get("late") or 0.0)
+                    comfort = dict(comfort or {})
+                    comfort["neutral_f"] = round(new_n, 2)
+                    comfort["cool_edge_f"] = round(new_n - 2.0, 2)
+                    comfort["warm_edge_f"] = round(new_n + max(3.0, late + 0.5), 2)
+                    comfort.setdefault("source", "revealed_choices")
+                    comfort["revealed"] = True
+                    controller.thermal.set_measured_neutral(float(comfort["neutral_f"]))
+                    self._log(f"comfort: neutral {model_n:.1f}F -> {new_n:.1f}F ({why}); "
+                              f"band {comfort['cool_edge_f']}-{comfort['warm_edge_f']}F")
+            except Exception as exc:
+                self._comfort_revealed = None
+                self._skip("revealed comfort", exc)
             # ATTACH the whole profile, not just the neutral. Without this
             # ``controller.comfort_profile`` stays None forever, and BOTH consumers of the
             # personal comfort BAND silently no-op: the guardrail's out-of-band check
@@ -849,7 +876,16 @@ class LiveDashboardDaemon:
                                      late_warm_f=late)
                 autopilot.record_plan_history(self.repo.conn, cur)
                 self._log(f"autopilot: tonight {cur['offsets']} ({cur['why']})")
-            ctl.autopilot_offsets = dict(cur.get("offsets") or {}) or None
+            offsets = dict(cur.get("offsets") or {}) or None
+            # Your own warmer choices in a phase (comfort_revealed) are a floor under
+            # Autopilot's offset there: it may explore warmer, never colder than you chose.
+            extra = ((getattr(self, "_comfort_revealed", None) or {}).get("phase_extra_f")
+                     or {})
+            if offsets is not None and extra:
+                for ph, ex in extra.items():
+                    if ph in offsets and ex is not None:
+                        offsets[ph] = max(float(offsets[ph]), float(ex))
+            ctl.autopilot_offsets = offsets
             self.autopilot_plan = cur
         except Exception as exc:
             ctl.autopilot_offsets = None
@@ -2749,6 +2785,7 @@ class LiveDashboardDaemon:
                       # Where tonight's neutral sits and why: the sweep's reading, the fixed
                       # re-anchor and what the morning reviews have added. No biometrics.
                       "comfort_anchor": getattr(self, "_comfort_anchor", None),
+                      "comfort_revealed": getattr(self, "_comfort_revealed", None),
                       # The wake light: configured, and whether a dose is running.
                       "wake_light": self._wake_light_status(),
                       # The phone alarm: ringing or not, backend, sends. No topic, keys or

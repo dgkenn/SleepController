@@ -34,11 +34,18 @@ def test_the_maintenance_floor_holds_in_the_sleep_states_but_not_induction():
 def test_a_warmer_override_raises_the_floor_from_where_they_fled():
     c, cfg = _c()
     c.note_user_override(68.3, warmer=True, level=-3)
-    assert c.session_floor_f == 69.3
+    # at least a degree above what they fled AND halfway to what they chose (2026-12-04: a
+    # floor of prior + 1 let a cold sleeper's bed fall straight back after the hold)
+    from sleepctl.controller.calibration import level_to_fahrenheit
+    expected = max(69.3, 68.3 + 0.5 * (level_to_fahrenheit(-3) - 68.3))
+    assert abs(c.session_floor_f - expected) < 1e-9 and c.session_floor_f > 69.3
     t, _ = c._apply_session_bounds(ControllerState.MAINTENANCE, 68.6, 0)
-    assert t == 69.3
+    assert abs(t - expected) < 1e-9
     c.note_user_override(67.0, warmer=True)                 # a second, lower one never lowers it
-    assert c.session_floor_f == 69.3
+    assert abs(c.session_floor_f - expected) < 1e-9
+    c2, _ = _c()
+    c2.note_user_override(68.3, warmer=True)                # no level known: a degree above
+    assert c2.session_floor_f == 69.3
     assert len(c.user_overrides) == 2
 
 

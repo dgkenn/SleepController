@@ -35,7 +35,10 @@ def test_no_history_uses_the_prior_around_seventy():
     bias, why = rc.bias_for(63.0, m, 2.0)
     assert bias == 2.0 and "colder" in why                    # 7 F colder * 0.3 = 2.1, capped
     assert rc.bias_for(70.2, m, 2.0)[0] == 0.0                 # inside the deadband
-    assert rc.bias_for(76.0, m, 2.0)[0] < 0                    # a hot room cools the bed
+    # no learned usual room yet: a warm room does NOT cool the bed (70 F is only a default)
+    assert rc.bias_for(76.0, m, 2.0)[0] == 0.0
+    learned = {**m, "nights_with_room": rc.MIN_NIGHTS_FOR_USUAL}
+    assert rc.bias_for(76.0, learned, 2.0)[0] < 0               # learned: a hot room cools it
     assert rc.bias_for(None, m, 2.0)[0] == 0.0
 
 

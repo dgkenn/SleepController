@@ -193,9 +193,13 @@ def test_a_warmer_override_raises_tonights_floor_a_degree_above_where_they_were(
     _in_session(d)
     _schedule(d, -3, activity="temperatureControl")
     _run(d._guard_pod(_frame(-58), datetime.now()))
+    from sleepctl.controller.calibration import level_to_fahrenheit
     from sleepctl.controller.thermal import default_level_to_f
     prior = default_level_to_f(-58)
-    assert d.cycle.controller.session_floor_f == prior + 1.0
+    chosen = level_to_fahrenheit(-3)
+    # at least a degree above what they fled, and halfway to what they chose
+    assert d.cycle.controller.session_floor_f == max(prior + 1.0, prior + 0.5 * (chosen - prior))
+    assert d.cycle.controller.session_floor_f > prior + 1.0
     assert d.cycle.controller.session_ceiling_f is None
 
 

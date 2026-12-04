@@ -39,6 +39,13 @@ def test_a_hot_bedroom_cools_it_and_the_cap_holds():
     _clear(repo)
     client.room_reading = lambda: (85.0, datetime.now(timezone.utc))
     d._refresh_room(_frame(), datetime.now())
+    # usual room not learned yet: a hot room does not cool the bed on the 70 F default
+    if d._room_model["nights_with_room"] < rc.MIN_NIGHTS_FOR_USUAL:
+        assert d.cycle.controller.thermal.ambient_bias_f == 0.0
+    d._room_model = {**d._room_model, "nights_with_room": rc.MIN_NIGHTS_FOR_USUAL,
+                     "usual_room_f": 70.0}
+    d._room_model_at = datetime.now(timezone.utc)
+    d._refresh_room(_frame(), datetime.now())
     cap = d.cfg.tunables.precomp_max_bias_f
     assert d.cycle.controller.thermal.ambient_bias_f == -cap
     _clear(repo)
