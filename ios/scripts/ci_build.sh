@@ -58,6 +58,7 @@ if [ "$MODE" = "build" ]; then
   APP=build/Build/Products/Release-iphoneos/SleepCtl.app
   [ -d "$APP" ] || { echo "::error::no SleepCtl.app produced"; exit 1; }
   echo "app contents:"; ls "$APP" "$APP/PlugIns" "$APP/Watch" 2>/dev/null
+  echo "::notice::inside SleepCtl.app -- widgets: $(ls "$APP/PlugIns" 2>/dev/null | tr '\n' ' ')| watch: $(ls "$APP/Watch" 2>/dev/null | tr '\n' ' ')"
   rm -rf dist && mkdir -p dist/Payload && cp -R "$APP" dist/Payload/
   (cd dist && zip -qry SleepCtl.ipa Payload)
   ls -la dist/SleepCtl.ipa
