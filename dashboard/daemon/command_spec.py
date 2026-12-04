@@ -28,6 +28,8 @@ Nothing here changes command names, payloads, or observable behavior — it's a 
 
 from __future__ import annotations
 
+import math
+
 from typing import Optional, Protocol
 
 # Re-exported for convenience so callers don't need to import app.bridge just for the type set.
@@ -50,7 +52,11 @@ NUDGE_FALLBACK_F = 70.0  # base used for a nudge when neither manual nor last ta
 def clamp_temp(f, lo: float = TEMP_MIN_F, hi: float = TEMP_MAX_F) -> float:
     """Clamp a requested target (water °F) into the safe range. Shared by set_temp/nudge_temp
     in both daemons so the safety bound can never drift between them."""
-    return max(lo, min(hi, float(f)))
+    v = float(f)
+    if not math.isfinite(v):
+        # NaN slipped through min/max as the upper bound: a NaN target set the bed to 110 F.
+        raise ValueError(f"temperature must be a finite number, got {f!r}")
+    return max(lo, min(hi, v))
 
 
 class HasControlState(Protocol):

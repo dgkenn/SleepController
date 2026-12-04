@@ -183,7 +183,10 @@ def test_the_wake_window_holds_until_the_bed_is_empty():
     sm = _sm(ControllerState.WAKE_WINDOW)
     past = WAKE + timedelta(minutes=10)
     assert _step(sm, stage=SleepStage.AWAKE, now=past) is ControllerState.WAKE_WINDOW
+    # one empty reading is a dropped read, not someone getting up (2026-12-04)
     assert _step(sm, stage=SleepStage.AWAKE, now=past,
+                 presence=False) is ControllerState.WAKE_WINDOW
+    assert _step(sm, stage=SleepStage.AWAKE, now=past + timedelta(minutes=3),
                  presence=False) is ControllerState.IDLE
     assert sm.reason == "left bed after wake time"
 
@@ -237,3 +240,25 @@ def test_wearable_bed_entry_never_starts_a_night_without_confirmed_evidence():
     frame.stage = SleepStage.UNKNOWN
     assert sm.transition(frame, datetime(2026, 8, 25, 23, 30), False, None,
                          wearable_bed_entry=False) is ControllerState.IDLE
+
+
+# ------------------------------------------- 2026-12-04 break test: presence glitches
+def test_one_dropped_presence_read_in_the_wake_window_keeps_the_wake():
+    sm = _sm(ControllerState.WAKE_WINDOW)
+    before = WAKE - timedelta(minutes=20)
+    assert _step(sm, stage=SleepStage.DEEP, now=before, presence=False) \
+        is ControllerState.WAKE_WINDOW
+    assert _step(sm, stage=SleepStage.DEEP, now=before + timedelta(minutes=1)) \
+        is ControllerState.WAKE_WINDOW
+    # the glitch is forgotten: a later single empty read starts the count again
+    assert _step(sm, stage=SleepStage.DEEP, now=before + timedelta(minutes=4),
+                 presence=False) is ControllerState.WAKE_WINDOW
+
+
+def test_after_ending_a_session_presence_does_not_reopen_one_until_the_bed_empties():
+    sm = _sm(ControllerState.IDLE)
+    t = datetime(2026, 7, 30, 1, 30)
+    sm.presence_entry_hold_until = t + timedelta(hours=4)    # "I'm awake" just pressed
+    assert _step(sm, now=t) is ControllerState.IDLE          # still lying there
+    assert _step(sm, now=t + timedelta(minutes=1), presence=False) is ControllerState.IDLE
+    assert _step(sm, now=t + timedelta(minutes=30)) is ControllerState.INDUCTION   # back later

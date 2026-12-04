@@ -398,3 +398,38 @@ def _forget_our_levels(repo):
     """The database is shared with later test files: our written levels must not linger."""
     repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_our_levels'")
     repo.conn.commit()
+
+
+# ------------------------------------------------ 2026-12-04 break test: the manual hold
+def test_a_manual_hold_survives_a_restart(monkeypatch):
+    d, repo, writes = _armed(commanded=-51, ago_s=600)
+    monkeypatch.setattr(d, "_eight_phase_levels", [-51, -51, -51], raising=False)
+    _schedule(d, -21)
+    now = datetime.now()
+    _run(d._guard_pod(_frame(-51), now))
+    assert d._user_override_active(now)
+    d2, _, _ = _daemon()
+    d2._restore_user_override(now + timedelta(minutes=5))
+    assert d2._user_override_active(now + timedelta(minutes=5))
+    assert d2._last_commanded_level == -21
+    d2._restore_user_override(now + timedelta(minutes=61))     # expired: nothing restored again
+    d._user_override = None                                     # clears the saved hold
+    d3, _, _ = _daemon()
+    d3._restore_user_override(now)
+    assert not d3._user_override_active(now)
+    _forget_our_levels(repo)
+
+
+def test_the_pods_phase_change_does_not_end_a_manual_hold(monkeypatch):
+    d, repo, writes = _armed(commanded=-51, ago_s=600)
+    monkeypatch.setattr(d, "_eight_phase_levels", [-51, -51, -51], raising=False)
+    _schedule(d, -26)
+    now = datetime.now()
+    _run(d._guard_pod(_frame(-51), now))                 # the person sets -26
+    assert d._user_override_active(now)
+    _schedule(d, -51)                                   # the Pod applies its phase level
+    _run(d._guard_pod(_frame(-26), now + timedelta(minutes=10)))
+    assert _run(d._guard_pod(_frame(-26), now + timedelta(minutes=11))) is True
+    assert d._user_override_active(now + timedelta(minutes=11)) and writes[-1] == -26
+    d._user_override = None
+    _forget_our_levels(repo)

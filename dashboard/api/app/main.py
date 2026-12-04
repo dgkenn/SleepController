@@ -206,11 +206,12 @@ class LoginBody(BaseModel):
 
 
 class TempBody(BaseModel):
-    target_f: float
+    target_f: float = Field(ge=40.0, le=120.0, allow_inf_nan=False)
 
 
 class NudgeBody(BaseModel):
-    delta_f: float  # +/- adjustment for quick realtime control
+    # +/- adjustment for quick realtime control
+    delta_f: float = Field(ge=-20.0, le=20.0, allow_inf_nan=False)
 
 
 class ModeBody(BaseModel):

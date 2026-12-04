@@ -1096,10 +1096,61 @@ class LiveDashboardDaemon:
         self._adopt_user_override(level, int(ours), now, bounds=True)
         if getattr(self, "_user_override", None):
             self._user_override["target_f"] = target
+            self._save_user_override()
         await self._set_level(level)
         self._log(f"app temperature change: {target:.1f}F held "
                   f"{float(getattr(self.cfg.tunables, 'user_override_hold_min', 60.0)):.0f} min, "
                   "then Autopilot resumes")
+
+    # --- the person's manual hold survives a restart ------------------------------------
+    # A deploy or crash mid-hold used to drop it: the first tick after the restart wrote the
+    # controller's level over the person's (2026-12-04 break test: set -21 by hand, restart 5
+    # min later, bed back to -54). Every change is saved to settings_kv and restored at start.
+    USER_HOLD_KV_KEY = "user_override_hold"
+
+    @property
+    def _user_override(self):
+        return self.__dict__.get("_uo_state")
+
+    @_user_override.setter
+    def _user_override(self, value) -> None:
+        self.__dict__["_uo_state"] = value
+        self._save_user_override()
+
+    def _save_user_override(self) -> None:
+        uo = self.__dict__.get("_uo_state")
+        try:
+            blob = ""
+            if uo:
+                blob = json.dumps({k: (v.isoformat() if isinstance(v, datetime) else v)
+                                   for k, v in uo.items()})
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.USER_HOLD_KV_KEY, blob))
+            self.repo.conn.commit()
+        except Exception:
+            pass
+
+    def _restore_user_override(self, now) -> None:
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.USER_HOLD_KV_KEY,)).fetchone()
+            st = json.loads(row[0]) if row and row[0] else None
+            if not st:
+                return
+            for k in ("at", "until"):
+                if st.get(k):
+                    st[k] = datetime.fromisoformat(str(st[k]))
+            if not st.get("until") or now >= st["until"]:
+                return
+            self.__dict__["_uo_state"] = st
+            self._last_commanded_level = int(st["level"])
+            self._last_command_at = now
+            self._log(f"restored your manual hold at {st['level']} until "
+                      f"{st['until']:%H:%M}")
+        except Exception as exc:
+            self._skip("restore manual hold", exc)
 
     def _user_override_active(self, now) -> bool:
         uo = getattr(self, "_user_override", None)
@@ -1185,6 +1236,16 @@ class LiveDashboardDaemon:
             foreign = (isinstance(sched_target, (int, float))
                        and abs(int(sched_target) - int(cmd)) >= self._GUARD_DELTA
                        and not self._ours_recently(sched_target, now))
+            # The Pod applying its own (parked) phase level is never a person -- even when that
+            # level is one we wrote earlier tonight. 2026-12-04 break test: a hand-set -26 held
+            # until 01:03 was ended at 00:13 by the Pod's phase change to -51, read as "back at
+            # ours". Against a hold, it is fought like any schedule write.
+            phase_echo = (isinstance(sched_target, (int, float)) and activity == "schedule"
+                          and bool(getattr(self, "_eight_phase_levels", None))
+                          and self._is_pod_phase_level(sched_target)
+                          and abs(int(sched_target) - int(cmd)) >= self._GUARD_DELTA)
+            if phase_echo:
+                foreign = True
             # A held manual level giving way to one of OUR recent levels is the app's own
             # override lapsing (or the user putting it back), not a second manual change.
             uo = getattr(self, "_user_override", None)
@@ -1192,7 +1253,8 @@ class LiveDashboardDaemon:
                 seen = [v for v in (sched_target, getattr(frame, "target_level", None) if frame is not None else None)
                         if isinstance(v, (int, float))]
                 back = next((int(v) for v in seen if abs(int(v) - int(cmd)) >= self._GUARD_DELTA
-                             and self._ours_recently(v, now)), None)
+                             and self._ours_recently(v, now)
+                             and not (phase_echo and int(v) == int(sched_target))), None)
                 if back is not None:
                     self._user_override = None
                     self._last_commanded_level = back
@@ -2645,6 +2707,7 @@ class LiveDashboardDaemon:
             self._skip("session restore", exc)
 
     def _restore_session_state(self) -> None:
+        self._restore_user_override(datetime.now())     # a person's manual hold, if any
         try:
             from sleepctl.controller.session_recovery import recover_session_state
             now = datetime.now()
@@ -3925,17 +3988,21 @@ class LiveDashboardDaemon:
                 if self._session_running():
                     await self._guard_pod(frame, now)
             elif self.mode == "auto":
-                if getattr(self, "_last_commanded_level", None) is None:
-                    await self._guard_pod(frame, now)     # first look: adopt a manual level first
                 idle_writes = bool(getattr(self.cfg.tunables, "idle_pod_writes", False))
                 if self._session_running() or idle_writes:
+                    # The guard looks FIRST, every tick: a person's change on the bed must be seen
+                    # (and held) before the controller writes. Writing first re-sent our level
+                    # over it whenever the water lagged the target (induction, any big step),
+                    # and the change was lost unnoticed (2026-12-04 break test: set -10 during
+                    # induction, three writes of -37, no hold). It also notices the schedule
+                    # ignoring our own re-writes (2026-09-20).
+                    reasserted = await self._guard_pod(frame, now)
                     level = self.cycle.pending_level(decision, frame, now)
-                    if level is not None and not self._user_override_active(now):
+                    if (level is not None and not reasserted
+                            and not self._user_override_active(now)):
                         await self._set_level(level)
-                    # Every tick, including ones we just wrote on: the controller's own re-writes
-                    # are exactly what the schedule ignored for 3.5 h on 2026-09-20, and the
-                    # guard is what notices that and says so.
-                    await self._guard_pod(frame, now)
+                elif getattr(self, "_last_commanded_level", None) is None:
+                    await self._guard_pod(frame, now)     # first look: adopt a manual level
                 # Outside a session the bed is the user's (and the app's) by day: nothing is
                 # written, nothing is guarded. 2026-09-19 the daemon wrote ~70F all day, two
                 # hundred times, and the conflict check spent the day DEGRADED over it.

@@ -1771,6 +1771,10 @@ class SleepController:
         self.set_session("night", keep_light=False)
         now = now or datetime.now()
         self._bed_entry_hold_until = now + timedelta(minutes=self.ENDED_BY_USER_ENTRY_HOLD_MIN)
+        # ...and the Pod's presence too: "I'm awake" at 04:30 while still lying there reopened a
+        # night at once and wrote the cold opener (2026-12-04 break test). Getting off the bed
+        # lifts it (state_machine).
+        self.sm.presence_entry_hold_until = self._bed_entry_hold_until
 
     def set_session(self, mode: str, keep_light: Optional[bool] = None) -> None:
         """Select the session mode ('night' | 'induce' | 'nap_power' | 'nap_cycle'). Power
@@ -1788,6 +1792,7 @@ class SleepController:
         # confirmed onset (once physiology arrives) then hands off to MAINTENANCE as usual.
         if self.session_mode in ("induce", "nap_power", "nap_cycle"):
             self._bed_entry_hold_until = None   # an explicit start outranks the hold
+            self.sm.presence_entry_hold_until = None
             # Tonight's bounds belong to tonight: a manual change from an earlier session or
             # from the day must not carry a floor or ceiling into this one.
             self.session_floor_f = None

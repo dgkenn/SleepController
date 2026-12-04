@@ -23,6 +23,11 @@ class SleepStateMachine:
         self._asleep_streak = 0
         self._stable_streak = 0  # consecutive stable samples during wake-recovery
         self._recovery_started: Optional[datetime] = None
+        # When the bed last started reading empty (None while someone is on it).
+        self._absent_since: Optional[datetime] = None
+        #: Set by the controller after the user ends a session: the Pod's presence may not open
+        #: a new one before this, unless the bed has read empty in between.
+        self.presence_entry_hold_until: Optional[datetime] = None
 
     def _is_asleep(self, frame: SensorFrame) -> bool:
         from sleepctl.models import SleepStage
@@ -50,6 +55,19 @@ class SleepStateMachine:
         wake_window_min: Optional[float] = None,
     ) -> ControllerState:
         prev = self.state
+        # One empty reading is not a bed exit: the Pod's live feed drops presence for a single
+        # read now and then. 2026-12-04 break test: one False at 06:05 in the wake window ended
+        # the night -- no smart-wake ring, no sunrise, the wake ramp stopped. The bed must read
+        # empty for ``bed_exit_morning_persist_min`` first.
+        if frame.presence is False:
+            if self._absent_since is None or self._absent_since > now:
+                self._absent_since = now
+            self.presence_entry_hold_until = None     # off the bed: the next entry is real
+        elif frame.presence is True:
+            self._absent_since = None
+        persist = float(getattr(self.cfg.tunables, "bed_exit_morning_persist_min", 3.0) or 0.0)
+        left_bed = (frame.presence is False and self._absent_since is not None
+                    and (now - self._absent_since).total_seconds() >= persist * 60.0)
         s = self.state
         # The caller's window when it has one. The controller passes the window chosen for
         # tonight (set_wake_window) -- capped for a nap -- and this used to read the tunable
@@ -79,12 +97,14 @@ class SleepStateMachine:
                          and now > required_wake_time + close_after)
 
         # Left the bed (after wake time) -> IDLE.
-        if frame.presence is False and (past_wake or s is ControllerState.WAKE_WINDOW):
+        if left_bed and (past_wake or s is ControllerState.WAKE_WINDOW):
             self.state, self.reason = ControllerState.IDLE, "left bed after wake time"
             return self.state
 
         if s in (ControllerState.IDLE, ControllerState.CALIBRATION):
-            if frame.presence is True and self._night_entry_hour(now):
+            hold = self.presence_entry_hold_until
+            if (frame.presence is True and self._night_entry_hour(now)
+                    and (hold is None or now >= hold)):
                 self.state, self.reason = ControllerState.INDUCTION, "got into bed"
             elif wearable_bed_entry:
                 # Pod presence is unavailable (None forever on an account with no Autopilot

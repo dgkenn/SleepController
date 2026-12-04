@@ -139,6 +139,8 @@ def test_trajectory_reaches_wake_window_with_real_history_then_resets():
         "entered the wake window with NO cycle history — the alarm would be reactive, not anticipatory")
 
     out = start + timedelta(minutes=121)
-    c.decide(_frame(out, None, move=None, presence=False), ctx, recent, out)
+    for k in range(4):                     # the bed reads empty for 3+ minutes: up
+        t = out + timedelta(minutes=k)
+        c.decide(_frame(t, None, move=None, presence=False), ctx, recent, t)
     assert c.sm.state is ControllerState.IDLE
     assert not c.wake_orch.predictor._transitions, "cycle history leaked across nights"

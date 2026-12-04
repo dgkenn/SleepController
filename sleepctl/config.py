@@ -223,6 +223,9 @@ class Tunables:
     #: Minutes of a positively EMPTY bed after the wake time that end the night, whatever the
     #: wearable says (it usually stops streaming once the sleeper is up).
     morning_empty_end_min: float = 15.0
+    # The bed must read empty this long before the state machine counts a bed exit around the
+    # wake (a single dropped presence read is not someone getting up).
+    bed_exit_morning_persist_min: float = 3.0
     #: How far above the measured NEUTRAL a maintenance target may be clamped to, when that is
     #: warmer than the comfort sweep's own warm edge.
     #:
