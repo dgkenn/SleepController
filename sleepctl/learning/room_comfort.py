@@ -111,13 +111,19 @@ def calibration(conn) -> dict:
 
 
 # --------------------------------------------------------------------------- the readings
-def record(conn, night_date: str, room_f: float, bias_f: Optional[float] = None) -> None:
-    """Add one bedroom reading (and the room bias the bed was running) to tonight's stats."""
+def record(conn, night_date: str, room_f: float, bias_f: Optional[float] = None,
+           pod: bool = True) -> None:
+    """Add one bedroom reading (and the room bias the bed was running) to tonight's stats.
+
+    ``pod``: a raw Pod room-sensor reading (corrected by the thermometer checks when read
+    back); False for a true room sensor (a Hue motion sensor), stored as it is."""
     f = _finite(room_f)
     if f is None or not night_date:
         return
     rooms = _kv_get(conn, KV_ROOMS, {}) or {}
     r = rooms.get(night_date) or {"n": 0, "sum": 0.0, "min": f, "max": f}
+    # entries from before this field were all Pod readings
+    r["pod_n"] = int(r.get("pod_n", r.get("n", 0))) + (1 if pod else 0)
     r["n"] = int(r.get("n", 0)) + 1
     r["sum"] = round(float(r.get("sum", 0.0)) + f, 2)
     try:
@@ -192,9 +198,11 @@ def night_rooms(conn) -> Dict[str, float]:
     for nd, r in (_kv_get(conn, KV_ROOMS, {}) or {}).items():
         try:
             if int(r["n"]) > 0:
-                f = _finite(float(r["sum"]) / int(r["n"]))
+                n = int(r["n"])
+                pod_n = int(r.get("pod_n", n))          # only Pod readings get the correction
+                f = _finite((float(r["sum"]) + pod_n * off) / n)
                 if f is not None:
-                    out[str(nd)] = round(f + off, 1)    # the Pod's own readings win
+                    out[str(nd)] = round(f, 1)          # the bed's own readings win
         except Exception:
             continue
     return out

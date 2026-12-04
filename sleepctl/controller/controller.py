@@ -1149,9 +1149,15 @@ class SleepController:
                         if (why & heat and not bool(getattr(
                                 cfg.tunables, "settle_cooling_allowed", True))):
                             ep["heat_hold"] = True
+                        elif suspended:
+                            # Manual/View: the bed is not the controller's to move, so this is
+                            # neither an acted episode nor a randomised control. Logged as
+                            # "held", 19 such on 2026-12-03 (17 "caused a wake") polluted the
+                            # comparison the dose policy learns from.
+                            ep["unlogged"] = True
                         else:
                             self.pending_preempt_event = {
-                                "ts": now, "applied": 1 if (act and not suspended) else 0,
+                                "ts": now, "applied": 1 if act else 0,
                                 "stage_before": frame.stage.value if frame.stage else None,
                                 "frac_of_night": 0.0, "horizon_min": PREEMPT_EVENT_HORIZON_MIN,
                                 "evidence_backed": bool(evidence_backed), "dose_f": dose}
@@ -2013,7 +2019,9 @@ class SleepController:
                    and not bool(getattr(self, "actuation_suspended", False)))
         # Edge-trigger the steer-event ledger when the deepen VERDICT first starts (either arm), so
         # the learner scores stage response + any awakening for both actuated and control nights.
-        if deepen and not self._deepen_active:
+        # (Not in Manual/View: the bed is not ours to steer, so there is no shadow arm either.)
+        if deepen and not self._deepen_active and not bool(
+                getattr(self, "actuation_suspended", False)):
             self.pending_steer_event = {
                 "ts": now,
                 "maneuver": steer.maneuver,

@@ -122,3 +122,19 @@ def test_the_thermometer_check_corrects_the_reading_the_bed_uses():
 def test_the_room_check_endpoint_validates(auth_client):
     assert auth_client.post("/room/calibrate", json={"thermometer_f": 69}).status_code == 200
     assert auth_client.post("/room/calibrate", json={"thermometer_f": 300}).status_code == 422
+
+
+def test_a_hue_motion_sensor_is_the_room_when_there_is_one():
+    import time as _t
+    d, client, repo = _daemon()
+    _clear(repo)
+    client.room_reading = lambda: (74.0, datetime.now(timezone.utc))
+    d._hue_room_polled = _t.monotonic()                          # no bridge call in the test
+    d._hue_room = {"f": 68.5, "name": "Bedroom", "updated": datetime.now(timezone.utc)}
+    d._refresh_room(_frame(), datetime.now())
+    assert d.room["source"] == "hue" and d.room["f"] == 68.5
+    d._hue_room = {"f": 68.5, "name": "Bedroom",
+                   "updated": datetime.now(timezone.utc) - timedelta(hours=5)}
+    d._refresh_room(_frame(), datetime.now())
+    assert d.room["source"] == "pod"                             # stale Hue: the Pod again
+    _clear(repo)

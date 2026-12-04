@@ -134,3 +134,30 @@ def test_a_pod_that_does_not_follow_the_room_is_declared_so():
     for therm, pod in ((66.0, 71.0), (69.0, 74.0), (72.0, 77.0)):
         cal2 = rc.add_calibration(conn2, therm, pod)
     assert cal2["tracks"] is True and cal2["offset_f"] == -5.0
+
+
+def test_hue_temperature_sensors_are_read_from_the_bridge(monkeypatch):
+    from sleepctl.adapters import hue
+    payload = {
+        "4": {"type": "ZLLTemperature", "name": "Hue temperature sensor 1",
+              "state": {"temperature": 2056, "lastupdated": "2026-12-04T16:10:00"},
+              "config": {"reachable": True}},
+        "5": {"type": "ZLLPresence", "state": {"presence": False}},
+        "7": {"type": "ZLLTemperature", "name": "unplugged",
+              "state": {"temperature": 1800, "lastupdated": "2026-12-01T10:00:00"},
+              "config": {"reachable": False}},
+    }
+    monkeypatch.setattr(hue, "_req", lambda *a, **k: payload)
+    got = hue.room_temperatures("192.168.1.154", "tok")
+    assert len(got) == 1 and got[0]["f"] == 69.0 and got[0]["updated"].tzinfo is not None
+    monkeypatch.setattr(hue, "_req", lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
+    assert hue.room_temperatures("192.168.1.154", "tok") == []
+
+
+def test_a_true_room_sensor_reading_is_not_given_the_pods_correction():
+    conn = _db()
+    rc.add_calibration(conn, 69.0, 74.0)                        # Pod reads 5 F high
+    rc.record(conn, "2026-11-01", 74.0)                          # a Pod reading
+    rc.record(conn, "2026-11-02", 68.0, pod=False)               # a Hue reading
+    rooms = rc.night_rooms(conn)
+    assert rooms["2026-11-01"] == 69.0 and rooms["2026-11-02"] == 68.0

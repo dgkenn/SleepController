@@ -1887,6 +1887,10 @@ class LiveDashboardDaemon:
         falls back to the forecast). The idle-water estimate is not the Pod's room sensor and is
         left as it is."""
         from sleepctl.learning import room_comfort as rc
+        # A real room sensor (a Hue motion sensor's thermometer) comes first, as it is.
+        hue = self._hue_room_reading()
+        if hue is not None:
+            return hue
         room = self._room_raw(frame, now)
         if room.get("f") is None or room.get("source") == "water":
             return room
@@ -1934,6 +1938,43 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("room calibration", exc)
             return None
+
+    HUE_ROOM_POLL_S = 300.0
+
+    def _hue_room_reading(self) -> Optional[dict]:
+        """The bedroom from a Hue motion sensor's thermometer, when the bridge has one.
+
+        The bridge is asked at most every 5 min, on a worker thread (the loop never waits on
+        it); the newest reachable sensor's reading is used while it is under
+        ``room_comfort.MAX_AGE_MIN`` old. Paired, but no temperature sensor: None."""
+        from sleepctl.learning import room_comfort as rc
+        now_m = time.monotonic()
+        if now_m - getattr(self, "_hue_room_polled", -1e9) >= self.HUE_ROOM_POLL_S:
+            self._hue_room_polled = now_m
+            try:
+                from app import services
+                c = services._get_hue_config(self.repo)
+                ip, tok = c.get("bridge_ip"), c.get("token")
+            except Exception:
+                ip = tok = None
+            if ip and tok:
+                def _poll(ip=ip, tok=tok):
+                    from sleepctl.adapters.hue import room_temperatures
+                    got = room_temperatures(ip, tok)
+                    self._hue_room = got[0] if got else None
+                threading.Thread(target=_poll, name="hue-room", daemon=True).start()
+            else:
+                self._hue_room = None
+        r = getattr(self, "_hue_room", None)
+        if not r or r.get("f") is None:
+            return None
+        age = None
+        if r.get("updated") is not None:
+            age = (datetime.now(timezone.utc) - r["updated"]).total_seconds() / 60.0
+            if age > rc.MAX_AGE_MIN:
+                return None
+        return {"f": float(r["f"]), "source": "hue", "age_min": round(max(0.0, age), 0)
+                if age is not None else None, "sensor": r.get("name")}
 
     def _room_raw(self, frame, now) -> dict:
         """The bedroom temperature and where it came from, freshest source first:
@@ -2001,7 +2042,7 @@ class LiveDashboardDaemon:
                                     "forecast_bias_f": round(forecast_bias, 2), "reason": why}
             # A new Pod sample (or a measured room every 10 min) joins tonight's record, with the
             # bias the bed ran, which is what the slope learns from.
-            if self._session_running() and room["source"] in ("sensor", "pod"):
+            if self._session_running() and room["source"] in ("sensor", "pod", "hue"):
                 key = room.get("sample_at") or None
                 due = (self._room_recorded_at is None
                        or (stamp - self._room_recorded_at).total_seconds() >= 600)
@@ -2010,9 +2051,11 @@ class LiveDashboardDaemon:
                     nd = self.cycle.night_date(now)
                     # stored RAW: the thermometer correction is applied on reading, so a
                     # later check also corrects these
+                    is_pod = room["source"] != "hue"
                     raw = room.get("raw_f", room["f"])
-                    rc.record(self.repo.conn, nd, raw, bias)
-                    rc.remember_last(self.repo.conn, raw, stamp)
+                    rc.record(self.repo.conn, nd, raw, bias, pod=is_pod)
+                    if is_pod:                 # "saved" stands in for the Pod only
+                        rc.remember_last(self.repo.conn, raw, stamp)
                     self._room_recorded_key = key
                     self._room_recorded_at = stamp
         except Exception as exc:

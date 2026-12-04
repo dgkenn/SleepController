@@ -399,7 +399,7 @@ def _room_brief(room) -> Optional[dict]:
            "calibrated_n": int(room.get("calibrated_n") or 0)
            if isinstance(room.get("calibrated_n"), (int, float)) else 0,
            "source": room.get("source") if room.get("source") in
-           ("sensor", "pod", "water", "saved", "pod_unreliable") else None,
+           ("sensor", "pod", "water", "saved", "pod_unreliable", "hue") else None,
            "reason": str(room.get("reason"))[:200] if room.get("reason") else None}
     if out["f"] is None and out["source"] != "pod_unreliable":
         return None

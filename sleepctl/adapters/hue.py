@@ -64,6 +64,44 @@ def list_targets(bridge_ip: str, token: str) -> dict:
     return out
 
 
+def room_temperatures(bridge_ip: str, token: str, timeout: float = 3.0) -> list:
+    """Every temperature sensor on the bridge (each Hue motion sensor has one), newest first:
+    ``[{"id", "name", "f", "updated"}]``. The Hue v1 API reports hundredths of a degree C and
+    the time of the reading (UTC, no zone). Never raises; [] when none or unreachable."""
+    from datetime import datetime, timezone
+    out = []
+    try:
+        sensors = _req("GET", f"http://{bridge_ip}/api/{token}/sensors", timeout=timeout) or {}
+    except Exception:
+        return []
+    if not isinstance(sensors, dict):
+        return []
+    for sid, s in sensors.items():
+        try:
+            if not isinstance(s, dict) or s.get("type") != "ZLLTemperature":
+                continue
+            if (s.get("config") or {}).get("reachable") is False:
+                continue
+            st = s.get("state") or {}
+            c = st.get("temperature")
+            if c is None:
+                continue
+            f = float(c) / 100.0 * 9.0 / 5.0 + 32.0
+            if not 40.0 <= f <= 100.0:
+                continue
+            upd = st.get("lastupdated")
+            when = None
+            if upd and upd != "none":
+                when = datetime.fromisoformat(str(upd)).replace(tzinfo=timezone.utc)
+            out.append({"id": str(sid), "name": s.get("name") or f"sensor {sid}",
+                        "f": round(f, 1), "updated": when})
+        except Exception:
+            continue
+    out.sort(key=lambda r: r["updated"] or datetime.min.replace(tzinfo=timezone.utc),
+             reverse=True)
+    return out
+
+
 def sunrise_state(level: float, transition_s: float = 8.0) -> dict:
     """Map a 0..1 dawn level to a Hue light state: warm+dim amber -> brighter+cooler toward wake.
     level <= 0 turns the light off (used once you're confirmed up)."""

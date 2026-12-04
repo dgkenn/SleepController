@@ -159,7 +159,12 @@ def test_staging_trust_gate():
 def test_a_manual_night_logs_maneuvers_as_not_applied():
     ctrl, _ = _ctrl_at_deficit(trusted=True)
     ctrl.actuation_suspended = True
+    ctrl.pending_steer_event = None          # the helper's own (auto-mode) evaluation
+    ctrl._deepen_active = False
     onset = ctrl._sleep_onset_time
     now = onset + timedelta(minutes=62)
     assert ctrl._evaluate_steering(now, _frame(now, SleepStage.LIGHT), wake_detected=False,
                                    minutes_in_bed=67) is False
+    # ...and not logged at all: in Manual the bed is not ours to steer, so there is no
+    # shadow/control arm either (2026-12-03: 20 such events skewed the comparison)
+    assert getattr(ctrl, "pending_steer_event", None) is None

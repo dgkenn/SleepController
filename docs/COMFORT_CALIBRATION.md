@@ -63,3 +63,9 @@ The Pod's "room" sensor is in the bed system, not the room. On 2026-12-03/04 it 
   reading barely moves while the thermometer does, the box concludes the Pod does not follow
   your room and switches the room adjustment off (the forecast-based adjustment stands).
 - A Hue motion sensor in the bedroom, or a jailbroken Pod's ambient sensor, would replace this.
+
+## A real room sensor, if you have one
+
+If the Hue bridge has a **motion sensor** (every one has a thermometer), the box finds it on its
+own and uses it as the bedroom temperature, ahead of the Pod's sensor and without the Pod's
+correction. Nothing to set up beyond the Hue pairing that is already done.

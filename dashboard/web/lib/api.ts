@@ -114,7 +114,7 @@ export interface RoomInfo {
   usual_f: number | null;
   bias_f: number | null;
   age_min: number | null;
-  source: 'sensor' | 'pod' | 'water' | 'saved' | 'pod_unreliable' | null;
+  source: 'sensor' | 'pod' | 'water' | 'saved' | 'pod_unreliable' | 'hue' | null;
   reason: string | null;
   /** what the Pod's room sensor said, before the thermometer correction */
   raw_f?: number | null;
