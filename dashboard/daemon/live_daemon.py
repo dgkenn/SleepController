@@ -1184,7 +1184,11 @@ class LiveDashboardDaemon:
         cached = getattr(self, "_simple_cache", None)
         if cached is not None and now - cached[1] < 60.0:
             return cached[0]
-        on = bool(getattr(self.cfg.tunables, "simple_control", False))
+        if not hasattr(self, "_simple_default"):
+            # The config default, captured once: the setting is copied onto the tunables below,
+            # so re-reading them would make a since-removed setting stick.
+            self._simple_default = bool(getattr(self.cfg.tunables, "simple_control", False))
+        on = self._simple_default
         try:
             row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
                                          ("simple_control",)).fetchone()

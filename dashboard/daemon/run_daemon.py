@@ -1106,9 +1106,8 @@ def main() -> None:
             except Exception as exc:
                 print(f"[daemon] phone-sensor fusion disabled: {exc}", flush=True)
         cfg = AppConfig.default()
-        # The live bed runs SIMPLE MODE unless the Settings toggle (simple_control) says
-        # otherwise: your temperature, a bedtime warm start, a rise for the alarm, nothing else.
-        cfg.tunables.simple_control = True
+        # Simple mode is an opt-in switch (Settings key simple_control, read each minute); the
+        # live bed runs the full system by default (2026-12-05: "I want all the other stuff").
         daemon = LiveDashboardDaemon(cfg, client, repo, dry_run=dry_run,
                                      weather=weather, wearable=wearable)
         _daemon_ref["d"] = daemon

@@ -1689,7 +1689,7 @@ def _config_defaults() -> dict:
         # whether cooling prevents this user's awakenings or causes them; the toggle stops it.
         "thermal_trial": bool(getattr(AppConfig.default().thermal_trial, "enabled", False)),
         # Simple mode: the bed is your temperature + a bedtime warm start + a rise for the alarm.
-        "simple_control": True,
+        "simple_control": False,
     }
 
 

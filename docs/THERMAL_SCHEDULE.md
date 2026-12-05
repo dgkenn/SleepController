@@ -1,7 +1,8 @@
 # The night's temperature schedule (2026-12 review)
 
-Offsets are in °F of **water** from the personal neutral N. N is measured (comfort sweep +
-`comfort_neutral_offset_f`), currently about 70 °F.
+Offsets are in °F of **water** from the personal neutral N. N is learned from the water you
+choose and sleep on untouched (`sleepctl/learning/comfort_revealed.py`,
+docs/COMFORT_CALIBRATION.md); 81 °F (dial +0.1) after the night of 2026-12-04.
 
 ## Schedule
 
@@ -13,8 +14,23 @@ Offsets are in °F of **water** from the personal neutral N. N is measured (comf
 | Last 3 h | +1 °F, ramped over 30 min (`late_phase_warm_f`) | Warmth cuts early-morning waking (Raymann 2008); clearly warm late adds awakenings (Moyen 2024) → N..N+2 | `controller._phase_offset_f` |
 | Cold awakening | +2 °F (`wake_recovery_warm_f`); tonight's floor rises to N | Skin warming re-initiates sleep (Raymann 2008); cold disrupts the REM-rich late night (Okamoto-Mizuno 2012). He rescued himself at 80 °F twice | COLD RESCUE in `controller.decide`, `_note_cold_awakening` |
 | Hot awakening | Hold (cooling as prevention is off for this user) | Weak | `settle_cooling_allowed=False` |
-| Pre-wake | Ramp to N+4 water by the alarm | Mainly prevents cold waking; little effect on inertia (Campanella 2024) | wake orchestrator |
+| Pre-wake | Ramp to the wake temperature by the alarm: the learned ramp (70–86 °F), but never below N + late warmth + 1 °F (`wake_ramp_min_above_neutral_f`) | Mainly prevents cold waking; little effect on inertia (Campanella 2024) | wake orchestrator |
 | Stacking | Rescue and late warmth do not add up: the larger applies, ≤ N+2 | As above | `ThermalController.target_for` |
+
+## Two fixes so the full system follows the learned neutral (2026-12-05)
+
+- **The wake warm-up could cool.** The wake ramp is an absolute temperature (74 °F default, or
+  the grogginess learner's 70–86 °F). Once N rose to 81 °F, the "warm toward wake" was a 7 °F
+  cool-down in the half hour before the alarm. It is now floored at the temperature you are
+  sleeping at (N + late warmth + a warming room bias) + 1 °F. `ThermalController.target_for`.
+- **The room was counted twice.** With the bed-temperature loop off, every target went through
+  the composite inversion `water = (target − 0.25·room)/0.75`, fed by the Pod's own room reading
+  (about 5 °F high, does not follow the room). That added (N − room)/3 °F on top of a neutral that
+  is already a water temperature, on top of the calibrated room learner's own adjustment, and
+  the extra was learned back into N as accepted minutes. Off by default now
+  (`composite_open_loop_enabled`); the room is compensated by `room_comfort` only.
+
+Simple mode (docs/SIMPLE_MODE.md) is an off-by-default switch, not the live behaviour.
 
 ## Why no early-night cooling here
 

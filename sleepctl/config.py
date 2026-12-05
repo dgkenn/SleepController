@@ -809,6 +809,11 @@ class Tunables:
     neutral_temp_f: float = 70.0
     deep_bias_temp_f: float = 66.0
     wake_ramp_temp_f: float = 74.0
+    #: The wake warm-up is never colder than this far above the temperature you are sleeping
+    #: at (neutral + late warmth + any warming room bias). The ramp temperature above (and the
+    #: one learned from grogginess, 70-86 F) is absolute: with a learned neutral of 81 F a
+    #: 74 F "warm-up" was a 7 F COOL-down in the last half hour of the night (2026-12-05).
+    wake_ramp_min_above_neutral_f: float = 1.0
     rem_warm_offset_f: float = 1.5  # small warm bias in REM (Autopilot RCT) above neutral
     level_min: int = -100
     level_max: int = 100
@@ -823,6 +828,14 @@ class Tunables:
     #: the floor, cancelling every warm maneuver (ThermalController.resolve). Targets go
     #: straight to the water, bounded by slew, variability, comfort clamp and floors.
     composite_feedback_enabled: bool = False
+    #: Convert the target through the room blend (water = (target - 0.25*room)/0.75) when the
+    #: loop is open? Off: every target is already a WATER temperature (the neutral is learned
+    #: from the water you chose and slept on), the room is compensated separately by the
+    #: thermometer-calibrated room learner, and the input was the Pod's own room reading, which
+    #: runs ~5 F high and does not follow the room. On, the inversion added (neutral-room)/3 F
+    #: on top of the learned neutral -- and the extra was then learned back into it as
+    #: "accepted" minutes, a ratchet. Room compensation lives in sleepctl/learning/room_comfort.
+    composite_open_loop_enabled: bool = False
     # Actuation latency: minutes from a water-temp command until the bed meaningfully
     # responds. The control loop is latency-aware — it damps fresh corrections while the
     # previous command is still taking effect (prevents overshoot/oscillation), and

@@ -242,7 +242,14 @@ class ThermalController:
             # cool bias is intentionally NOT applied — only the forecast-driven ambient bias.
             target = self.onset_cold_settle_f + self.ambient_bias_f
         elif intent is ThermalIntent.WAKE_RAMP:
-            target = p.wake_ramp_f  # warm toward wake (no cool bias)
+            # Warm toward wake (no cool bias). The ramp temperature is absolute (a config value or
+            # the grogginess learner's 70-86 F), so it is floored at the temperature this user is
+            # sleeping at plus a margin: a 74 F ramp under an 81 F neutral cooled the bed in the
+            # last half hour before the alarm. Late warmth and a warming room bias count; a
+            # cooling one does not, nor does the hot-sleeper prior.
+            margin = max(0.0, float(getattr(t, "wake_ramp_min_above_neutral_f", 1.0) or 0.0))
+            sleeping_at = p.neutral_f + max(0.0, self.ambient_bias_f) + max(0.0, phase)
+            target = max(float(p.wake_ramp_f), sleeping_at + margin)
         elif intent is ThermalIntent.WAKE_COLD_SNAP:
             # Post-wake alerting cool. Deliberately an ABSOLUTE target rather than an offset from
             # neutral: its job is a cool-skin stimulus against sleep inertia, which shouldn't
@@ -367,8 +374,11 @@ class ThermalController:
                 step *= self._latency_damping(now, step)  # don't over-correct in-flight
                 water = last + step
             else:
-                # No measured bed temp -> feedforward blend inversion (ambient only).
-                water = self.required_water_open_loop(eff_target, ambient_temp_f)
+                # No measured bed temp -> the target IS the water (the room blend inversion is
+                # opt-in, composite_open_loop_enabled: targets are learned as water temperatures).
+                room = (ambient_temp_f
+                        if bool(getattr(t, "composite_open_loop_enabled", False)) else None)
+                water = self.required_water_open_loop(eff_target, room)
 
         # A COOLING SETTLE MUST NEVER WARM THE BED.
         #

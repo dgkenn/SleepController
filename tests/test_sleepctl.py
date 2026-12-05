@@ -117,8 +117,10 @@ def test_composite_blend_and_inversion():
 
 
 def test_cold_exposed_skin_drives_bed_warmer():
-    """Cold room (exposed head) should push the commanded water WARMER to compensate."""
+    """Cold room (exposed head) should push the commanded water WARMER to compensate -- when
+    the open-loop room inversion is opted into (composite_open_loop_enabled)."""
     cfg = AppConfig.default()
+    cfg.tunables.composite_open_loop_enabled = True
     tc = ThermalController(cfg)
     from sleepctl.models import NightObjective, ThermalIntent
 
@@ -130,6 +132,22 @@ def test_cold_exposed_skin_drives_bed_warmer():
     cold_room, _ = tc2.resolve(ThermalIntent.NEUTRAL, NightObjective.OPTIMIZE, True,
                                last, bed_temp_f=70.0, ambient_temp_f=55.0)
     assert cold_room > warm_room  # colder exposed skin -> warmer bed command
+
+
+def test_room_inversion_off_by_default_target_is_the_water():
+    """Default: targets are water temperatures; the (inaccurate) Pod room reading does not
+    move the command -- room compensation is the calibrated room learner's job."""
+    cfg = AppConfig.default()
+    from sleepctl.models import NightObjective, ThermalIntent
+
+    last = cfg.tunables.neutral_temp_f
+    out = []
+    for room in (55.0, 75.0, None):
+        tc = ThermalController(cfg)
+        f, _ = tc.resolve(ThermalIntent.NEUTRAL, NightObjective.OPTIMIZE, False,
+                          last, bed_temp_f=None, ambient_temp_f=room)
+        out.append(f)
+    assert out[0] == out[1] == out[2]
 
 
 def test_controller_prefers_bedroom_temp_over_outdoor():

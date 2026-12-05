@@ -1,4 +1,10 @@
-# Simple mode (on by default on the live bed, 2026-12-05)
+# Simple mode (optional; off on the live bed)
+
+An opt-in switch. On 2026-12-05 it was briefly the live default, then turned off at the user's
+request ("I want all the other stuff, I just want it to work as intended"): the full system
+runs, with the fixes listed in docs/THERMAL_SCHEDULE.md (wake warm-up relative to your
+temperature; no double room correction). Turn it on for a night when you want only the core
+temperature.
 
 "The temperature mechanism feels completely random." An audit of every input that could move
 the commanded temperature found about 35, including 8+ learners that change night to night, a
@@ -36,6 +42,5 @@ In simple mode these are not logged as "acted" or "control" episodes either.
 
 ## Switching it
 
-Settings key `simple_control` (`PUT /settings {"values": {"simple_control": false}}`), read by
-the daemon each minute. The library default is off (`sleepctl/config.py`); the live daemon
-turns it on (`dashboard/daemon/run_daemon.py`) unless the setting says false.
+Settings key `simple_control` (`PUT /settings {"values": {"simple_control": true}}`), read by
+the daemon each minute. Off by default (`sleepctl/config.py`, `_config_defaults`).
