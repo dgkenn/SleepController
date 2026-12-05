@@ -2168,6 +2168,11 @@ class SleepController:
                         new_floor = max(new_floor, prior + 0.5 * (chosen - prior))
                 except Exception:
                     pass
+            # ...but never above the warm edge of the comfort range: 2026-12-05 a burst of
+            # accidental taps to 99 F put the floor at 96.8 F.
+            warm_edge = (getattr(self, "comfort_profile", None) or {}).get("warm_edge_f")
+            if warm_edge is not None:
+                new_floor = min(new_floor, float(warm_edge))
             cur = getattr(self, "session_floor_f", None)
             self.session_floor_f = new_floor if cur is None else max(cur, new_floor)
         else:

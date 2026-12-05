@@ -104,3 +104,37 @@ def test_a_hand_on_the_pod_counts_and_old_nights_fade():
 def test_weighted_median():
     assert cr.weighted_median([(70, 1), (76.5, 5), (90, 1)]) == 76.5
     assert cr.weighted_median([]) is None
+
+
+def test_a_burst_of_taps_is_one_choice_and_a_blast_is_not_a_sleeping_temperature():
+    """2026-12-04 01:25: seven taps in 12 s from -9 to +56 (99 F)."""
+    c = _db()
+    t0 = datetime(2026, 12, 5, 1, 25, 52)
+    for i, lvl in enumerate((-1, 6, 16, 26, 37, 47, 56)):
+        c.execute("INSERT INTO events (ts, code, data) VALUES (?, 'user_override_adopted', ?)",
+                  ((t0 + timedelta(seconds=2 * i)).isoformat(),
+                   json.dumps({"observed_level": lvl})))
+    c.commit()
+    s = cr._samples(c, datetime(2026, 11, 30))
+    votes = [v for ph in s.values() for ps in ph.values() for v in ps]
+    assert votes == []           # only the last tap (99 F) counts, and 99 F is above MAX_F
+
+
+def test_asleep_on_an_untouched_temperature_is_weaker_evidence(monkeypatch):
+    c = _db()
+    t = datetime(2026, 12, 5, 2, 30)
+    while t < datetime(2026, 12, 5, 10, 0):           # 7.5 h asleep in Auto at level +1
+        c.execute("INSERT INTO state_history (ts, state, mode, extra) VALUES (?,?,?,?)",
+                  (t.isoformat(), "maintenance", "auto",
+                   json.dumps({"device_target_level": 1, "power_on": True})))
+        t += timedelta(minutes=1)
+    c.commit()
+    rev = cr.revealed(c, datetime(2026, 12, 5, 11))
+    assert abs(rev["neutral_f"] - 81.0) < 0.01                          # level +1 = 81 F
+    night = cr._kv_get(c, {})["2026-12-04"]
+    assert abs(night["minutes"] - 450 * cr.ACCEPTED_WEIGHT) < 1.0     # weighted, not 450
+
+
+def test_late_warmth_is_measured_from_the_neutral_actually_used():
+    assert cr.phase_extra({"late": 80.75, "middle": 76.5}, 81.0) == {"late": 0.0, "middle": 0.0}
+    assert cr.phase_extra({"late": 89.0}, 76.5) == {"late": cr.MAX_LATE_EXTRA_F}

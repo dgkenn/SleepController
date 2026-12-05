@@ -37,6 +37,11 @@ KEEP_NIGHTS = 90
 MAX_LATE_EXTRA_F = 4.0         # late-night warmth above the neutral, at most
 MAX_EARLY_MIDDLE_EXTRA_F = 3.0
 MIN_F, MAX_F = 60.0, 95.0      # a chosen temperature outside this is not a comfort choice
+#: Asleep in Auto on a temperature you left alone: evidence, weaker than a choice (per minute).
+ACCEPTED_WEIGHT = 0.3
+ASLEEP_STATES = ("maintenance", "wake_window", "wake_recovery")
+#: Taps this close together are one choice (the last one).
+BURST_S = 120.0
 
 
 def _phase(t: datetime) -> str:
@@ -114,21 +119,41 @@ def _samples(conn, since: datetime) -> Dict[str, Dict[str, List[Tuple[float, flo
             continue
         gap = 1.0 if prev_t is None else max(0.0, min(5.0, (t - prev_t).total_seconds() / 60.0))
         prev_t = t
-        if str(mode or "") != "manual" or str(state or "").lower() in ("idle", "off", ""):
+        st = str(state or "").lower()
+        if st in ("idle", "off", ""):
             continue
         try:
             e = json.loads(extra) if isinstance(extra, str) else (extra or {})
-            f = float(e.get("manual_target_f"))
         except Exception:
             continue
-        if e.get("power_on") is False or not math.isfinite(f):
+        if e.get("power_on") is False:
             continue
-        add(t, f, gap)
+        if str(mode or "") == "manual":
+            try:
+                f = float(e.get("manual_target_f"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(f):
+                add(t, f, gap)
+        elif str(mode or "") == "auto" and st in ASLEEP_STATES:
+            # Asleep on a temperature you did not change is evidence too, if weaker than a
+            # choice: 2026-12-04 the bed sat at 81 F for 7.5 h after a 99 F bedtime blast and
+            # nobody touched it.
+            try:
+                f = float(target_f_of(e))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(f):
+                add(t, f, gap * ACCEPTED_WEIGHT)
     try:
         evs = conn.execute("SELECT ts, data FROM events WHERE code = 'user_override_adopted' "
                            "AND ts >= ?", (since.isoformat(),)).fetchall()
     except Exception:
         evs = []
+    # A burst of taps is ONE choice: only its last level counts. 2026-12-04 01:25 seven taps in
+    # 12 s walked the bed from -9 to +56; counted one by one they were seven 30-min votes at
+    # 81-99 F, which would have set the next night at ~89 F.
+    taps = []
     for ts, data in evs:
         t = _parse(ts)
         try:
@@ -136,10 +161,24 @@ def _samples(conn, since: datetime) -> Dict[str, Dict[str, List[Tuple[float, flo
             lvl = d.get("observed_level")
             if t is None or lvl is None or d.get("side_off"):
                 continue
-            add(t, float(level_to_fahrenheit(int(lvl))), OVERRIDE_MINUTES)
+            taps.append((t, int(lvl)))
         except Exception:
             continue
+    taps.sort()
+    for i, (t, lvl) in enumerate(taps):
+        if i + 1 < len(taps) and (taps[i + 1][0] - t).total_seconds() <= BURST_S:
+            continue                                   # superseded within the burst
+        add(t, float(level_to_fahrenheit(lvl)), OVERRIDE_MINUTES)
     return out
+
+
+def target_f_of(extra: dict) -> float:
+    """The temperature the bed was told to hold, from a state_history row's extra."""
+    from sleepctl.controller.calibration import level_to_fahrenheit
+    lvl = extra.get("device_target_level")
+    if lvl is None:
+        raise ValueError("no level")
+    return float(level_to_fahrenheit(int(lvl)))
 
 
 def update(conn, now: Optional[datetime] = None) -> Dict[str, dict]:
@@ -188,17 +227,29 @@ def revealed(conn, now: Optional[datetime] = None) -> Optional[dict]:
     neutral = weighted_median(allp)
     if neutral is None:
         return None
-    extra = {}
+    phase_f = {}
     for ph, pairs in per.items():
         m = weighted_median(pairs)
+        if m is not None:
+            phase_f[ph] = round(m, 2)
+    latest_rec = nights.get(latest.date().isoformat()) or {}
+    return {"neutral_f": round(neutral, 2), "phase_f": phase_f,
+            "phase_extra_f": phase_extra(phase_f, neutral), "n_eff": round(n_eff, 2),
+            "nights": len(allp), "latest_night": latest.date().isoformat(),
+            "latest_f": latest_rec.get("all")}
+
+
+def phase_extra(phase_f: dict, neutral_f: float) -> Dict[str, float]:
+    """How much warmer than ``neutral_f`` you have chosen each phase, capped. Measured from the
+    neutral the bed will USE: from a lower one, +4 F of late warmth stacked on a raised neutral
+    would run the bed warmer than anything you slept at."""
+    out = {}
+    for ph, m in (phase_f or {}).items():
         if m is None:
             continue
         cap = MAX_LATE_EXTRA_F if ph == "late" else MAX_EARLY_MIDDLE_EXTRA_F
-        extra[ph] = round(max(0.0, min(cap, m - neutral)), 2)
-    latest_rec = nights.get(latest.date().isoformat()) or {}
-    return {"neutral_f": round(neutral, 2), "phase_extra_f": extra, "n_eff": round(n_eff, 2),
-            "nights": len(allp), "latest_night": latest.date().isoformat(),
-            "latest_f": latest_rec.get("all")}
+        out[ph] = round(max(0.0, min(cap, float(m) - float(neutral_f))), 2)
+    return out
 
 
 def blend(model_neutral_f: float, rev: Optional[dict]) -> Tuple[float, str]:

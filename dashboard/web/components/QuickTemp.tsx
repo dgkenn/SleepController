@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api, type BedNow, type RoomInfo } from '@/lib/api';
 import BedNowLine from '@/components/BedNowLine';
 import { fToLevel, formatDial, levelToDial, levelToF, stepDeltaF } from '@/lib/dial';
@@ -33,8 +33,22 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
 
   const level = optimisticLevel ?? liveLevel;
 
+  // Phantom touches: 2026-12-05 a phone left on the bed sent seven "+" in 12 s. After two
+  // quick taps the buttons pause for a few seconds; a deliberate third tap still works then.
+  const tapTimes = useRef<number[]>([]);
+  const [paused, setPaused] = useState(false);
+
   const step = async (steps: number) => {
-    if (!powerOn) return;
+    if (!powerOn || paused) return;
+    const nowMs = Date.now();
+    tapTimes.current = tapTimes.current.filter((t) => nowMs - t < 6000).concat(nowMs);
+    if (tapTimes.current.length >= 2) {
+      setPaused(true);
+      setTimeout(() => {
+        tapTimes.current = [];
+        setPaused(false);
+      }, 4000);
+    }
     const from = level ?? -40;
     const delta = stepDeltaF(from, steps);
     if (Math.abs(delta) < 0.01) return;
@@ -57,7 +71,7 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
       <div className="flex items-center justify-between gap-4">
         <button
           onClick={() => step(-1)}
-          disabled={!powerOn || busy}
+          disabled={!powerOn || busy || paused}
           className="w-14 h-14 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white flex items-center justify-center active:scale-90 transition disabled:opacity-30"
           aria-label="Cooler"
         >
@@ -77,13 +91,18 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
         </div>
         <button
           onClick={() => step(1)}
-          disabled={!powerOn || busy}
+          disabled={!powerOn || busy || paused}
           className="w-14 h-14 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white flex items-center justify-center active:scale-90 transition disabled:opacity-30"
           aria-label="Warmer"
         >
           +
         </button>
       </div>
+      {paused && (
+        <p className="text-[11px] text-gray-500 text-center mt-2">
+          Two quick taps — pausing a moment so a pocket or pillow can&apos;t keep turning it up.
+        </p>
+      )}
       <BedNowLine bed={bed} room={room} powerOn={powerOn} />
       {heldHint && powerOn && (
         <p className="text-[11px] text-gray-600 text-center mt-2">

@@ -248,6 +248,7 @@ def comfort_errors(conn, now: Optional[datetime] = None) -> Dict[str, Tuple[floa
                             ).fetchall()
     except Exception:
         rows = []
+    changes = []
     for ts, data in rows:
         t = _parse(ts)
         if t is None or 8 <= t.hour < 20:
@@ -255,9 +256,24 @@ def comfort_errors(conn, now: Optional[datetime] = None) -> Dict[str, Tuple[floa
         try:
             d = json.loads(data or "{}")
             obs, ours = d.get("observed_level"), d.get("commanded_level")
-            if obs is None or ours is None:
+            if obs is None or ours is None or d.get("side_off"):
                 continue
-            delta = level_to_fahrenheit(int(obs)) - level_to_fahrenheit(int(ours))
+            changes.append((t, int(ours), int(obs)))
+        except Exception:
+            continue
+    # A burst of changes seconds apart is ONE change, from where it started to where it ended
+    # (2026-12-05: seven accidental taps in 12 s were seven "wanted warmer" votes).
+    changes.sort()
+    merged = []
+    for t, ours, obs in changes:
+        if merged and (t - merged[-1][3]).total_seconds() <= 120.0:
+            first_t, first_ours, _, _ = merged[-1]
+            merged[-1] = (first_t, first_ours, obs, t)
+        else:
+            merged.append((t, ours, obs, t))
+    for t, ours, obs, _last in merged:
+        try:
+            delta = level_to_fahrenheit(obs) - level_to_fahrenheit(ours)
         except Exception:
             continue
         if not math.isfinite(delta) or abs(delta) < 0.25:

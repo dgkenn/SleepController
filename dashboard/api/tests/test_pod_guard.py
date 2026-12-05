@@ -191,6 +191,7 @@ def _in_session(d):
 def test_a_warmer_override_raises_tonights_floor_a_degree_above_where_they_were():
     d, repo, writes = _armed(commanded=-58, ago_s=600)
     _in_session(d)
+    d.cycle.controller.comfort_profile = None     # no warm-edge cap in this test
     _schedule(d, -3, activity="temperatureControl")
     _run(d._guard_pod(_frame(-58), datetime.now()))
     from sleepctl.controller.calibration import level_to_fahrenheit
@@ -471,3 +472,31 @@ def test_in_manual_a_hand_on_the_pod_becomes_the_manual_temperature():
     assert writes == []                                           # not written back over
     from sleepctl.controller.calibration import level_to_fahrenheit
     assert abs(d.manual_target_f - level_to_fahrenheit(30)) < 0.11
+
+
+def test_a_burst_of_accidental_app_taps_is_limited_and_capped():
+    """2026-12-05 01:25: seven "+" from a phone in 12 s held the bed at 99 F for an hour."""
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "cool_edge_f": 74.5,
+                                          "warm_edge_f": 81.0}
+    d.last_target_f = 78.5
+    d._app_nudge_log = []
+    for _ in range(7):
+        _run(d._app_override({"delta_f": 3.2}, "nudge_temp"))
+    from sleepctl.controller.calibration import level_to_fahrenheit
+    held_f = d._user_override.get("target_f")
+    assert held_f is not None and held_f <= 78.5 + d.APP_NUDGE_BURST_MAX_F + 0.01
+    assert held_f <= 81.0 + d.APP_NIGHT_OVER_WARM_F
+    assert len(writes) <= 2
+    assert level_to_fahrenheit(writes[-1]) <= 85.1
+    # tonight's floor never climbs above the comfort range's warm edge
+    assert (d.cycle.controller.session_floor_f or 0) <= 81.0 + 1e-9
+
+
+def test_a_deliberate_set_temp_is_still_capped_at_night_in_auto():
+    d, repo, writes = _armed(commanded=-19, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "warm_edge_f": 81.0}
+    _run(d._app_override({"target_f": 104.0}, "set_temp"))
+    assert d._user_override["target_f"] == 85.0

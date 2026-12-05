@@ -452,7 +452,8 @@ class LiveDashboardDaemon:
                 self.wake = None
         self._night_wake_before_nap = None
         try:
-            self.cycle.controller.end_bed_session(reason)
+            # the daemon's clock (the one every decision uses), not the controller's default
+            self.cycle.controller.end_bed_session(reason, now=datetime.now())
         except Exception as exc:
             self._skip("controller session end", exc)
             self.cycle.controller.set_session("night", keep_light=False)
@@ -607,8 +608,12 @@ class LiveDashboardDaemon:
                            if comfort and comfort.get("neutral_f") is not None
                            else float(controller.thermal.profile.neutral_f))
                 new_n, why = cr.blend(model_n, rev)
+                # per-phase warmth measured from the neutral the bed will actually use
                 self._comfort_revealed = {**(rev or {}), "model_neutral_f": model_n,
-                                          "neutral_f": new_n, "why": why}
+                                          "neutral_f": new_n, "why": why,
+                                          "phase_extra_f": cr.phase_extra(
+                                              (rev or {}).get("phase_f") or {}, new_n)}
+                rev = self._comfort_revealed if rev else None
                 if rev and abs(new_n - model_n) > 1e-6:
                     late = float((rev.get("phase_extra_f") or {}).get("late") or 0.0)
                     comfort = dict(comfort or {})
@@ -1150,6 +1155,11 @@ class LiveDashboardDaemon:
         return (self.mode == "auto" and self._session_running() and not p.get("manual")
                 and not self.paused and self.power_on)
 
+    APP_NUDGE_BURST_S = 30.0
+    APP_NUDGE_BURST_MAX_F = 7.0      # about two Eight Sleep dial steps
+    APP_NIGHT_OVER_WARM_F = 4.0
+    APP_NIGHT_MAX_F = 95.0
+
     async def _app_override(self, p: dict, kind: str) -> None:
         now = self.client.now()
         ctl = self.cycle.controller
@@ -1160,8 +1170,42 @@ class LiveDashboardDaemon:
         else:
             base_f = float(self.last_target_f if self.last_target_f is not None
                            else cs.NUDGE_FALLBACK_F)
+        # Phantom touches: 2026-12-05 01:25 a phone with the dashboard open sent seven "+"
+        # in 12 s as the user lay down (they touched nothing); the bed was held at 99 F for an
+        # hour. A burst is limited to APP_NUDGE_BURST_MAX_F of change per APP_NUDGE_BURST_S;
+        # taps beyond it are ignored (a real second burst a minute later still works).
+        if kind == "nudge_temp":
+            mono = time.monotonic()
+            delta = abs(float(p.get("delta_f", 0) or 0.0))
+            recent = [(t0, d0) for t0, d0 in getattr(self, "_app_nudge_log", [])
+                      if mono - t0 <= self.APP_NUDGE_BURST_S]
+            if sum(d0 for _, d0 in recent) + delta > self.APP_NUDGE_BURST_MAX_F:
+                self._app_nudge_log = recent
+                if not getattr(self, "_app_nudge_ignored", False):
+                    self._app_nudge_ignored = True
+                    self._log("app temperature taps ignored: more than "
+                              f"{self.APP_NUDGE_BURST_MAX_F:.0f}F in "
+                              f"{self.APP_NUDGE_BURST_S:.0f}s looks like an accidental burst")
+                    self._emit_event("device", "warning", "app_taps_ignored",
+                                     "Several temperature taps in a few seconds were ignored "
+                                     "(possible accidental touches).", {"delta_f": delta})
+                return
+            self._app_nudge_ignored = False
+            self._app_nudge_log = recent + [(mono, delta)]
         target = (cs.clamp_temp(p.get("target_f")) if kind == "set_temp"
                   else cs.clamp_temp(base_f + float(p.get("delta_f", 0))))
+        # ...and a change from the app during a night is held at most a few degrees above the
+        # warm edge of your comfort range (never above APP_NIGHT_MAX_F): Manual mode is the way
+        # to run the bed hotter on purpose.
+        band = getattr(ctl, "comfort_profile", None) or {}
+        warm = band.get("warm_edge_f")
+        cap = min(self.APP_NIGHT_MAX_F,
+                  (float(warm) if warm is not None else float(ctl.thermal.profile.neutral_f) + 3.0)
+                  + self.APP_NIGHT_OVER_WARM_F)
+        if target > cap:
+            self._log(f"app temperature change capped at {cap:.1f}F (asked {target:.1f}F); "
+                      "use Manual to run the bed hotter")
+            target = cap
         level = ctl.thermal.to_level(target)
         ours = getattr(self, "_last_commanded_level", None)
         if ours is None:
