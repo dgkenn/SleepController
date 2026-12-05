@@ -108,6 +108,7 @@ function HomeContent() {
             powerOn={data.power_on ?? true}
             bed={data.bed_now}
             room={data.room}
+            simple={data.simple_control}
             heldHint={data.mode === 'auto' && !['idle', 'off', 'stopped'].includes(String(data.state).toLowerCase())}
           />
 

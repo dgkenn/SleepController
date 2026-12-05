@@ -345,6 +345,19 @@ class Tunables:
     # feed-forward bias comes from it (room colder than your usual -> bed warmer), by a slope
     # learned from your own comfort (sleepctl.learning.room_comfort), within the cap above.
     room_comfort_enabled: bool = True
+    # SIMPLE MODE (2026-12-05: "the temperature mechanism feels completely random"). The bed is
+    # your learned temperature (comfort_revealed), a warm start at bedtime and a gentle rise
+    # before the alarm. Autopilot's curve, pre-emption, steering, cold rescue, weather/room
+    # adjustments, trials and the onset/wake explorers stop moving the bed (they keep recording);
+    # a change you make holds until you change it again or the night ends. docs/SIMPLE_MODE.md.
+    # Off in the library (the engine's tests exercise every system); the live daemon turns it ON
+    # (run_daemon.py) unless the Settings toggle ``simple_control`` is false.
+    simple_control: bool = False
+    simple_bedtime_warm_f: float = 2.5
+    simple_wake_warm_f: float = 2.0
+    simple_min_f: float = 60.0
+    simple_max_f: float = 95.0
+    simple_hold_night_min: float = 720.0      # "until the night ends" for a change you make
     # "Snooze" on a ringing wake: bed vibration, lights and phone stop for this long, then
     # start again (1-30; the app can ask for another length).
     wake_snooze_min: int = 9

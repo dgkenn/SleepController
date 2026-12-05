@@ -1662,6 +1662,8 @@ def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep
 #: the legacy numbers an old client may still send (stored, applied by nothing; see above).
 _SETTINGS_KEYS: dict = {
     "pod_guard": bool, "thermal_trial": bool,
+    # Simple mode (docs/SIMPLE_MODE.md): read by the daemon each minute; on unless set false.
+    "simple_control": bool,
     **{k: float for k in ("neutral_temp_f", "deep_bias_temp_f", "wake_ramp_temp_f",
                           "wake_window_min", "wake_vibration_power", "max_step_f",
                           "hrv_target_ms", "wake_events_max")},
@@ -1686,6 +1688,8 @@ def _config_defaults() -> dict:
         # n-of-1 randomized maintenance-temperature offset. On since 2026-09-20 to answer
         # whether cooling prevents this user's awakenings or causes them; the toggle stops it.
         "thermal_trial": bool(getattr(AppConfig.default().thermal_trial, "enabled", False)),
+        # Simple mode: the bed is your temperature + a bedtime warm start + a rise for the alarm.
+        "simple_control": True,
     }
 
 

@@ -1105,7 +1105,11 @@ def main() -> None:
                 wearable = BridgeWearableSource(repo)
             except Exception as exc:
                 print(f"[daemon] phone-sensor fusion disabled: {exc}", flush=True)
-        daemon = LiveDashboardDaemon(AppConfig.default(), client, repo, dry_run=dry_run,
+        cfg = AppConfig.default()
+        # The live bed runs SIMPLE MODE unless the Settings toggle (simple_control) says
+        # otherwise: your temperature, a bedtime warm start, a rise for the alarm, nothing else.
+        cfg.tunables.simple_control = True
+        daemon = LiveDashboardDaemon(cfg, client, repo, dry_run=dry_run,
                                      weather=weather, wearable=wearable)
         _daemon_ref["d"] = daemon
         await daemon.run(poll_seconds=args.poll_seconds,

@@ -678,6 +678,13 @@ class LiveDashboardDaemon:
             self._onset_cold_settle_f = next_cold_settle_f(cold.onset_cold_settle_f, yday)
             controller.set_onset_cold_settle(self._onset_cold_settle_f)
             self._warm_pulse_on, _ = decide_warm_pulse(onset_records(self.repo), yday)
+            if self._simple():
+                # simple mode: a fixed warm start every night (recorded as what it is, so the
+                # onset learner is not credited with an arm it never delivered)
+                self._onset_warm_f = float(getattr(self.cfg.tunables,
+                                                   "simple_bedtime_warm_f", 2.5))
+                controller.set_onset_warm(self._onset_warm_f)
+                self._warm_pulse_on = True
             controller.set_warm_pulse_arm(self._warm_pulse_on)
             # Deepening-response: gate tonight's deepen actuation on the learned do-no-harm policy
             # and the n-of-1 control schedule (does cooling actually deepen you, without waking you?).
@@ -763,19 +770,23 @@ class LiveDashboardDaemon:
             # The standing program (learning.auto_experiments): concludes / adopts / starts the
             # next "Auto:" experiment, judged on the Apple-measured recovery score. Never touches
             # an experiment started by hand.
-            try:
-                from sleepctl.learning.auto_experiments import labels_actionable
-                from sleepctl.learning.auto_experiments import tick as _auto_tick
-                auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
-                                  superseded=self._autopilot_on())
-                if auto.get("action") not in ("off", "waiting", "running"):
-                    self._log(f"experiment program: {auto}")
-            except Exception as exc:
-                self._skip("experiment program", exc)
-            # the NIGHT's date (noon cutoff), as outcomes are keyed: the calendar date re-armed
-            # the bed differently after a 01:00 restart (2026-12-04 break test)
-            prof, arm = apply_experiment_arm(self.repo, self.cycle.night_date(datetime.now()),
-                                             base)
+            if self._simple():
+                # simple mode: no experiment program, no experiment arm on the bed
+                prof, arm = base, None
+            else:
+                try:
+                    from sleepctl.learning.auto_experiments import labels_actionable
+                    from sleepctl.learning.auto_experiments import tick as _auto_tick
+                    auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
+                                      superseded=self._autopilot_on())
+                    if auto.get("action") not in ("off", "waiting", "running"):
+                        self._log(f"experiment program: {auto}")
+                except Exception as exc:
+                    self._skip("experiment program", exc)
+                # the NIGHT's date (noon cutoff), as outcomes are keyed: the calendar date
+                # re-armed the bed differently after a 01:00 restart (2026-12-04 break test)
+                prof, arm = apply_experiment_arm(
+                    self.repo, self.cycle.night_date(datetime.now()), base)
             controller.set_setpoints(prof)
             self.active_experiment = arm
             if arm and arm.get("applied"):
@@ -862,7 +873,8 @@ class LiveDashboardDaemon:
         learned from each night's awakenings and manual changes. One plan per night: a restart
         reuses it instead of re-drawing."""
         ctl = self.cycle.controller
-        if not self._autopilot_on():
+        # Simple mode: no time-of-night curve (and so no night scored as a plan that never ran).
+        if not self._autopilot_on() or self._simple():
             ctl.autopilot_offsets = None
             self.autopilot_plan = None
             return
@@ -907,6 +919,9 @@ class LiveDashboardDaemon:
         would both corrupt that arm and confound the two experiments with each other. Same for a
         HELD night from the older standing trial. When we skip, we say so, so the audit trail
         shows why a night carries no thermal arm."""
+        if self._simple():
+            self.thermal_trial_arm = None       # simple mode: no trials move the bed
+            return
         try:
             trial_cfg = getattr(self.cfg, "thermal_trial", None)
             if trial_cfg is None:
@@ -957,6 +972,9 @@ class LiveDashboardDaemon:
         pattern as the standing trial in ``_attach_profiles``). Applied AFTER the standing trial
         so a HELD night from that (older, coarser) system still wins if both are ever enabled at
         once; a SHAM night here is equally conservative either way."""
+        if self._simple():
+            self.efficacy_trial_arm = None      # simple mode: no trials
+            return
         try:
             from sleepctl.ml.efficacy_trial import apply_trial_arm
             base = self.cycle.controller.thermal.profile
@@ -1086,6 +1104,9 @@ class LiveDashboardDaemon:
         because it may just as well be our own previous override still in force."""
         try:
             hold = float(getattr(self.cfg.tunables, "user_override_hold_min", 60.0) or 0.0)
+            if self._simple():
+                # simple mode: your change holds until you change it again or the night ends
+                hold = float(getattr(self.cfg.tunables, "simple_hold_night_min", 720.0) or hold)
             prev = getattr(self, "_user_override", None)
             if prev and prev.get("level") == observed and now < prev.get("until", now):
                 return                      # already holding this one
@@ -1154,6 +1175,26 @@ class LiveDashboardDaemon:
         flagged ``{"manual": true}``) is a timed override like the dial, not a mode switch."""
         return (self.mode == "auto" and self._session_running() and not p.get("manual")
                 and not self.paused and self.power_on)
+
+    def _simple(self) -> bool:
+        """Simple mode: see SleepController._simple_target. The Settings toggle
+        (settings_kv ``simple_control``) wins over the config default; read at most once a
+        minute, and copied onto the tunables the controller reads."""
+        now = time.monotonic()
+        cached = getattr(self, "_simple_cache", None)
+        if cached is not None and now - cached[1] < 60.0:
+            return cached[0]
+        on = bool(getattr(self.cfg.tunables, "simple_control", False))
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         ("simple_control",)).fetchone()
+            if row and row[0] not in (None, ""):
+                on = bool(json.loads(row[0]))
+        except Exception:
+            pass
+        self.cfg.tunables.simple_control = on
+        self._simple_cache = (on, now)
+        return on
 
     APP_NUDGE_BURST_S = 30.0
     APP_NUDGE_BURST_MAX_F = 7.0      # about two Eight Sleep dial steps
@@ -2935,6 +2976,7 @@ class LiveDashboardDaemon:
                       # re-anchor and what the morning reviews have added. No biometrics.
                       "comfort_anchor": getattr(self, "_comfort_anchor", None),
                       "comfort_revealed": getattr(self, "_comfort_revealed", None),
+                      "simple_control": self._simple(),
                       # The wake light: configured, and whether a dose is running.
                       "wake_light": self._wake_light_status(),
                       # The phone alarm: ringing or not, backend, sends. No topic, keys or
@@ -4834,7 +4876,10 @@ class LiveDashboardDaemon:
                     and getattr(self.cycle.controller, "night_targets", None) is None):
                 self._ensure_night_targets("mid-session")
             # The ledger must know when the bed is not following the controller (manual mode).
-            self.cycle.controller.actuation_suspended = (self.mode != "auto") or bool(self.dry_run)
+            # (Simple mode too: its maneuvers never reach the bed, so none is logged as acted
+            # or as a control.)
+            self.cycle.controller.actuation_suspended = ((self.mode != "auto")
+                                                         or bool(self.dry_run) or self._simple())
             decision = self.cycle.decide(frame, self.context, now)
             self._maybe_replan_nap()
             self._maybe_log_onset()

@@ -14,12 +14,14 @@ interface QuickTempProps {
   bed?: BedNow | null;
   /** The bedroom temperature and the bed's compensation for it. */
   room?: RoomInfo | null;
+  /** Simple mode on the bed (a change holds for the rest of the night). */
+  simple?: boolean;
 }
 
 /** Realtime bed control on the Home screen, on the Eight Sleep dial (-10 ... +10). Each +/-
  *  is ONE dial step (ten Pod levels), like the Eight Sleep app; the daemon applies it within
  *  ~1 s and the value reconciles with the live status stream. °F (the water) is shown small. */
-export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, room }: QuickTempProps) {
+export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, room, simple = false }: QuickTempProps) {
   const [optimisticLevel, setOptimisticLevel] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -106,7 +108,9 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
       <BedNowLine bed={bed} room={room} powerOn={powerOn} />
       {heldHint && powerOn && (
         <p className="text-[11px] text-gray-600 text-center mt-2">
-          A change holds for an hour, then Autopilot takes over again (and learns from it).
+          {simple
+            ? 'Simple mode: a change holds for the rest of the night, and the bed learns it.'
+            : 'A change holds for an hour, then Autopilot takes over again (and learns from it).'}
         </p>
       )}
     </div>

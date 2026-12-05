@@ -148,6 +148,10 @@ export interface StatusResponse {
   bed_now?: BedNow | null;
   room?: RoomInfo | null;
   wake_alert?: WakeAlert | null;
+  /** Simple mode: your temperature + a bedtime warm start + a rise for the alarm, nothing else */
+  simple_control?: boolean;
+  /** your learned comfortable water temperature (°F) */
+  comfort_f?: number | null;
   recommendation: Recommendation;
   last_night: LastNight | null;
   alerts: Alert[];

@@ -1591,6 +1591,22 @@ class SleepController:
         else:
             self._cold_since = None
 
+        # SIMPLE MODE (``simple_control``): the bed is your temperature, a warm start at bedtime
+        # and a gentle rise before the alarm -- nothing else moves it. Every other input above
+        # still runs (so the learners keep their records) but is overruled here.
+        simple = self._simple_target(state, intent, now, required_wake, cfg)
+        if simple is not None:
+            new_f, why = simple
+            prev = self._last_target_f
+            step = float(getattr(cfg.tunables, "max_step_f", 2.0) or 2.0)
+            if prev is not None:
+                new_f = max(prev - step, min(prev + step, new_f))
+            target_f = round(new_f, 2)
+            level = self.thermal.to_level(target_f)
+            action = self._action_for(prev if prev is not None else target_f, target_f)
+            reason = f"simple: {why}"
+            self.thermal.note_override(target_f, now=now)
+
         self._last_target_f = target_f
         decision = self._build(
             now, state, objective, intent, target_f, level, action, reason,
@@ -1727,6 +1743,43 @@ class SleepController:
     #: a light-sleep moment in a 90-minute cycle; applied to a 20-minute power nap it opened
     #: twelve minutes in -- before the sleeper had even reached onset -- and woke them there.
     NAP_WAKE_WINDOW_MAX_MIN = 5.0
+
+    def _simple_target(self, state, intent, now, required_wake, cfg):
+        """Simple mode's whole control law, or None when it does not apply (off, idle, a nap).
+
+        * bedtime (INDUCTION, warm-opener phase): your temperature + ``simple_bedtime_warm_f``;
+        * asleep (INDUCTION settle, MAINTENANCE, WAKE_RECOVERY): your temperature, flat;
+        * WAKE_WINDOW: rising linearly to your temperature + ``simple_wake_warm_f`` at the alarm.
+        Bounded to ``simple_min_f``..``simple_max_f``."""
+        t = cfg.tunables
+        if not bool(getattr(t, "simple_control", False)):
+            return None
+        if getattr(self, "session_mode", "night") in ("nap_power", "nap_cycle"):
+            return None                       # naps keep their own (short, light) program
+        n = float(self.thermal.profile.neutral_f)
+        if state is ControllerState.INDUCTION:
+            if intent is ThermalIntent.ONSET_WARM:
+                f, why = n + float(getattr(t, "simple_bedtime_warm_f", 2.5)), "bedtime warm start"
+            else:
+                f, why = n, "your temperature"
+        elif state in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY):
+            f, why = n, "your temperature"
+        elif state is ControllerState.WAKE_WINDOW:
+            warm = float(getattr(t, "simple_wake_warm_f", 2.0))
+            window = self.effective_wake_window_min()
+            frac = 1.0
+            if required_wake is not None:
+                try:
+                    left = (required_wake - now).total_seconds() / 60.0
+                    frac = max(0.0, min(1.0, 1.0 - left / window))
+                except TypeError:
+                    frac = 1.0
+            f, why = n + warm * frac, f"rising for the alarm (+{warm * frac:.1f}F)"
+        else:
+            return None
+        lo = float(getattr(t, "simple_min_f", 60.0))
+        hi = float(getattr(t, "simple_max_f", 95.0))
+        return max(lo, min(hi, f)), why
 
     def effective_wake_window_min(self) -> float:
         """Tonight's smart-wake window in minutes: the chosen one (set_wake_window) or the
