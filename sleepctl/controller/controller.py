@@ -2231,7 +2231,14 @@ class SleepController:
             lo = float(getattr(self.cfg.tunables, "maintenance_floor_f", 0.0) or 0.0)
             sf = getattr(self, "session_floor_f", None)
             if sf is not None:
-                lo = max(lo, float(sf))
+                sf = float(sf)
+                # Never above the comfort range's warm edge, whatever set it (a floor restored
+                # from before that rule, or raised by a burst of taps): 2026-12-05 11:06 a
+                # 96.8 F floor from accidental taps drove the wake window to 97 F.
+                warm_edge = (getattr(self, "comfort_profile", None) or {}).get("warm_edge_f")
+                if warm_edge is not None:
+                    sf = min(sf, float(warm_edge))
+                lo = max(lo, sf)
             hi = None if in_window else getattr(self, "session_ceiling_f", None)
             new = target_f
             if lo and new < lo:

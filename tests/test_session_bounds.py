@@ -133,3 +133,14 @@ def test_a_settle_never_cools_a_warmer_bed_while_cooling_is_disallowed():
     t, _ = th.resolve(ThermalIntent.SETTLE_COOL, NightObjective.OPTIMIZE, True, rem, None, None,
                       settle_nudge_f=0.0)
     assert t < rem
+
+
+def test_a_floor_above_the_warm_edge_never_heats_the_wake_window():
+    """2026-12-05 11:06: a 96.8 F floor (from accidental taps) took the wake window to 97 F."""
+    c, cfg = _c()
+    c.comfort_profile = {"neutral_f": 76.5, "cool_edge_f": 74.5, "warm_edge_f": 81.0}
+    c.session_floor_f = 96.8                       # e.g. restored from before the cap
+    t, _ = c._apply_session_bounds(ControllerState.WAKE_WINDOW, 78.0, 0)
+    assert t == 81.0
+    t, _ = c._apply_session_bounds(ControllerState.MAINTENANCE, 79.0, 0)
+    assert t == 81.0
