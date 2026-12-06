@@ -98,6 +98,13 @@ export interface WakeInfo {
 }
 
 /** Where the bed is right now and where it is heading (the Eight Sleep app's "now -> target"). */
+export interface CurveStatus {
+  active: boolean;
+  /** ISO local time the controller assumed you fell asleep, when it had to */
+  onset_assumed?: string | null;
+  latency_min?: number | null;
+}
+
 export interface BedNow {
   now_f: number | null;
   now_level: number | null;
@@ -150,6 +157,8 @@ export interface StatusResponse {
   wake_alert?: WakeAlert | null;
   /** Simple mode: your temperature + a bedtime warm start + a rise for the alarm, nothing else */
   simple_control?: boolean;
+  /** No live heart rate: the night follows the learned curve (docs/NO_SIGNAL_CURVE.md) */
+  curve?: CurveStatus | null;
   /** your learned comfortable water temperature (°F) */
   comfort_f?: number | null;
   recommendation: Recommendation;

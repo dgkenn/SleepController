@@ -309,6 +309,7 @@ def build_status(repo) -> dict:
         "room": _room_brief(extra.get("room")),                    # bedroom + its bed bias
         "wake_alert": extra.get("wake_alert"),                     # ringing / snoozed
         "simple_control": bool(extra.get("simple_control")),       # docs/SIMPLE_MODE.md
+        "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm

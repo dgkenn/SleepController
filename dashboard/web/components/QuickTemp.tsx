@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { api, type BedNow, type RoomInfo } from '@/lib/api';
+import { api, type BedNow, type CurveStatus, type RoomInfo } from '@/lib/api';
 import BedNowLine from '@/components/BedNowLine';
 import { fToLevel, formatDial, levelToDial, levelToF, stepDeltaF } from '@/lib/dial';
 
@@ -16,12 +16,14 @@ interface QuickTempProps {
   room?: RoomInfo | null;
   /** Simple mode on the bed (a change holds for the rest of the night). */
   simple?: boolean;
+  /** No live heart rate: following the learned curve. */
+  curve?: CurveStatus | null;
 }
 
 /** Realtime bed control on the Home screen, on the Eight Sleep dial (-10 ... +10). Each +/-
  *  is ONE dial step (ten Pod levels), like the Eight Sleep app; the daemon applies it within
  *  ~1 s and the value reconciles with the live status stream. °F (the water) is shown small. */
-export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, room, simple = false }: QuickTempProps) {
+export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, room, simple = false, curve }: QuickTempProps) {
   const [optimisticLevel, setOptimisticLevel] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -106,6 +108,15 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
         </p>
       )}
       <BedNowLine bed={bed} room={room} powerOn={powerOn} />
+      {curve?.active && powerOn && (
+        <p className="text-[11px] text-gray-500 text-center mt-2">
+          No live heart rate — following your learned curve
+          {curve.onset_assumed
+            ? ` (asleep assumed ${curve.onset_assumed.slice(11, 16)})`
+            : ''}
+          .
+        </p>
+      )}
       {heldHint && powerOn && (
         <p className="text-[11px] text-gray-600 text-center mt-2">
           {simple

@@ -109,6 +109,7 @@ function HomeContent() {
             bed={data.bed_now}
             room={data.room}
             simple={data.simple_control}
+            curve={data.curve}
             heldHint={data.mode === 'auto' && !['idle', 'off', 'stopped'].includes(String(data.state).toLowerCase())}
           />
 

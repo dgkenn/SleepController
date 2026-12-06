@@ -859,7 +859,19 @@ class LiveDashboardDaemon:
         # micro-trial's eligibility gate needs that, so it's applied here, not at daemon start-up.
         self._apply_efficacy_micro_trial()
         self._apply_thermal_dose_trial()
+        self._apply_curve_latency()
         self._apply_autopilot()
+
+    def _apply_curve_latency(self) -> None:
+        """Your usual time to fall asleep, for a night with no live heart rate (the controller
+        then assumes onset this long after you get into bed: SleepController._curve_tick).
+        From the mornings' measured nights (Apple's onset where it has one), bounded 5-45 min."""
+        try:
+            from sleepctl.controller.sleep_plan import median_onset_latency
+            self.cycle.controller.assumed_onset_latency_min = round(
+                median_onset_latency(self._watch_nights(14), default_min=20.0), 1)
+        except Exception as exc:
+            self._skip("curve onset latency", exc)
 
     def _autopilot_on(self) -> bool:
         try:
@@ -2981,6 +2993,8 @@ class LiveDashboardDaemon:
                       "comfort_anchor": getattr(self, "_comfort_anchor", None),
                       "comfort_revealed": getattr(self, "_comfort_revealed", None),
                       "simple_control": self._simple(),
+                      # No live heart rate: the night follows the learned curve.
+                      "curve": self._curve_status(),
                       # The wake light: configured, and whether a dose is running.
                       "wake_light": self._wake_light_status(),
                       # The phone alarm: ringing or not, backend, sends. No topic, keys or
@@ -4403,10 +4417,22 @@ class LiveDashboardDaemon:
                 # previous night's plan: plan tonight now (2026-12-04 break test).
                 self._apply_autopilot()
             from sleepctl.learning import autopilot
+            ctl = self.cycle.controller
             autopilot.note_tick(self.repo.conn, nd, bool(
-                self.mode == "auto" and self.cycle.controller.autopilot_offsets))
+                self.mode == "auto" and ctl.autopilot_offsets),
+                curve=bool(getattr(ctl, "curve_active", False)))
+            if getattr(ctl, "onset_assumed", False) and ctl.sleep_onset_time is not None:
+                # The curve's phases ran from this onset: the morning scoring must use it.
+                autopilot.note_assumed_onset(self.repo.conn, nd, ctl.sleep_onset_time)
         except Exception as exc:
             self._skip("autopilot tick count", exc)
+
+    def _curve_status(self) -> dict:
+        ctl = self.cycle.controller
+        onset = ctl.sleep_onset_time if getattr(ctl, "onset_assumed", False) else None
+        return {"active": bool(getattr(ctl, "curve_active", False)),
+                "onset_assumed": onset.isoformat(timespec="minutes") if onset else None,
+                "latency_min": getattr(ctl, "assumed_onset_latency_min", None)}
 
     def _autopilot_status(self) -> dict:
         p = getattr(self, "autopilot_plan", None) or {}

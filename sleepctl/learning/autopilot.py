@@ -445,8 +445,10 @@ def _parse(ts) -> Optional[datetime]:
         return None
 
 
-def _apple_awake(conn, lo: datetime, hi: datetime):
-    """Apple's sleep segments in [lo, hi]: (onset, final wake, [awake (start, end)]) or None."""
+def _apple_awake(conn, lo: datetime, hi: datetime, kinds=("apple",)):
+    """Apple's sleep segments in [lo, hi]: (onset, final wake, [awake (start, end)]) or None.
+    ``kinds``: which writers of Health sleep to read (``("eightsleep",)``: the Eight Sleep
+    app's stages, the morning's data on a night without the Watch)."""
     try:
         from sleepctl.learning.wearable_consensus import source_kind
         from datetime import timezone as _tz
@@ -460,7 +462,7 @@ def _apple_awake(conn, lo: datetime, hi: datetime):
     segs = []
     for st, en, stage, src in rows:
         try:
-            if source_kind(src) != "apple":
+            if source_kind(src) not in kinds:
                 continue
         except Exception:
             continue
@@ -580,10 +582,21 @@ def score_night(conn, night_date: str, plan_rec: dict,
     night = _apple_awake(conn, lo, hi)
     source = "apple"
     if night is None:
+        # No Watch: the Eight Sleep app's own stages (written to Apple Health) are the morning's
+        # data, and better than our detector, which had no heart rate to work with.
+        night, source = _apple_awake(conn, lo, hi, kinds=("eightsleep",)), "eightsleep"
+    if night is None:
+        if is_curve_night(plan_rec):
+            return None        # blind for most of it: wait for the morning's sleep data
         night, source = _own_awake(conn, night_date), "ours"
     if night is None:
         return None
     onset, final, awake = night
+    # The phases ran from the onset the controller assumed (no live heart rate), not from the
+    # measured one: score each offset over the hours it actually ran.
+    assumed = _parse(plan_rec.get("assumed_onset")) if plan_rec.get("assumed_onset") else None
+    if assumed is not None and lo <= assumed < final:
+        onset = assumed
     if (final - onset).total_seconds() < 3 * 3600:
         return None
     # merge Apple's adjacent awake segments, keep the ones long enough to be awakenings
@@ -640,12 +653,18 @@ def _plan_ran(rec: dict) -> bool:
     return int(rec.get("applied_ticks") or 0) / n >= MIN_APPLIED_FRACTION
 
 
-def note_tick(conn, night_date: str, applied: bool, flush_every: int = 10) -> None:
+def note_tick(conn, night_date: str, applied: bool, flush_every: int = 10,
+              curve: bool = False) -> None:
     """Count a maintenance tick against tonight's plan: was the plan in force (auto mode,
-    Autopilot on, offsets set)? Buffered in memory, written every ``flush_every`` ticks."""
-    buf = _TICKS.setdefault(night_date, [0, 0])
+    Autopilot on, offsets set)? ``curve``: was it running with no live heart rate (the
+    learned curve alone, SleepController._curve_tick)? Buffered in memory, written every
+    ``flush_every`` ticks."""
+    buf = _TICKS.setdefault(night_date, [0, 0, 0])
+    if len(buf) < 3:
+        buf.append(0)
     buf[0] += 1
     buf[1] += 1 if applied else 0
+    buf[2] += 1 if curve else 0
     if buf[0] < flush_every:
         return
     hist = _kv_get(conn, "autopilot_plans", {}) or {}
@@ -653,8 +672,38 @@ def note_tick(conn, night_date: str, applied: bool, flush_every: int = 10) -> No
     if rec is not None:
         rec["maint_ticks"] = int(rec.get("maint_ticks") or 0) + buf[0]
         rec["applied_ticks"] = int(rec.get("applied_ticks") or 0) + buf[1]
+        rec["curve_ticks"] = int(rec.get("curve_ticks") or 0) + buf[2]
         _kv_set(conn, "autopilot_plans", hist)
-    _TICKS[night_date] = [0, 0]
+    _TICKS[night_date] = [0, 0, 0]
+
+
+_ASSUMED_NOTED: Dict[str, str] = {}
+
+
+def note_assumed_onset(conn, night_date: str, onset: datetime) -> None:
+    """Record the onset the controller ASSUMED with no live heart rate. The curve's phases ran
+    from it, so the morning scoring attributes each awakening to the offset that was actually
+    running (Apple's later onset would shift every phase boundary). Written once per value."""
+    iso = onset.isoformat(timespec="seconds")
+    if _ASSUMED_NOTED.get(night_date) == iso:
+        return
+    hist = _kv_get(conn, "autopilot_plans", {}) or {}
+    rec = hist.get(night_date)
+    if rec is None:
+        return
+    rec["assumed_onset"] = iso
+    _kv_set(conn, "autopilot_plans", hist)
+    _ASSUMED_NOTED[night_date] = iso
+
+
+#: A night that ran the curve (no live signal) for at least this share of its maintenance ticks
+#: is scored only from the morning's sleep data: our own detector saw nothing for those hours.
+CURVE_NIGHT_FRACTION = 0.3
+
+
+def is_curve_night(rec: dict) -> bool:
+    n = int(rec.get("maint_ticks") or 0)
+    return n > 0 and int(rec.get("curve_ticks") or 0) / n >= CURVE_NIGHT_FRACTION
 
 
 _TICKS: Dict[str, list] = {}

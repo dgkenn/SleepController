@@ -814,6 +814,12 @@ class Tunables:
     #: one learned from grogginess, 70-86 F) is absolute: with a learned neutral of 81 F a
     #: 74 F "warm-up" was a 7 F COOL-down in the last half hour of the night (2026-12-05).
     wake_ramp_min_above_neutral_f: float = 1.0
+    #: With no live heart rate for ``curve_blind_after_min`` (Watch off; the Pod's own vitals
+    #: arrive late), follow the learned time-of-night curve -- onset assumed at your usual
+    #: latency, then Autopilot's early/middle/late offsets -- instead of holding the last
+    #: command (SleepController._curve_tick, docs/NO_SIGNAL_CURVE.md).
+    curve_when_blind: bool = True
+    curve_blind_after_min: float = 10.0
     rem_warm_offset_f: float = 1.5  # small warm bias in REM (Autopilot RCT) above neutral
     level_min: int = -100
     level_max: int = 100

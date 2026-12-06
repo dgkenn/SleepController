@@ -36,8 +36,9 @@ def _context(start: datetime, hours: float = 8.0):
     )
 
 
-def _run(pod_scenario, max_ticks=150, dry_run=False, **client_kwargs):
+def _run(pod_scenario, max_ticks=150, dry_run=False, curve=True, **client_kwargs):
     cfg = AppConfig.default()
+    cfg.tunables.curve_when_blind = curve
     client = SimulatedLiveClient(scenario="normal", seed=7, start=START,
                                   pod_scenario=pod_scenario, **client_kwargs)
     repo = Repository(":memory:")
@@ -90,8 +91,10 @@ def test_legacy_default_scenario_unaffected_by_new_code_path():
 
 # --------------------------------------------------------------------------- frozen_telemetry
 def test_frozen_telemetry_forces_hold_once_stale():
+    """With the no-signal curve switched off, stale data holds the last command."""
     stale_after_s = AppConfig.default().tunables.stale_data_seconds
-    cfg, client, decisions = _run("frozen_telemetry", max_ticks=60, freeze_after_ticks=3)
+    cfg, client, decisions = _run("frozen_telemetry", max_ticks=60, freeze_after_ticks=3,
+                                  curve=False)
     _assert_hard_invariants(cfg, decisions)
     # once the frozen age has crossed the stale threshold, every subsequent tick MUST hold.
     stale_tick = 3 + int(stale_after_s // 60) + 1
@@ -102,6 +105,17 @@ def test_frozen_telemetry_forces_hold_once_stale():
     # holding means the target stopped moving entirely.
     tail_temps = {d.target_temp_f for d in tail}
     assert len(tail_temps) == 1
+
+
+def test_frozen_telemetry_runs_the_learned_curve_not_a_hold():
+    """Default: once no live heart rate has been seen for curve_blind_after_min, the night
+    follows the learned curve (bounded by the same slew/variability invariants) instead of
+    freezing on the last command."""
+    cfg, client, decisions = _run("frozen_telemetry", max_ticks=60, freeze_after_ticks=3)
+    _assert_hard_invariants(cfg, decisions)
+    curve = [d for d in decisions if "no live heart rate" in d.reason]
+    assert curve, "the curve never took over"
+    assert not any("stale" in d.reason.lower() for d in decisions[decisions.index(curve[0]):])
 
 
 # ---------------------------------------------------------------------------- rate_limited

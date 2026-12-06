@@ -1,0 +1,54 @@
+# No live heart rate: the learned curve (2026-12-06)
+
+Live heart rate (the Watch, a Verity, or the Pod's own vitals when they arrive in time) is what
+steers the night: onset detection, wake pre-emption, deep-sleep steering, cold rescue after an
+awakening. On 2026-12-05 the Watch was off and the Pod's vitals arrived 1 h 43 min after bed
+entry. Until then every tick held the last command ("data stale" / "data quality low"), and
+onset waited for data. None of the curve ran: the warm start never ended and the night's
+phases never began.
+
+## What the bed does now
+
+After `curve_blind_after_min` (10) with no live heart rate since bed entry, the night follows
+the learned time-of-night curve:
+
+| When | Water |
+|---|---|
+| Bed entry → your usual sleep time | your temperature + the learned onset warmth (the warm start) |
+| Your usual sleep time | sleep **assumed**: bed entry + your median measured time to fall asleep (5–45 min, from the mornings' data; 20 min until there is any) |
+| Asleep: early / middle / late | your temperature + Autopilot's learned offset for that part of the night (or the fixed late warmth with Autopilot off) |
+| Wake window | as on any night: the warm-up to the alarm (it already ran without data) |
+
+Still applied: tonight's floor and ceiling, the comfort band, the 2 °F-per-minute slew, the
+variability cap, and your own changes (held as usual). Steering that needs live data
+(pre-emption, deepening, cold rescue) stands down. When a live heart rate comes back, the
+controller takes over again on the next tick; an onset it assumed stays, so the phases do not
+jump.
+
+Switch: `curve_when_blind` (on). Code: `SleepController._curve_tick`.
+
+## How it learns from the next morning
+
+The curve is Autopilot's curve. Every morning each phase of the night is scored by its
+awakenings and your manual changes (`sleepctl/learning/autopilot.py`), and the offsets move
+toward what wakes you least. For a night without a live signal:
+
+- **The morning's data.** Apple Watch stages when there are any; otherwise the Eight Sleep
+  app's stages (it writes them to Apple Health). Our own detector is not used for a night that
+  ran mostly blind: it had no heart rate to see with. Such a night waits for the morning data.
+- **The phases that actually ran.** The assumed onset is stored with the night's plan
+  (`assumed_onset`), and the phases are scored from it, so every awakening counts against the
+  offset that was running then, not the one a later-measured onset would imply.
+- **Curve minutes** are counted with the plan (`curve_ticks`), so a night's record says how
+  much of it ran on the curve alone.
+- Your usual time to fall asleep is re-learned from the measured nights before every night.
+
+A night mostly in Manual (under 70% of the night on the plan) is not scored, as before. Your
+changes still teach the comfort learner either way.
+
+## Also fixed (same night)
+
+Six cooler changes from a 97 °F bed walked tonight's ceiling down to 58 °F, and the bed sat at
+56 °F for two hours after the hour each change is honoured for. Like the floor (capped at the
+comfort range's warm edge on 2026-12-05), the ceiling now stops at the comfort range's cool
+edge. Each change is still honoured exactly for its hour.

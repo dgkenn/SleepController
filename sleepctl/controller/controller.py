@@ -111,6 +111,12 @@ class SleepController:
         self.session_ceiling_f = None
         self.user_overrides: list = []
         self._bounds_clamped = False
+        # No-live-signal curve (_curve_tick): set by the daemon from the mornings' data.
+        self.assumed_onset_latency_min: Optional[float] = None
+        self.curve_active = False
+        self.curve_events: list = []
+        self.onset_assumed = False
+        self._last_live_at: Optional[datetime] = None
         self.est_sleep_min: Optional[float] = None
         # Accrued time-in-stage since onset (the realized architecture so far).
         self._arch_deep_min = 0.0
@@ -903,6 +909,14 @@ class SleepController:
             )
             self._record_decision(decision)
             return decision
+
+        # --- NO LIVE HEART RATE: run the learned curve instead of freezing ---------------------
+        # Without a live heart rate (Watch off; the Pod's own vitals arrive late or not at all)
+        # both holds below fire on every tick: the warm start never ended, the late-night warmth
+        # never came, and onset waited for data (2026-12-05: 1 h 43 min in "falling asleep").
+        curve = self._curve_tick(frame, now, required_wake, wake_window_open, objective, cfg)
+        if curve is not None:
+            return curve
 
         if frame.is_stale(cfg.tunables.stale_data_seconds) and not wake_window_open:
             level = self.thermal.to_level(self._last_target_f)
@@ -1706,6 +1720,10 @@ class SleepController:
         self._preempt_episode = None
         self._away_since = None
         self._sleep_onset_time = None
+        self.onset_assumed = False
+        self.curve_active = False
+        self.curve_events = []
+        self._last_live_at = None
         self._cold_since = None
         self._cold_relief_f = 0.0
         self._last_settle_at = None
@@ -1743,6 +1761,124 @@ class SleepController:
     #: a light-sleep moment in a 90-minute cycle; applied to a 20-minute power nap it opened
     #: twelve minutes in -- before the sleeper had even reached onset -- and woke them there.
     NAP_WAKE_WINDOW_MAX_MIN = 5.0
+
+    #: Onset assumed this long after bed entry on a night with no live signal, until the daemon
+    #: sets the learned value (median measured latency, from the mornings' sleep data).
+    CURVE_DEFAULT_LATENCY_MIN = 20.0
+
+    def _live_hr(self, frame, cfg) -> bool:
+        """A heart rate fresh enough to steer by (any source: Watch, Verity, the Pod)."""
+        return (getattr(frame, "heart_rate", None) is not None
+                and not frame.is_stale(cfg.tunables.stale_data_seconds))
+
+    def _curve_tick(self, frame, now, required_wake, wake_window_open, objective, cfg):
+        """The no-live-signal program (``curve_when_blind``): a decision, or None to carry on.
+
+        Live heart rate steers the night (onset detection, pre-emption, deepening, rescue).
+        Without one for ``curve_blind_after_min`` the night follows the learned time-of-night
+        curve instead of holding the last command:
+
+        * bedtime: the warm start (your temperature + the learned onset warmth) until the
+          assumed onset, bed entry + ``assumed_onset_latency_min`` (your median measured
+          latency from the mornings' data);
+        * asleep: your temperature + Autopilot's learned offset for the phase of the night
+          (early / middle / late), or the fixed late warmth with Autopilot off;
+        * the wake window runs as on any night (it already bypasses the data holds).
+
+        Reactive steering needs live data and so stands down. Floors, tonight's bounds, the
+        comfort band and the slew limit all still apply. Live data coming back hands control
+        back the next tick; an onset assumed meanwhile stands, so the phases stay put. The
+        morning scoring of the curve (sleepctl/learning/autopilot.py) uses the assumed onset to
+        know which offset ran when, and the mornings' sleep data for the awakenings.
+        """
+        t = cfg.tunables
+        state = self.sm.state
+        if self._live_hr(frame, cfg):
+            self._last_live_at = now
+            if getattr(self, "curve_active", False):
+                self.curve_active = False
+                self.curve_events.append({"ts": now.isoformat(), "event": "live_signal_back"})
+            return None
+        if (not bool(getattr(t, "curve_when_blind", True)) or wake_window_open
+                or frame.presence is False
+                or getattr(self, "session_mode", "night") in ("nap_power", "nap_cycle")
+                or state not in (ControllerState.INDUCTION, ControllerState.MAINTENANCE,
+                                 ControllerState.WAKE_RECOVERY)):
+            return None
+        entry = getattr(self, "_bed_entry_time", None)
+        if entry is None:
+            return None
+        last_live = getattr(self, "_last_live_at", None)
+        try:
+            anchor = entry if last_live is None or last_live < entry else last_live
+            blind_min = (now - anchor).total_seconds() / 60.0
+        except TypeError:
+            return None
+        if blind_min < float(getattr(t, "curve_blind_after_min", 10.0) or 0.0):
+            return None
+        if not getattr(self, "curve_active", False):
+            self.curve_active = True
+            self.curve_events.append({"ts": now.isoformat(), "event": "curve_started",
+                                      "blind_min": round(blind_min, 1)})
+
+        latency = float(getattr(self, "assumed_onset_latency_min", None)
+                        or self.CURVE_DEFAULT_LATENCY_MIN)
+        onset_at = entry + timedelta(minutes=latency)
+        if state is ControllerState.INDUCTION and now >= onset_at:
+            if self._sleep_onset_time is None:
+                self._sleep_onset_time = onset_at
+                self.onset_assumed = True
+                self.curve_events.append({"ts": now.isoformat(), "event": "onset_assumed",
+                                          "onset": onset_at.isoformat(),
+                                          "latency_min": round(latency, 1)})
+            self.sm.state = ControllerState.MAINTENANCE
+            self.sm.reason = (f"sleep assumed {latency:.0f} min after getting into bed "
+                              "(your usual; no live signal)")
+            state = ControllerState.MAINTENANCE
+
+        if state is ControllerState.INDUCTION:
+            intent = ThermalIntent.ONSET_WARM
+            self.thermal.phase_offset_f = 0.0
+            why = f"warm start until your usual sleep time ({onset_at:%H:%M})"
+        else:
+            intent = ThermalIntent.NEUTRAL
+            self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
+            off = self.thermal.phase_offset_f
+            phase = ""
+            if self.autopilot_offsets and self._sleep_onset_time is not None:
+                try:
+                    from sleepctl.learning.autopilot import phase_at
+                    wake = self._phase_wake(now, required_wake)
+                    since = (now - self._sleep_onset_time).total_seconds() / 60.0
+                    to_wake = (wake - now).total_seconds() / 60.0 if wake is not None else None
+                    phase = phase_at(max(0.0, since), to_wake if to_wake and to_wake > 0
+                                     else None) + " "
+                except Exception:
+                    phase = ""
+            why = f"{phase}phase of your learned curve ({off:+.1f}F)"
+        self.thermal.settle_additive = False
+        target_f, level = self.thermal.resolve(
+            intent, objective, cfg.profile.hot_sleeper, self._last_target_f, None, None, now=now)
+        target_f, level = self._apply_session_bounds(state, target_f, level, intent=intent)
+        if (state is not ControllerState.INDUCTION
+                and getattr(t, "comfort_clamp_enabled", True)
+                and isinstance(self.comfort_profile, dict)):
+            lo_e = self.comfort_profile.get("cool_edge_f")
+            hi_e = self.comfort_profile.get("warm_edge_f")
+            if lo_e is not None and hi_e is not None and float(hi_e) >= float(lo_e):
+                m = float(getattr(t, "comfort_clamp_margin_f", 0.5) or 0.0)
+                b = max(float(lo_e) - m, min(float(hi_e) + m, target_f))
+                if abs(b - target_f) > 1e-9:
+                    target_f, level = b, self.thermal.to_level(b)
+                    self.thermal.note_override(target_f, now=now)
+        prev = self._last_target_f
+        self._last_target_f = target_f
+        decision = self._build(
+            now, state, objective, intent, target_f, level,
+            self._action_for(prev if prev is not None else target_f, target_f),
+            f"no live heart rate for {blind_min:.0f} min: {why}", 0.5, frame, wake_signals=[])
+        self._record_decision(decision)
+        return decision
 
     def _simple_target(self, state, intent, now, required_wake, cfg):
         """Simple mode's whole control law, or None when it does not apply (off, idle, a nap).
@@ -2230,6 +2366,12 @@ class SleepController:
             self.session_floor_f = new_floor if cur is None else max(cur, new_floor)
         else:
             new_ceiling = prior - 1.0
+            # ...and never below the cool edge of the comfort range: 2026-12-06 six cooler steps
+            # off a 97 F bed walked the ceiling to 58 F, and the bed sat at 56 F for two hours
+            # after the hour each change is honoured for. The change itself is still honoured.
+            cool_edge = (getattr(self, "comfort_profile", None) or {}).get("cool_edge_f")
+            if cool_edge is not None:
+                new_ceiling = max(new_ceiling, float(cool_edge))
             cur = getattr(self, "session_ceiling_f", None)
             self.session_ceiling_f = new_ceiling if cur is None else min(cur, new_ceiling)
         self.user_overrides = getattr(self, "user_overrides", []) + [{
