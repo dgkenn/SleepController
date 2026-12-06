@@ -207,10 +207,21 @@ def test_a_warmer_override_raises_tonights_floor_a_degree_above_where_they_were(
 def test_a_cooler_override_lowers_tonights_ceiling():
     d, repo, writes = _armed(commanded=-20, ago_s=600)
     _in_session(d)
+    d.cycle.controller.comfort_profile = None   # the plain rule (no comfort range to stop at)
     _schedule(d, -60, activity="temperatureControl")
     _run(d._guard_pod(_frame(-20), datetime.now()))
     from sleepctl.controller.thermal import default_level_to_f
     assert d.cycle.controller.session_ceiling_f == default_level_to_f(-20) - 1.0
+
+
+def test_a_cooler_override_stops_the_ceiling_at_the_cool_edge():
+    """2026-12-06: six cooler steps walked tonight's ceiling to 58 F."""
+    d, repo, writes = _armed(commanded=-20, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
+    _schedule(d, -60, activity="temperatureControl")
+    _run(d._guard_pod(_frame(-20), datetime.now()))
+    assert d.cycle.controller.session_ceiling_f == 79.0
 
 
 def test_the_accepted_target_moving_with_no_schedule_is_also_the_user():

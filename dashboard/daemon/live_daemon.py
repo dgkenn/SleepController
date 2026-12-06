@@ -1122,6 +1122,16 @@ class LiveDashboardDaemon:
             prev = getattr(self, "_user_override", None)
             if prev and prev.get("level") == observed and now < prev.get("until", now):
                 return                      # already holding this one
+            cold_edge = self._night_cold_threshold_f()
+            if cold_edge is not None and not side_off and self._session_running():
+                try:
+                    from sleepctl.controller.calibration import level_to_fahrenheit
+                    if float(level_to_fahrenheit(int(observed))) < cold_edge[0]:
+                        # far below your range at night: honoured, but not for the full hour
+                        hold = min(hold, float(getattr(self.cfg.tunables,
+                                                       "night_cold_hold_min", 45.0)))
+                except Exception:
+                    pass
             if self._ours_recently(observed, now):
                 return                      # the device echoing our own write
             prior_f = None
@@ -3577,6 +3587,59 @@ class LiveDashboardDaemon:
 
         threading.Thread(target=_run, name="wake-plug-scan", daemon=True).start()
 
+    def _night_cold_threshold_f(self):
+        """(threshold, edge) °F for the night cold limit, or None when off: a setting colder
+        than ``threshold`` is a cold extreme for this sleeper, and ``edge`` is where it eases
+        back to (the comfort range's cool edge; the night floor without a comfort range)."""
+        t = self.cfg.tunables
+        if not bool(getattr(t, "night_cold_limit_enabled", True)):
+            return None
+        cp = getattr(self.cycle.controller, "comfort_profile", None) or {}
+        edge = cp.get("cool_edge_f")
+        if edge is None:
+            edge = getattr(t, "maintenance_floor_f", None)
+        if edge is None:
+            return None
+        edge = float(edge)
+        return edge - float(getattr(t, "night_cold_margin_f", 4.0) or 0.0), edge
+
+    def _limit_night_cold_manual(self, now) -> None:
+        """Manual holds its temperature for the night -- including one set on the Pod or in
+        the Eight Sleep app, which Manual adopts. A cold extreme is honoured for
+        ``night_cold_hold_min``, then the manual temperature goes back to the cool edge of the
+        comfort range (2026-12-06: max cold held two hours until the user woke cold)."""
+        try:
+            lim = self._night_cold_threshold_f()
+            if lim is None or not self._session_running() or self.manual_target_f is None:
+                self._manual_cold_since = None
+                return
+            threshold, edge = lim
+            uo = getattr(self, "_user_override", None)
+            cur = float(self.manual_target_f)
+            if uo and self._user_override_active(now) and not uo.get("side_off"):
+                from sleepctl.controller.calibration import level_to_fahrenheit
+                cur = float(level_to_fahrenheit(int(uo["level"])))
+            if cur >= threshold:
+                self._manual_cold_since = None
+                return
+            since = getattr(self, "_manual_cold_since", None)
+            if since is None or since > now:
+                self._manual_cold_since = since = now
+            hold = float(getattr(self.cfg.tunables, "night_cold_hold_min", 45.0) or 0.0)
+            if (now - since).total_seconds() / 60.0 < hold:
+                return
+            self._manual_cold_since = None
+            self._user_override = None          # not re-adopted from the Pod next tick
+            self.manual_target_f = round(edge, 1)
+            self._persist_power_state()
+            self._log(f"night cold limit: {cur:.1f}F held {hold:.0f} min -- back to "
+                      f"{edge:.1f}F, the cool edge of your range")
+            self._emit_event("thermal", "info", "night_cold_limit",
+                             f"cold setting {cur:.1f}F eased back to {edge:.1f}F after "
+                             f"{hold:.0f} min", {"from_f": cur, "to_f": edge})
+        except Exception as exc:
+            self._skip("night cold limit", exc)
+
     #: A manual level is re-sent at most this often when it has not changed (the timed Pod
     #: override lasts pod_write_duration_s; this renews it well inside that).
     MANUAL_KEEPALIVE_S = 1800.0
@@ -3585,6 +3648,7 @@ class LiveDashboardDaemon:
         """Manual mode writes on a CHANGE (or a keepalive), not every tick: each write is three
         cloud requests plus a commit, and every control and command tick used to make one."""
         mono = time.monotonic()
+        self._limit_night_cold_manual(datetime.now())
         # In Manual, a hand on the Pod (or the Eight Sleep app) IS the new manual temperature.
         # The 30-min keepalive used to write the old one back over it: 2026-12-03 the user's
         # +30 (22:40) and +40 (00:01) were overwritten at 23:06 and 00:06 mid-hold. A side

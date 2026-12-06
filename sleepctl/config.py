@@ -322,6 +322,14 @@ class Tunables:
     # A manual temperature change from the phone is an instruction, not interference: hold the
     # user's level for this long, then resume control with the floor/ceiling it implied.
     user_override_hold_min: float = 60.0
+    #: NIGHT COLD LIMIT. During a night, a setting more than ``night_cold_margin_f`` below the
+    #: comfort range's cool edge (from any source: the Pod, the Eight Sleep app, ours; Auto or
+    #: Manual) is honoured for ``night_cold_hold_min`` and then eased back to the cool edge.
+    #: 2026-12-06 03:34-03:46 the Pod was stepped to max cold off a 97 F bed; Manual adopted it
+    #: and held 56 F for two hours until the user woke cold at 05:47.
+    night_cold_limit_enabled: bool = True
+    night_cold_margin_f: float = 4.0
+    night_cold_hold_min: float = 45.0
     # Outside a session the daemon leaves the bed alone: no writes, no guard. By day the bed is
     # the user's and the app's; the session's last level lapses with its override duration.
     idle_pod_writes: bool = False

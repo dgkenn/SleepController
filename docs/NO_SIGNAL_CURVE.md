@@ -51,4 +51,18 @@ changes still teach the comfort learner either way.
 Six cooler changes from a 97 °F bed walked tonight's ceiling down to 58 °F, and the bed sat at
 56 °F for two hours after the hour each change is honoured for. Like the floor (capped at the
 comfort range's warm edge on 2026-12-05), the ceiling now stops at the comfort range's cool
-edge. Each change is still honoured exactly for its hour.
+edge. Each change is still honoured as set for its hold (an hour; 45 min for a cold extreme,
+below).
+
+## Night cold limit (Manual too)
+
+That ceiling only governs Auto. At 02:36 the night had been switched to Manual from our app,
+and Manual adopts a change made on the Pod or in the Eight Sleep app as the new manual
+temperature and holds it. So the max cold set at 03:34-03:46 was held for two hours, until the
+user woke cold at 05:47.
+
+Now, during a night, any setting more than `night_cold_margin_f` (4 °F) below the comfort
+range's cool edge, from any source and in Auto or Manual, is honoured for
+`night_cold_hold_min` (45 min) and then eased back to the cool edge (79 °F today). A cool
+choice inside that margin is left alone. Off by day. Switch: `night_cold_limit_enabled`.
+Code: daemon `_limit_night_cold_manual`, `_adopt_user_override`.
