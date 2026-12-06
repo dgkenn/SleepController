@@ -1,0 +1,1019 @@
+{
+  "apple_health": {
+    "drop_folders_found": 0,
+    "export_import": {
+      "error": null,
+      "finished": "2026-12-02T12:41:10.268597+00:00",
+      "first_night": "2024-05-22",
+      "last_night": "2026-12-02",
+      "nights": 49,
+      "points": {
+        "apple_sleeping_wrist_temperature": 6,
+        "blood_oxygen_saturation": 163,
+        "heart_rate": 9056,
+        "heart_rate_variability": 52,
+        "respiratory_rate": 481,
+        "resting_heart_rate": 12
+      },
+      "sleep_segments": 1258,
+      "stage_sources": {
+        "apple": 370,
+        "autosleep": 34,
+        "eightsleep": 5,
+        "sleepwave": 849
+      },
+      "state": "done"
+    },
+    "last_received": "2026-12-05T16:46:50+00:00",
+    "points_7d": {
+      "apple_sleeping_wrist_temperature": 6,
+      "blood_oxygen_saturation": 163,
+      "heart_rate": 29603,
+      "heart_rate_variability": 77,
+      "respiratory_rate": 481,
+      "resting_heart_rate": 12
+    },
+    "recent_uploads": [
+      {
+        "at": "2026-12-04T17:00:06+00:00",
+        "error": null,
+        "kind": "sleep",
+        "ok": true,
+        "path": "/apple/shortcut",
+        "skipped": 3,
+        "stored": 148
+      },
+      {
+        "at": "2026-12-04T12:30:04+00:00",
+        "error": null,
+        "kind": "sleep",
+        "ok": true,
+        "path": "/apple/shortcut",
+        "skipped": 3,
+        "stored": 122
+      },
+      {
+        "at": "2026-12-03T17:00:04+00:00",
+        "error": null,
+        "kind": "sleep",
+        "ok": true,
+        "path": "/apple/shortcut",
+        "skipped": 0,
+        "stored": 185
+      },
+      {
+        "at": "2026-12-03T13:00:04+00:00",
+        "error": null,
+        "kind": "sleep",
+        "ok": true,
+        "path": "/apple/shortcut",
+        "skipped": 0,
+        "stored": 109
+      },
+      {
+        "at": "2026-12-02T20:57:20+00:00",
+        "error": null,
+        "kind": "sleep",
+        "ok": true,
+        "path": "/apple/shortcut",
+        "skipped": 0,
+        "stored": 114
+      }
+    ],
+    "sleep_nights_7d": 51,
+    "sleep_segments_7d": 1471,
+    "sleep_sources_7d": {
+      "apple": 587,
+      "autosleep": 34,
+      "eightsleep": 5,
+      "sleepwave": 845
+    }
+  },
+  "checks": [
+    {
+      "detail": "commit a5323eb on claude/confident-gates-rg7af0; web build is up to date",
+      "id": "version",
+      "remedy": null,
+      "status": "info",
+      "title": "Deployed version"
+    },
+    {
+      "detail": "up to date with origin/claude/confident-gates-rg7af0",
+      "id": "auto_update",
+      "remedy": null,
+      "status": "ok",
+      "title": "Auto-update currency"
+    },
+    {
+      "detail": "last self-update: update to 'claude/confident-gates-rg7af0' succeeded (validate=PASS) -- restart requested (at 2026-12-05T11:57:34.7336042-05:00) | last smoke test: SMOKE PASS",
+      "id": "self_update",
+      "remedy": null,
+      "status": "ok",
+      "title": "Self-update / deploy history"
+    },
+    {
+      "detail": "health: OK 20261205-173634 health-20261205-173634.json (3 min ago) | night-data: OK 20261205-172951 14 (10 min ago)",
+      "id": "publishers",
+      "remedy": null,
+      "status": "ok",
+      "title": "GitHub relay publishers"
+    },
+    {
+      "detail": "open http://192.168.1.163:3000 on the same network -- network profile: Fios-jdC2D 2=Private, Tailscale=Private; port-3000 rules: 3000=Private/True/Allow",
+      "id": "lan_access",
+      "remedy": null,
+      "status": "ok",
+      "title": "Dashboard reachable on your network"
+    },
+    {
+      "detail": "tailscale Running (funnel up)",
+      "id": "remote_access",
+      "remedy": null,
+      "status": "ok",
+      "title": "Remote access (Tailscale funnel)"
+    },
+    {
+      "detail": "no receiver has reported a link in the last hour",
+      "id": "wearable_receivers",
+      "remedy": null,
+      "status": "info",
+      "title": "Wearable receivers"
+    },
+    {
+      "detail": "no accelerometer counts in the last 15 min -- the actigraphy wake detector (6/6 vs the stager's 2/6) is inactive; HR-only staging is in use",
+      "id": "actigraphy",
+      "remedy": "check the forwarder log for 'start ACC ... ok'; PMD ACC can be refused independently of PPI/HR",
+      "status": "info",
+      "title": "Wearable accelerometer"
+    },
+    {
+      "detail": "looping (heartbeat 4s ago)",
+      "id": "verity_forwarder",
+      "remedy": null,
+      "status": "ok",
+      "title": "Verity forwarder process"
+    },
+    {
+      "detail": "last sample 2.9h ago",
+      "id": "wearable_reachable",
+      "remedy": null,
+      "status": "ok",
+      "title": "Wearable reachable"
+    },
+    {
+      "detail": "last heartbeat -0s ago",
+      "id": "daemon_heartbeat",
+      "remedy": null,
+      "status": "ok",
+      "title": "Control daemon heartbeat"
+    },
+    {
+      "detail": "last heartbeat 1s ago",
+      "id": "watchdog_heartbeat",
+      "remedy": null,
+      "status": "ok",
+      "title": "Watchdog heartbeat"
+    },
+    {
+      "detail": "running watchdog matches the script on disk (process started 2026-12-01 21:24:05)",
+      "id": "watchdog_code",
+      "remedy": null,
+      "status": "ok",
+      "title": "Watchdog code currency"
+    },
+    {
+      "detail": "this request was served, so the API is up",
+      "id": "api",
+      "remedy": null,
+      "status": "ok",
+      "title": "API process"
+    },
+    {
+      "detail": "something is listening on 127.0.0.1:3000",
+      "id": "web",
+      "remedy": null,
+      "status": "ok",
+      "title": "Web UI (port 3000)"
+    },
+    {
+      "detail": "last update 14s ago",
+      "id": "runtime_state_fresh",
+      "remedy": null,
+      "status": "ok",
+      "title": "Runtime state freshness"
+    },
+    {
+      "detail": "reservoir has water",
+      "id": "device_water",
+      "remedy": null,
+      "status": "ok",
+      "title": "Water reservoir"
+    },
+    {
+      "detail": "device reports online",
+      "id": "device_online",
+      "remedy": null,
+      "status": "ok",
+      "title": "Device online"
+    },
+    {
+      "detail": "not priming / doesn't need priming",
+      "id": "priming",
+      "remedy": null,
+      "status": "ok",
+      "title": "Priming state"
+    },
+    {
+      "detail": "not judged: the bed is not being commanded right now (state=ok)",
+      "id": "thermal_response",
+      "remedy": null,
+      "status": "info",
+      "title": "Thermal response"
+    },
+    {
+      "detail": "no water-loop/thermal-capacity issue detected.",
+      "id": "thermal_capacity",
+      "remedy": null,
+      "status": "ok",
+      "title": "Water-loop / thermal capacity"
+    },
+    {
+      "detail": "external_setpoint_conflict: the device's own schedule is active (activity='schedule', target_level=-68) and disagrees with our commanded 1. | the bed is not being commanded right now, so the device following someone else is expected rather than a conflict",
+      "id": "external_conflict",
+      "remedy": null,
+      "status": "info",
+      "title": "External controller conflict"
+    },
+    {
+      "detail": "telemetry is updating normally.",
+      "id": "frozen_telemetry",
+      "remedy": null,
+      "status": "ok",
+      "title": "Frozen telemetry"
+    },
+    {
+      "detail": "live=True dry_run=False",
+      "id": "live_mode",
+      "remedy": null,
+      "status": "info",
+      "title": "Live / dry-run mode"
+    },
+    {
+      "detail": "phone not currently streaming (last sample unknown; 233 samples in last hr)",
+      "id": "phone_sensor",
+      "remedy": null,
+      "status": "info",
+      "title": "Phone sensor (iPhone)"
+    },
+    {
+      "detail": "no cloud/timeout errors in the last 17 log lines",
+      "id": "cloud_errors",
+      "remedy": null,
+      "status": "ok",
+      "title": "Eight Sleep cloud errors"
+    },
+    {
+      "detail": "last crash 25362m ago (stale; daemon healthy since): pyeight.exceptions.RequestError",
+      "id": "recent_errors",
+      "remedy": null,
+      "status": "ok",
+      "title": "Recent daemon errors"
+    },
+    {
+      "detail": "EIGHTSLEEP_EMAIL/EIGHTSLEEP_PASSWORD are set",
+      "id": "eight_sleep_creds",
+      "remedy": null,
+      "status": "ok",
+      "title": "Eight Sleep credentials"
+    },
+    {
+      "detail": "not currently streaming (last sample 10309s ago)",
+      "id": "cardiac_sensor",
+      "remedy": null,
+      "status": "info",
+      "title": "Cardiac sensor (Verity)"
+    },
+    {
+      "detail": "measured on 1520/5655 samples (27%) -- the composite feedback loop is closing",
+      "id": "bed_temperature",
+      "remedy": null,
+      "status": "ok",
+      "title": "Bed temperature feedback"
+    },
+    {
+      "detail": "no implausible level jumps in 5655 samples",
+      "id": "device_level_glitch",
+      "remedy": null,
+      "status": "ok",
+      "title": "Device level glitches"
+    },
+    {
+      "detail": "all 4 recent session night(s) reached MAINTENANCE -- awakening prevention and steering were able to run",
+      "id": "maintenance_reached",
+      "remedy": null,
+      "status": "ok",
+      "title": "Sleep maintenance reached"
+    },
+    {
+      "detail": "3 of 4 recent session(s) ran longer than 11h -- 2026-12-04 15.2h (last tick 11:51), 2026-12-03 12.7h (last tick 07:59), 2026-12-01 12.4h (last tick 08:51). The bed was being conditioned for nobody, and every statistic for 2026-12-04 includes waking daytime physiology",
+      "id": "session_span",
+      "remedy": "check the bed-exit detector (sleepctl/controller/bed_exit.py), the wake-window close (wake_window_close_min) and session_abandon_min",
+      "status": "warn",
+      "title": "Session ended when you got up"
+    },
+    {
+      "detail": "2026-12-04: pre-emption engaged on 173/1100 maintenance tick(s) (anticipatory_cycle_boundary x157, cycle_boundary x84, hr_creep x70, light_stage x62)",
+      "id": "preemption_ran",
+      "remedy": null,
+      "status": "ok",
+      "title": "Awakening pre-emption"
+    },
+    {
+      "detail": "2026-12-05: no in-maintenance commands to judge",
+      "id": "comfort_band",
+      "remedy": null,
+      "status": "info",
+      "title": "Comfort-band pinning"
+    },
+    {
+      "detail": "2026-12-04: 1100 maintenance ticks held 81.0-81.0F (range 0.0F). 728 tick(s) asked for a cooling intent (intents: neutral x499, stabilize x372, settle_cool x229) and every one resolved to neutral: settle cooling is switched off for this user, so holding IS the action.",
+      "id": "maintenance_acted",
+      "remedy": null,
+      "status": "info",
+      "title": "Maintenance moved the water"
+    },
+    {
+      "detail": "2026-12-04: 98 maintenance tick(s) before pre-emption engaged, but no wake evidence in that window -- nothing to have acted on",
+      "id": "preemption_dead_zone",
+      "remedy": null,
+      "status": "ok",
+      "title": "Pre-emption dead zone"
+    },
+    {
+      "detail": "last band reading 2% (read 1677.4h ago) -- the band is not in use",
+      "id": "wearable_battery",
+      "remedy": null,
+      "status": "info",
+      "title": "Wearable battery"
+    },
+    {
+      "detail": "enabled, collecting: 1 resolved night(s) so far (>= 8 nights/arm needed for a verdict)",
+      "id": "thermal_trial",
+      "remedy": null,
+      "status": "ok",
+      "title": "Thermal dose-response trial"
+    },
+    {
+      "detail": "no alarm-write refusal recorded",
+      "id": "wake_alarm",
+      "remedy": null,
+      "status": "ok",
+      "title": "Wake alarm (vibration)"
+    },
+    {
+      "detail": "available: thermal ramp, Pod vibration, dawn light (1 Hue lamp(s)), bright therapy lamp",
+      "id": "wake_cue",
+      "remedy": null,
+      "status": "ok",
+      "title": "Wake cues available"
+    },
+    {
+      "detail": "no subsystem failures recorded",
+      "id": "degraded",
+      "remedy": null,
+      "status": "ok",
+      "title": "Silently skipped subsystems"
+    },
+    {
+      "detail": "1 of 3 missing \u2014 the controller is running on evidence priors: morning check-ins (1/5 \u2014 they are the ground truth the felt-recovery learners personalize against)  (have: thermal self-test, comfort sweep)",
+      "id": "calibration",
+      "remedy": "in bed: POST /diag/action/self-test, then the comfort sweep from the dashboard; log a check-in each morning (`sleepctl checkin`). Fix the water loop first \u2014 both in-bed batteries need a loop that can move heat.",
+      "status": "info",
+      "title": "Personal calibration"
+    },
+    {
+      "detail": "detail withheld from the public snapshot (personal sleep data)",
+      "id": "staging_plausibility",
+      "remedy": "see the dashboard's diagnostics (personal sleep data)",
+      "status": "warn",
+      "title": "Sleep staging plausibility"
+    },
+    {
+      "detail": "12/19 prevention failures happened BEFORE the bed had moved (median arrival 11.2 min, median wake (withheld) \u2014 of those, 3 had NO measurable bed movement at all and 9 were beaten by the awakening \u2014 pre-emption warms on this configuration (since 2026-12-02 timed by the bed's measured reach time and judged at 45 min; docs/WAKE_PREVENTION.md). Episodes from before, which held neutral, read as unmoved and age out of this 30-day window",
+      "id": "prevention_timing",
+      "remedy": null,
+      "status": "info",
+      "title": "Awakening pre-emption timing"
+    },
+    {
+      "detail": "no calendar configured",
+      "id": "calendar",
+      "remedy": null,
+      "status": "info",
+      "title": "Work calendar (ICS)"
+    },
+    {
+      "detail": "no upcoming shift configured",
+      "id": "shift",
+      "remedy": null,
+      "status": "info",
+      "title": "Shift plan"
+    },
+    {
+      "detail": "daemon.log=2KB, daemon.err=0B, daemon-crash.log=41KB, watchdog.log=7MB, api.log=658B, web-build.log=59KB",
+      "id": "log_sizes",
+      "remedy": null,
+      "status": "ok",
+      "title": "Log file sizes"
+    }
+  ],
+  "control": {
+    "replies": [
+      {
+        "at": "2026-12-02T02:13:10+00:00",
+        "cmd": "ping",
+        "detail": "pong",
+        "id": "ping-001",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T02:23:49+00:00",
+        "cmd": "update",
+        "detail": "self-update requested",
+        "id": "update-001",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T02:24:12+00:00",
+        "cmd": "update",
+        "detail": "self-update requested",
+        "id": "update-002",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T02:34:16+00:00",
+        "cmd": "update",
+        "detail": "self-update requested",
+        "id": "update-003",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T02:40:29+00:00",
+        "cmd": "update",
+        "detail": "self-update requested",
+        "id": "update-004",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T02:45:43+00:00",
+        "cmd": "update",
+        "detail": "self-update requested",
+        "id": "update-005",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T02:59:29+00:00",
+        "cmd": "update",
+        "detail": "self-update requested",
+        "id": "update-006",
+        "ok": true
+      },
+      {
+        "at": "2026-12-02T13:57:50+00:00",
+        "cmd": "set_mode",
+        "detail": "queued for the daemon (command 219)",
+        "id": "mode-001",
+        "ok": true,
+        "payload_keys": [
+          "mode"
+        ]
+      }
+    ],
+    "state": {
+      "at": "2026-12-05T17:39:31+00:00",
+      "branch": "control",
+      "branch_found": true,
+      "ran": 0
+    }
+  },
+  "controller": {
+    "available": true,
+    "comfort_band": {
+      "cool_edge_f": 67.0,
+      "neutral_f": 69.0,
+      "source": "evidence_corrected_2026-08-28",
+      "warm_edge_f": 69.5
+    },
+    "eight_sensors": {
+      "api_side": "solo",
+      "assigned_side": "both",
+      "away": false,
+      "checked": "2026-12-05T12:38:38.266165",
+      "day_keys": [
+        "cancelledEvents",
+        "day",
+        "deepDuration",
+        "deepPercent",
+        "elevationAutopilotAdjustmentCount",
+        "elevationDuration",
+        "heavySnoreDuration",
+        "heavySnorePercent",
+        "hotFlash",
+        "incomplete",
+        "ineffectiveExtendedEvents",
+        "lightDuration",
+        "mainSessionId",
+        "mitigationEvents",
+        "performanceWindows",
+        "presenceDuration",
+        "presenceEnd",
+        "presenceStart",
+        "reducedSnoringEvents",
+        "remDuration",
+        "remPercent",
+        "score",
+        "sessionIds",
+        "sessions",
+        "sleepDuration",
+        "sleepEnd",
+        "sleepQualityScore",
+        "sleepRoutineScore",
+        "sleepStart",
+        "snoreDuration",
+        "snorePercent",
+        "snoringReductionPercent",
+        "stoppedSnoringEvents",
+        "theoreticalSnorePercent",
+        "tnt",
+        "wakeupCount",
+        "wasoDuration"
+      ],
+      "device_choice": null,
+      "device_model": "Pod 3",
+      "devices_on_account": 1,
+      "intervals": {
+        "keys": [
+          "heartRate",
+          "heating",
+          "hrv",
+          "nemeanRespiratoryRate",
+          "nemeanRespiratoryRateNightly",
+          "respiratoryRate",
+          "rmssd",
+          "shortAwakes",
+          "tempBedC",
+          "tempRoomC",
+          "tnt"
+        ],
+        "latest_ts": "2026-12-05T06:25:00.000Z",
+        "n": 5
+      },
+      "live": {
+        "active_60s": 0,
+        "age_s": 1.1,
+        "connected": true,
+        "errors": 1,
+        "fresh": true,
+        "last_error": "ClientPayloadError(\"Response payload is not completed: <TransferEncodingError: 400, message='Not enough data to satisfy ",
+        "lines": 2468,
+        "presence": false
+      },
+      "nights_7d": [
+        {
+          "day": "2026-12-01",
+          "sessions": 1
+        },
+        {
+          "day": "2026-12-02",
+          "sessions": 1
+        },
+        {
+          "day": "2026-12-03",
+          "sessions": 1
+        },
+        {
+          "day": "2026-12-04",
+          "sessions": 1
+        },
+        {
+          "day": "2026-12-05",
+          "sessions": 1
+        }
+      ],
+      "nights_7d_error": null,
+      "presence": false,
+      "reading_side": "right",
+      "session_gap_min": null,
+      "stages": true,
+      "trends_error": null,
+      "trends_keys": [
+        "heartRate",
+        "hrv",
+        "nemeanRespiratoryRate",
+        "nemeanRespiratoryRateNightly",
+        "respiratoryRate",
+        "rmssd",
+        "shortAwakes",
+        "tempBedC",
+        "tempRoomC",
+        "tnt"
+      ]
+    },
+    "in_force": {
+      "decision_ts": "2026-12-05T12:39:24.344809",
+      "onset": null,
+      "thermal_profile": {
+        "ambient_bias_f": 0.0,
+        "deep_bias_f": 79.0,
+        "maintenance_floor_f": 69.0,
+        "neutral_f": 81.0,
+        "neutral_is_measured": true,
+        "override": {
+          "kept_deep_bias_f": 79.0,
+          "kept_neutral_f": 81.0,
+          "learned_deep_bias_f": 75.289111328125,
+          "learned_neutral_f": 76.0134490966797
+        },
+        "rem_warm_offset_f": 0.5,
+        "session_ceiling_f": null,
+        "session_floor_f": null,
+        "settle_nudge_f": 0.0,
+        "source": "manual_pref",
+        "user_overrides": 0,
+        "version": 23,
+        "wake_ramp_f": 74.0
+      }
+    },
+    "learned_setpoints": {
+      "deep_bias_f": 75.289111328125,
+      "neutral_f": 76.0134490966797,
+      "rem_warm_offset_f": 0.5,
+      "source": "manual_pref",
+      "version": 23,
+      "wake_ramp_f": 68.0
+    },
+    "pod": {
+      "device_level": -76,
+      "device_target_level": -68,
+      "external_schedule": {
+        "active": true,
+        "activity": "schedule",
+        "target_level": -68
+      },
+      "firmware_version": "4b7552d",
+      "has_water": true,
+      "needs_priming": false,
+      "online": true,
+      "priming": false,
+      "sensor_connected": true
+    },
+    "pod_guard": {
+      "commanded_level": null,
+      "enabled": true,
+      "last_at": null,
+      "last_commanded_level": null,
+      "last_observed_level": null,
+      "mode": "auto",
+      "reasserts_24h": 0,
+      "user_override_active": false,
+      "user_override_level": null,
+      "user_overrides_24h": 0
+    },
+    "room_temp_est_f": null,
+    "staging_personalization": {
+      "hmm": {
+        "n_epochs": 6723,
+        "n_nights": 10,
+        "personalized": false,
+        "rationale": "population transitions kept -- your own labels over 10 nights carry too little 2.5% deep (needs 4%) to be trusted to reshape the stager"
+      },
+      "wake_truth": {
+        "agreement": 0.0,
+        "bias": 1.0,
+        "n": 3,
+        "n_denied": 0,
+        "n_markers": 3,
+        "n_notes": 0,
+        "personalized": false,
+        "rationale": "learning -- 3/10 declared awakenings (3 gesture(s) + 0 from morning notes) before the wake threshold is tuned to them"
+      }
+    },
+    "staging_plausibility": {
+      "n_outside_norms": 2,
+      "night_date": "2026-12-04",
+      "verdicts": {
+        "awake": "unsupported",
+        "deep": "insufficient",
+        "rem": "unsupported"
+      }
+    },
+    "staging_trust": {
+      "mean_kappa": 0.228,
+      "nights": 4,
+      "passing": 0,
+      "reason": "stager agreed on 0/4 recent nights (need 3 at kappa >= 0.4; mean 0.23)",
+      "trusted": false
+    },
+    "steering_policy": {
+      "confidence": 1.0,
+      "deepen_rate_act": 0.923,
+      "deepen_rate_ctrl": 0.476,
+      "enabled": false,
+      "is_personalized": true,
+      "lift": 0.447,
+      "mode": null,
+      "n_act": 26,
+      "n_ctrl": 126,
+      "n_delivered": 0,
+      "n_records": 152,
+      "n_undelivered": 50,
+      "rationale": "DISABLED \u2014 deepening raised your awakening rate (85% vs 42% control, +43%); won't do that again",
+      "tonight": "observe",
+      "wake_lift": 0.426,
+      "wake_rate_act": 0.846
+    },
+    "thermal_trial_tonight": null,
+    "wake_armed": null
+  },
+  "dreamt": {
+    "error": "PhysioNet answered 403: access to DREAMT is not live for this account yet (credentialing and the project's data use agreement must both be approved)",
+    "stage": "blocked",
+    "started": "2026-12-05T01:22:17.371243+00:00",
+    "updated": "2026-12-05T01:22:18.243829+00:00"
+  },
+  "funnel_url": null,
+  "generated_utc": "2026-12-05T17:39:38.329679+00:00",
+  "hds": {
+    "seen": [
+      {
+        "ip": "192.168.1.162",
+        "last_logged": "2026-12-05T09:47:30",
+        "method": "PUT",
+        "outcome": "ok (heartRate)",
+        "path": "/"
+      }
+    ]
+  },
+  "headline": "Session ended when you got up: 3 of 4 recent session(s) ran longer than 11h -- 2026-12-04 15.2h (last tick 11:51), 2026-12-03 12.7h (last tick 07:59), 2026-12-01 12.4h (last tick 08:51). The bed was being conditioned for nobody, and every statistic for 2026-12-04 includes waking daytime physiology",
+  "lan_url": "http://192.168.1.163:3000",
+  "learning_program": {
+    "experiments": {
+      "enabled": true,
+      "experiments": []
+    },
+    "recovery": {
+      "needs_nights_for_score": 5,
+      "recovery_scored_nights": 3,
+      "reference_nights": 8,
+      "steer_events_graded_by_apple": 61,
+      "strain_nights": 0
+    }
+  },
+  "log_tails": {
+    "daemon": [
+      "comfort anchor: measured 69.0F +1.0F -> neutral 70.0F (re-anchor +1.0, mornings +0.0 over 0 reviews / 0 notes)",
+      "comfort: neutral 70.0F -> 81.0F (you have been choosing 81.0 F, warmer than the 70.0 F it assumed: using yours); band 79.0-84.0F",
+      "staging personalisation: wake x1.00 (3 markers); hmm population (10 nights)",
+      "Eight Sleep Autopilot DISABLED (exclusive control; no schedule override); the Pod reads autopilotEnabled=False.",
+      "Eight Sleep Hot Flash mode: off",
+      "Eight Sleep phase levels parked at 1 (startup); were {'bedTimeLevel': 52, 'initialSleepLevel': 52, 'finalSleepLevel': 52}",
+      "Eight Sleep bedtime schedule: no schedule configured (nothing to change).",
+      "Pod alarm: writes ACCEPTED -- vibration is available.",
+      "restored wake 11:36 (window 30 min) after daemon restart",
+      "sleepctl dashboard LIVE daemon started (dry_run=False, control=30s, telemetry=15s).",
+      "wake therapy plug enabled (backend=wiz, max_on=45 min)",
+      "Apple Health folder import: 0 folder(s) found",
+      "Watch data via Eight Sleep's Health sync: 12207 heart-rate, 9 HRV sample(s) in the last 36 h",
+      "Eight Sleep recorded 5 of the last 5 nights; this account is assigned the both side, the controller reads the right side; away mode False; intervals feed: {'n': 5, 'latest_ts': '2026-12-05T06:25:00.000Z', 'keys': ['heartRate', 'heating', 'hrv', 'nemeanRespiratoryRate', 'nemeanRespiratoryRateNightly', 'respiratoryRate', 'rmssd', 'shortAwakes', 'tempBedC', 'tempRoomC', 'tnt']}",
+      "Eight Sleep sleep data now includes: heart rate, HRV, nemeanRespiratoryRate, nemeanRespiratoryRateNightly, breathing rate, rmssd, shortAwakes, bed temperature, room temperature, tosses and turns, sleep stages",
+      "wake time 11:36 has passed; clearing it",
+      "bed level dip: level -76 vs the bed's target -68 -- side_on=True priming=False schedule=schedule/-68 session=no"
+    ],
+    "health_publish": [
+      "2026-12-05 12:33:29  OK: pushed health-20261205-173326.json",
+      "2026-12-05 12:36:32  ==== health publish starting (root=C:\\Users\\jackk\\SleepController) ====",
+      "2026-12-05 12:36:32  building operational-health snapshot from C:\\Users\\jackk\\SleepController\\sleepctl.db -> C:\\Users\\jackk\\SleepController\\.run\\health-staging\\latest.json",
+      "2026-12-05 12:36:34  health_snapshot: C:\\Users\\jackk\\SleepController\\.run\\health-staging\\latest.json",
+      "2026-12-05 12:36:34  fetching origin in dedicated health clone",
+      "2026-12-05 12:36:34  checking out existing local health branch, syncing to origin/health",
+      "2026-12-05 12:36:34  staged health-20261205-173634.json (+ refreshed latest.json) in C:\\Users\\jackk\\SleepController\\.run\\health-repo",
+      "2026-12-05 12:36:34  pruned old snapshot health-20261203-133253.json",
+      "2026-12-05 12:36:35  pushing health to origin",
+      "2026-12-05 12:36:37  OK: pushed health-20261205-173634.json",
+      "2026-12-05 12:39:38  ==== health publish starting (root=C:\\Users\\jackk\\SleepController) ====",
+      "2026-12-05 12:39:38  building operational-health snapshot from C:\\Users\\jackk\\SleepController\\sleepctl.db -> C:\\Users\\jackk\\SleepController\\.run\\health-staging\\latest.json"
+    ],
+    "verity": [
+      "2026-12-05 12:32:18  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:32:38  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 18)",
+      "2026-12-05 12:33:03  18 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:33:03  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)...",
+      "2026-12-05 12:33:23  no match among 17 advertising device(s): TY@D8:1F:12:19:D1:8B, ?@75:0E:BF:6E:4B:D9, ?@FA:BA:42:7C:4D:53, Computer Room Lamp@D5:BE:5F:2A:A4:D2, ?@66:12:F7:C1:B0:F5, ?@A4:30:7A:D7:42:A4, ?@67:03:2E:57:15:CC, ?@1F:AF:28:84:C3:BA, ?@ED:DB:07:4A:01:E4, ?@D8:0F:99:2D:8A:10, Govee_H6076_3625@C9:35:34:35:36:25, pod-5db96bc@70:B6:51:80:1B:D2",
+      "2026-12-05 12:33:23  scan found nothing; trying the last known address 24:AC:AC:16:96:1D directly (a band connected to another app stops advertising but stays connectable)",
+      "2026-12-05 12:33:23  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:33:43  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 19)",
+      "2026-12-05 12:34:08  19 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:34:08  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)...",
+      "2026-12-05 12:34:28  no match among 16 advertising device(s): ?@1F:AF:28:84:C3:BA, ?@67:01:BE:EC:37:AB, Computer Room Lamp@D5:BE:5F:2A:A4:D2, ?@A4:30:7A:D7:42:A4, ?@D8:0F:99:2D:8A:10, TY@D8:1F:12:19:D1:8B, ?@67:03:2E:57:15:CC, Govee_H6076_3625@C9:35:34:35:36:25, ?@75:0E:BF:6E:4B:D9, ?@70:B6:51:80:1B:D2, ?@ED:DB:07:4A:01:E4, ?@40:DF:1F:0A:8A:B2",
+      "2026-12-05 12:34:28  scan found nothing; trying the last known address 24:AC:AC:16:96:1D directly (a band connected to another app stops advertising but stays connectable)",
+      "2026-12-05 12:34:28  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:34:48  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 20)",
+      "2026-12-05 12:35:13  20 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:35:13  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)...",
+      "2026-12-05 12:35:33  no match among 16 advertising device(s): ?@A4:30:7A:D7:42:A4, ?@D8:0F:99:2D:8A:10, ?@D5:BE:5F:2A:A4:D2, ?@1F:AF:28:84:C3:BA, ?@67:01:BE:EC:37:AB, ?@66:12:F7:C1:B0:F5, TY@D8:1F:12:19:D1:8B, ?@67:03:2E:57:15:CC, Govee_H6076_3625@C9:35:34:35:36:25, ?@ED:DB:07:4A:01:E4, ?@40:DF:1F:0A:8A:B2, ?@70:B6:51:80:1B:D2",
+      "2026-12-05 12:35:33  scan found nothing; trying the last known address 24:AC:AC:16:96:1D directly (a band connected to another app stops advertising but stays connectable)",
+      "2026-12-05 12:35:33  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:35:53  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 21)",
+      "2026-12-05 12:36:18  21 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:36:18  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)...",
+      "2026-12-05 12:36:38  no match among 16 advertising device(s): ?@75:0E:BF:6E:4B:D9, ?@1F:AF:28:84:C3:BA, ?@67:01:BE:EC:37:AB, Computer Room Lamp@D5:BE:5F:2A:A4:D2, ?@66:12:F7:C1:B0:F5, ?@D8:0F:99:2D:8A:10, ?@70:B6:51:80:1B:D2, ?@A4:30:7A:D7:42:A4, ?@E4:B8:54:C3:0F:87, TY@D8:1F:12:19:D1:8B, ?@E8:D4:46:EA:78:AF, ?@69:F9:C8:FD:50:30",
+      "2026-12-05 12:36:38  scan found nothing; trying the last known address 24:AC:AC:16:96:1D directly (a band connected to another app stops advertising but stays connectable)",
+      "2026-12-05 12:36:38  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:36:58  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 22)",
+      "2026-12-05 12:37:23  22 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:37:23  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)...",
+      "2026-12-05 12:37:43  no match among 16 advertising device(s): Govee_H6076_3625@C9:35:34:35:36:25, ?@A4:30:7A:D7:42:A4, ?@1F:AF:28:84:C3:BA, ?@67:01:BE:EC:37:AB, ?@40:DF:1F:0A:8A:B2, ?@70:B6:51:80:1B:D2, ?@69:F9:C8:FD:50:30, ?@D8:0F:99:2D:8A:10, ?@66:12:F7:C1:B0:F5, TY@D8:1F:12:19:D1:8B, ?@50:37:E3:DA:EB:8F, ?@67:03:2E:57:15:CC",
+      "2026-12-05 12:37:43  scan found nothing; trying the last known address 24:AC:AC:16:96:1D directly (a band connected to another app stops advertising but stays connectable)",
+      "2026-12-05 12:37:43  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:38:03  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 23)",
+      "2026-12-05 12:38:28  23 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:38:28  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)...",
+      "2026-12-05 12:38:48  no match among 16 advertising device(s): ?@66:12:F7:C1:B0:F5, ?@D8:0F:99:2D:8A:10, ?@A4:30:7A:D7:42:A4, ?@1F:AF:28:84:C3:BA, ?@FA:BA:42:7C:4D:53, Govee_H6076_3625@C9:35:34:35:36:25, ?@69:F9:C8:FD:50:30, TY@D8:1F:12:19:D1:8B, ?@67:01:BE:EC:37:AB, ?@70:B6:51:80:1B:D2, Computer Room Lamp@D5:BE:5F:2A:A4:D2, ?@DC:89:5D:19:19:3A",
+      "2026-12-05 12:38:48  scan found nothing; trying the last known address 24:AC:AC:16:96:1D directly (a band connected to another app stops advertising but stays connectable)",
+      "2026-12-05 12:38:48  connecting to 24:AC:AC:16:96:1D ...",
+      "2026-12-05 12:39:08  session error (BleakDeviceNotFoundError: Device with address 24:AC:AC:16:96:1D was not found.); reconnecting in 25s (consecutive failures: 24)",
+      "2026-12-05 12:39:33  24 barren sessions -- requesting a Bluetooth adapter reset",
+      "2026-12-05 12:39:33  scanning for a Polar/BLE heart-rate sensor or a watch heart-rate broadcaster (20s)..."
+    ],
+    "watchdog": [
+      "2026-12-05 12:28:58  bluetooth reset requested (barren_sessions=14) but one ran 15 min ago -- skipping",
+      "2026-12-05 12:29:13  tailscale: Running (funnel up)",
+      "2026-12-05 12:30:01  bluetooth reset requested (barren_sessions=15) but one ran 16 min ago -- skipping",
+      "2026-12-05 12:31:04  bluetooth reset requested (barren_sessions=16) but one ran 17 min ago -- skipping",
+      "2026-12-05 12:32:05  bluetooth reset requested (barren_sessions=17) but one ran 18 min ago -- skipping",
+      "2026-12-05 12:33:07  bluetooth reset requested (barren_sessions=18) but one ran 19 min ago -- skipping",
+      "2026-12-05 12:34:09  bluetooth reset requested (barren_sessions=19) but one ran 20 min ago -- skipping",
+      "2026-12-05 12:35:14  bluetooth reset requested (barren_sessions=20) but one ran 21 min ago -- skipping",
+      "2026-12-05 12:36:31  bluetooth reset requested (barren_sessions=21) but one ran 23 min ago -- skipping",
+      "2026-12-05 12:37:33  bluetooth reset requested (barren_sessions=22) but one ran 24 min ago -- skipping",
+      "2026-12-05 12:38:35  bluetooth reset requested (barren_sessions=23) but one ran 25 min ago -- skipping",
+      "2026-12-05 12:39:37  bluetooth reset requested (barren_sessions=24) but one ran 26 min ago -- skipping"
+    ],
+    "web": [
+      "> sleep-controller-dashboard@0.1.0 start",
+      "> next start -H 0.0.0.0 -p 3000",
+      "  \u25b2 Next.js 14.2.35",
+      "  - Local:        http://localhost:3000",
+      "  - Network:      http://0.0.0.0:3000",
+      " \u2713 Starting...",
+      " \u2713 Ready in 414ms"
+    ],
+    "web_err": [
+      "    at C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:20:616",
+      "    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)",
+      "    at Object.wrap (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:13:16935)",
+      "    at ni (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:20:543)",
+      "Error: Failed to find Server Action \"x\". This request might be from an older or newer deployment. ",
+      "    at r$ (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:17:1667)",
+      "    at rE (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:15:6522)",
+      "    at no (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:19:1150)",
+      "    at C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:20:726",
+      "    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)",
+      "    at Object.wrap (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:13:17831)",
+      "    at C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:20:616",
+      "    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)",
+      "    at Object.wrap (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:13:16935)",
+      "    at ni (C:\\Users\\jackk\\SleepController\\dashboard\\web\\node_modules\\next\\dist\\compiled\\next-server\\app-page.runtime.prod.js:20:543)"
+    ]
+  },
+  "mesa": null,
+  "phone_alarm": {
+    "backend": "ntfy",
+    "configured": false,
+    "enabled": false
+  },
+  "playbook_matches": [
+    {
+      "id": "calendar_ics_unreachable"
+    },
+    {
+      "id": "external_schedule_conflict"
+    }
+  ],
+  "pod_raw": {
+    "streaming": false
+  },
+  "preflight": {
+    "available": true,
+    "blocking": [
+      {
+        "detail": "no wearable physiology \u2014 not currently streaming (last sample 10309s ago)",
+        "id": "cardiac_sensor",
+        "remedy": "run scripts/verity-setup.ps1",
+        "title": "Cardiac sensor (Verity)"
+      }
+    ],
+    "degraded": [],
+    "verdict": "NO_GO"
+  },
+  "primary_remedy": "check the bed-exit detector (sleepctl/controller/bed_exit.py), the wake-window close (wake_window_close_min) and session_abandon_min",
+  "schema": "sleepctl.health/v1",
+  "sleep_automation": {
+    "events_7d": {}
+  },
+  "staging_consensus": {
+    "calibration": {
+      "enabled": false,
+      "rationale": "held-out kappa 0.365 -> 0.227 over 4 Apple/Bevel consensus nights (better on 2, ahead in 0.005 of bootstrap draws) -- needs +0.02, at least half the nights and 0.9 of draws; the unadjusted stager stay",
+      "reference": "Apple/Bevel consensus"
+    },
+    "fitted": "2026-12-05T06:23:00",
+    "live_stager_tuning": {
+      "fitted": "2026-12-05T06:23:16",
+      "kappa_raw": 0.193,
+      "kappa_tuned": 0.235,
+      "mode": "validated",
+      "nights": 13
+    },
+    "nights": 9,
+    "pooled_kappa": {
+      "apple~eightsleep": 0.787,
+      "apple~openvitals": 0.331,
+      "apple~ours": 0.259,
+      "apple~ours_replay": 0.006,
+      "eightsleep~ours": 0.27,
+      "openvitals~eightsleep": 0.531,
+      "openvitals~ours": 0.291,
+      "openvitals~ours_replay": 0.318,
+      "ours_replay~consensus": 0.006,
+      "ours~consensus": 0.264
+    },
+    "sources": [
+      "apple",
+      "eightsleep",
+      "openvitals",
+      "ours",
+      "ours_replay"
+    ]
+  },
+  "verdict": "DEGRADED",
+  "version": {
+    "branch": "claude/confident-gates-rg7af0",
+    "sha": "a5323eb"
+  },
+  "wake_light": {
+    "backend": "wiz",
+    "configured": true,
+    "enabled": true,
+    "has_address": true,
+    "lan_scan": {
+      "n_tuya_devices": 0,
+      "n_wiz_plugs": 1,
+      "scanned_at": "2026-12-02T01:28:34.364775+00:00",
+      "versions": []
+    },
+    "tinytuya_installed": true
+  },
+  "wearable": {
+    "acc_stage": {
+      "age_s": 6038919.9,
+      "ok": false
+    },
+    "available": true,
+    "battery_pct": 2,
+    "headline": "Not connected",
+    "hr_stage": {
+      "age_s": 10309.9,
+      "ok": false
+    },
+    "link": {
+      "age_s": 10359.8,
+      "shape": null,
+      "state": "connected",
+      "streams": [
+        "HR (Apple Watch over Wi-Fi)"
+      ]
+    },
+    "ppi_stage": {
+      "age_s": 6039113.4,
+      "ok": false
+    },
+    "receivers": [],
+    "remedy": "power the band on and keep it within range of the box",
+    "streams": [],
+    "used": {
+      "activity_units": null,
+      "checks": [],
+      "controller_state": "idle",
+      "hr_source": null,
+      "in_session": false,
+      "movement_source": null,
+      "respiratory_rate_conf": null,
+      "respiratory_source": null,
+      "rr_history_n": 0,
+      "stage_source": "sensor",
+      "ticking": true
+    },
+    "verdict": "not_connected"
+  }
+}
