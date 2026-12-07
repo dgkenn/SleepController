@@ -53,6 +53,7 @@ ENV_KEYS_OF_INTEREST = [
 # module to serve /diag/bundle). Keep the two lists in sync if either changes.
 _DIAG_LOG_FILES = {
     "daemon": "daemon.log",
+    "daemon-prev": "daemon.prev.log",
     "daemon-err": "daemon.err",
     "daemon-crash": "daemon-crash.log",
     "watchdog": "watchdog.log",

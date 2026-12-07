@@ -216,12 +216,13 @@ def test_a_cooler_override_lowers_tonights_ceiling():
 
 def test_a_cooler_override_stops_the_ceiling_at_the_cool_edge():
     """2026-12-06: six cooler steps walked tonight's ceiling to 58 F."""
-    d, repo, writes = _armed(commanded=-20, ago_s=600)
+    d, repo, writes = _armed(commanded=-5, ago_s=600)     # ~79.6 F
     _in_session(d)
     d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
-    _schedule(d, -60, activity="temperatureControl")
-    _run(d._guard_pod(_frame(-20), datetime.now()))
-    assert d.cycle.controller.session_ceiling_f == 79.0
+    _schedule(d, -20, activity="temperatureControl")      # ~76.3 F: honoured (inside margin)
+    _run(d._guard_pod(_frame(-5), datetime.now()))
+    assert d._user_override["level"] == -20
+    assert d.cycle.controller.session_ceiling_f == 79.0   # not 78.6
 
 
 def test_the_accepted_target_moving_with_no_schedule_is_also_the_user():
@@ -511,3 +512,36 @@ def test_a_deliberate_set_temp_is_still_capped_at_night_in_auto():
     d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "warm_edge_f": 81.0}
     _run(d._app_override({"target_f": 104.0}, "set_temp"))
     assert d._user_override["target_f"] == 85.0
+
+
+# ------------------------------------------- 2026-12-06: max cold from outside our app
+def test_an_outside_change_to_max_cold_at_night_is_refused():
+    """03:34-03:46 the Pod was stepped to -99 off a 97 F bed; the user did not do it."""
+    d, repo, writes = _armed(commanded=1, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
+    d._eight_phase_levels = [1, 1, 1]
+    _schedule(d, -99)
+    assert _run(d._guard_pod(_frame(-99), datetime.now())) is True
+    assert writes == [1]                                  # ours written straight back
+    assert getattr(d, "_user_override", None) is None     # not adopted
+    assert d.cycle.controller.session_ceiling_f is None   # and not learned as "cooler"
+
+
+def test_a_milder_outside_change_is_still_honoured():
+    d, repo, writes = _armed(commanded=1, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
+    d._eight_phase_levels = [1, 1, 1]
+    _schedule(d, -12)                                     # ~77.7 F, inside the 4 F margin
+    assert _run(d._guard_pod(_frame(-12), datetime.now())) is False
+    assert writes == [] and d._user_override["level"] == -12
+
+
+def test_an_outside_cold_change_by_day_is_honoured():
+    d, repo, writes = _armed(commanded=1, ago_s=600)       # no session running
+    d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
+    d._eight_phase_levels = [1, 1, 1]
+    _schedule(d, -99)
+    assert _run(d._guard_pod(_frame(-99), datetime.now())) is False
+    assert d._user_override["level"] == -99

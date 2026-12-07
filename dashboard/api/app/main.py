@@ -2128,6 +2128,7 @@ def _diag_gate(token: str) -> None:
 # traversal surface even though this is a public (token-gated) endpoint.
 _DIAG_LOG_FILES = {
     "daemon": "daemon.log",
+    "daemon-prev": "daemon.prev.log",
     "daemon-err": "daemon.err",
     "daemon-crash": "daemon-crash.log",
     "watchdog": "watchdog.log",

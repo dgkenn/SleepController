@@ -92,7 +92,8 @@ def test_a_hand_on_the_pod_counts_and_old_nights_fade():
     rev = cr.revealed(c, NOW)
     assert rev["nights"] == 6
     assert rev["neutral_f"] == 70.0          # the week's weighted median...
-    assert cr.blend(70.0, rev)[0] >= 76.5    # ...but last night's warmer choice wins at once
+    # ...but last night's warmer choice wins fast: up to MAX_RISE_PER_NIGHT_F at once
+    assert cr.blend(70.0, rev)[0] == 70.0 + cr.MAX_RISE_PER_NIGHT_F
     # and the night after a COOLER choice, it comes down only part of the way
     c.execute("DELETE FROM state_history")
     _manual(c, datetime(2026, 12, 4, 23), datetime(2026, 12, 5, 6), 72.0)
@@ -138,3 +139,26 @@ def test_asleep_on_an_untouched_temperature_is_weaker_evidence(monkeypatch):
 def test_late_warmth_is_measured_from_the_neutral_actually_used():
     assert cr.phase_extra({"late": 80.75, "middle": 76.5}, 81.0) == {"late": 0.0, "middle": 0.0}
     assert cr.phase_extra({"late": 89.0}, 76.5) == {"late": cr.MAX_LATE_EXTRA_F}
+
+
+def test_a_rescue_after_a_freeze_raises_the_neutral_at_most_4f_a_night():
+    """2026-12-06: 81 F the night before; frozen two hours at max cold, the user set 92 F and
+    kept it till morning. Taken at once, tonight's neutral was 92 F (band 90-95 F)."""
+    c = _db()
+    _manual(c, datetime(2026, 12, 4, 2, 27), datetime(2026, 12, 4, 9, 30), 81.0)
+    _manual(c, datetime(2026, 12, 6, 5, 47), datetime(2026, 12, 6, 10, 0), 92.0)
+    rev = cr.revealed(c, datetime(2026, 12, 6, 21, 0))
+    assert rev["latest_f"] == 92.0 and rev["prev_neutral_f"] == 81.0
+    n, why = cr.blend(70.0, rev)
+    assert n == 85.0 and "at most 4" in why
+    # the next night at 92 F again moves it on, from the (now warmer) earlier nights
+    _manual(c, datetime(2026, 12, 7, 1, 0), datetime(2026, 12, 7, 9, 0), 92.0)
+    n2, _ = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 7, 21, 0)))
+    assert n2 > n
+
+
+def test_the_first_night_of_evidence_is_not_capped():
+    c = _db()
+    _manual(c, datetime(2026, 12, 6, 1, 0), datetime(2026, 12, 6, 9, 0), 86.0)
+    n, _ = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 6, 21, 0)))
+    assert n == 86.0

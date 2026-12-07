@@ -42,6 +42,11 @@ ACCEPTED_WEIGHT = 0.3
 ASLEEP_STATES = ("maintenance", "wake_window", "wake_recovery")
 #: Taps this close together are one choice (the last one).
 BURST_S = 120.0
+#: The learned temperature rises at most this much above the earlier nights' in one night.
+#: 2026-12-06 the user, frozen by two hours at max cold, set 92 F and kept it: a rescue, which
+#: says "that was too cold", not "92 F is right". Learned at once, it moved the neutral from
+#: 81 F to 92 F (band 90-95 F) for the next night. Warmer still wins quickly, over nights.
+MAX_RISE_PER_NIGHT_F = 4.0
 
 
 def _phase(t: datetime) -> str:
@@ -233,7 +238,16 @@ def revealed(conn, now: Optional[datetime] = None) -> Optional[dict]:
         if m is not None:
             phase_f[ph] = round(m, 2)
     latest_rec = nights.get(latest.date().isoformat()) or {}
+    # The same, without the latest night: the reference a single night may rise above by at
+    # most MAX_RISE_PER_NIGHT_F (blend).
+    prev = [(float(rec["all"]), 0.5 ** ((latest - datetime.fromisoformat(n)).days
+                                         / HALF_LIFE_NIGHTS)
+             * min(1.0, float(rec.get("minutes", 0)) / 120.0))
+            for n, rec in nights.items()
+            if n != latest.date().isoformat() and rec.get("all") is not None]
+    prev_neutral = weighted_median([p for p in prev if p[1] > 0])
     return {"neutral_f": round(neutral, 2), "phase_f": phase_f,
+            "prev_neutral_f": round(prev_neutral, 2) if prev_neutral is not None else None,
             "phase_extra_f": phase_extra(phase_f, neutral), "n_eff": round(n_eff, 2),
             "nights": len(allp), "latest_night": latest.date().isoformat(),
             "latest_f": latest_rec.get("all")}
@@ -262,7 +276,14 @@ def blend(model_neutral_f: float, rev: Optional[dict]) -> Tuple[float, str]:
     latest = rev.get("latest_f")
     if latest is not None and float(latest) > r:
         r = float(latest)
+    prev = rev.get("prev_neutral_f")
+    capped = ""
+    if prev is not None and r > float(prev) + MAX_RISE_PER_NIGHT_F:
+        r = round(float(prev) + MAX_RISE_PER_NIGHT_F, 2)
+        capped = f" (rising at most {MAX_RISE_PER_NIGHT_F:.0f} F a night from {float(prev):.1f} F)"
     if r >= model_neutral_f:
+        if capped:
+            return r, f"you chose warmer last night; moving up to {r:.1f} F{capped}"
         return r, (f"you have been choosing {r:.1f} F, warmer than the {model_neutral_f:.1f} F "
                    f"it assumed: using yours")
     w = min(0.8, float(rev.get("n_eff", 0.0)) / (float(rev.get("n_eff", 0.0)) + 2.0))

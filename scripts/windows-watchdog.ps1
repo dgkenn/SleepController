@@ -601,6 +601,11 @@ function Start-Api {
 }
 function Start-Daemon {
     # live mode + dry-run come from deploy\.env (SLEEPCTL_LIVE / SLEEPCTL_DRY_RUN)
+    # Keep the previous run's log: a restart used to overwrite the whole night's record
+    # (2026-12-06: the 03:34 cold steps could not be traced after an afternoon deploy).
+    try {
+        if (Test-Path "$run\daemon.log") { Copy-Item "$run\daemon.log" "$run\daemon.prev.log" -Force }
+    } catch { }
     Start-Process -FilePath $py -WindowStyle Hidden -PassThru `
         -ArgumentList @("dashboard\daemon\run_daemon.py") `
         -RedirectStandardOutput "$run\daemon.log" -RedirectStandardError "$run\daemon.err"

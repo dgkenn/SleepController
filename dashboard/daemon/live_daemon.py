@@ -1188,7 +1188,8 @@ class LiveDashboardDaemon:
             self._emit_event("device", "info", "user_override_adopted",
                              f"manual temperature change honoured ({ours} -> {observed})",
                              {"observed_level": observed, "commanded_level": ours,
-                              "warmer": warmer, "prior_f": prior_f})
+                              "warmer": warmer, "prior_f": prior_f,
+                              "pod": getattr(self, "_guard_seen", None)})
         except Exception as exc:
             self._skip("user override", exc)
 
@@ -1414,6 +1415,9 @@ class LiveDashboardDaemon:
             try:
                 sched = self._safe_device_status().get("external_schedule") or {}
                 activity = sched.get("activity")
+                # what the Pod said, kept with any change adopted this tick (forensics)
+                self._guard_seen = {k: sched.get(k) for k in ("activity", "active",
+                                                               "target_level", "source")}
                 if activity in ("schedule", "temperatureControl") or sched.get("active") is True:
                     sched_target = sched.get("target_level")
             except Exception:
@@ -1458,11 +1462,16 @@ class LiveDashboardDaemon:
             # is a person, not the Pod's schedule: theirs wins. Without known phase levels
             # (they could not be read) the old rule stands.
             if foreign and activity == "schedule" and not self._is_pod_phase_level(sched_target):
+                if await self._refuse_external_cold(int(sched_target), int(cmd), now, activity):
+                    return True
                 self._adopt_user_override(int(sched_target), int(cmd), now)
                 return False
             if foreign and activity != "schedule":
                 side_off = activity == "off" or \
                     self._safe_device_status().get("side_on") is False
+                if not side_off and await self._refuse_external_cold(
+                        int(sched_target), int(cmd), now, activity):
+                    return True
                 self._adopt_user_override(int(sched_target), int(cmd), now, side_off=side_off)
                 return False
             schedule_fight = foreign
@@ -1476,9 +1485,11 @@ class LiveDashboardDaemon:
                                    or (now - last_cmd).total_seconds() >= self._GUARD_SETTLE_S))
             if accepted_fight and not schedule_fight:
                 # The accepted target moved with no schedule driving it: a person did that.
-                self._adopt_user_override(
-                    int(accepted), int(cmd), now,
-                    side_off=activity == "off" or self._safe_device_status().get("side_on") is False)
+                side_off = activity == "off" or self._safe_device_status().get("side_on") is False
+                if not side_off and await self._refuse_external_cold(
+                        int(accepted), int(cmd), now, activity):
+                    return True
+                self._adopt_user_override(int(accepted), int(cmd), now, side_off=side_off)
                 return False
             if not schedule_fight:
                 self._guard_streak = 0
@@ -3586,6 +3597,36 @@ class LiveDashboardDaemon:
                 self._plug_scanning = False
 
         threading.Thread(target=_run, name="wake-plug-scan", daemon=True).start()
+
+    async def _refuse_external_cold(self, observed: int, ours: int, now, activity) -> bool:
+        """At night, a change made outside our app (the Pod, the Eight Sleep app, or the Pod's
+        own automation -- it reports them all alike) to a COLD EXTREME is not adopted: ours is
+        written back at once. 2026-12-06 03:34-03:46 the Pod was stepped to max cold off a 97 F
+        bed; the user did not do it, it was honoured, and it woke them cold at 05:47. Changes
+        from our app, and milder outside ones, are honoured as before. Returns True if it
+        refused (and re-asserted ours)."""
+        try:
+            lim = self._night_cold_threshold_f()
+            if lim is None or not self._session_running():
+                return False
+            from sleepctl.controller.calibration import level_to_fahrenheit
+            obs_f = float(level_to_fahrenheit(int(observed)))
+            if obs_f >= lim[0] or observed >= ours:
+                return False
+            await self._set_level(int(ours))
+            self._guard_streak = 0
+            self._log(f"pod guard: the bed was set to {observed} ({obs_f:.1f}F) from outside our "
+                      f"app (Pod activity {activity!r}) -- far below your range at night, not "
+                      f"honoured; back to {ours}")
+            self._emit_event("device", "warn", "external_cold_refused",
+                             f"outside change to {observed} ({obs_f:.1f}F) refused at night; "
+                             f"back to {ours}",
+                             {"observed_level": observed, "commanded_level": ours,
+                              "observed_f": obs_f, "pod": getattr(self, "_guard_seen", None)})
+            return True
+        except Exception as exc:
+            self._skip("external cold refusal", exc)
+            return False
 
     def _night_cold_threshold_f(self):
         """(threshold, edge) °F for the night cold limit, or None when off: a setting colder

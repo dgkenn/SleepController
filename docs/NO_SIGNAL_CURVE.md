@@ -66,3 +66,21 @@ range's cool edge, from any source and in Auto or Manual, is honoured for
 `night_cold_hold_min` (45 min) and then eased back to the cool edge (79 °F today). A cool
 choice inside that margin is left alone. Off by day. Switch: `night_cold_limit_enabled`.
 Code: daemon `_limit_night_cold_manual`, `_adopt_user_override`.
+
+## Outside cold changes at night; rescues are not your temperature (2026-12-06 evening)
+
+The user did not make the 03:34-03:46 cold steps (they woke cold and turned it warmer). The Pod
+reports a person in the Eight Sleep app, the Pod's own controls and its own automation alike,
+so the source cannot be told apart. Now, during a night, a change made outside our app to a
+cold extreme (more than 4 °F below the comfort range's cool edge) is refused: our level is
+written straight back and the event `external_cold_refused` is logged with what the Pod
+reported. Changes from our app, milder outside changes and anything by day are honoured as
+before. Every adopted outside change now records what the Pod reported (`pod` in the event),
+and the watchdog keeps the previous run's log as `daemon.prev.log` (diag file `daemon-prev`),
+so a deploy no longer erases the night's record.
+
+The comfort learner then took the user's 92 °F rescue (held 05:47-noon after the freeze) as
+their comfortable temperature: 81 → 92 °F, band 90-95 °F, for the next night. A warmer night
+now raises the learned temperature by at most `MAX_RISE_PER_NIGHT_F` (4 °F) above the earlier
+nights' (`comfort_revealed.blend`): 85 °F, not 92 °F. A consistently warmer choice still gets
+there, over nights.
