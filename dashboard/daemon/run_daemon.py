@@ -1108,6 +1108,8 @@ def main() -> None:
         cfg = AppConfig.default()
         # Simple mode is an opt-in switch (Settings key simple_control, read each minute); the
         # live bed runs the full system by default (2026-12-05: "I want all the other stuff").
+        # Your bedtime curve (docs/BEDTIME_CURVE.md) is on for the live bed; Settings turns it off.
+        cfg.tunables.bedtime_curve_enabled = True
         daemon = LiveDashboardDaemon(cfg, client, repo, dry_run=dry_run,
                                      weather=weather, wearable=wearable)
         _daemon_ref["d"] = daemon

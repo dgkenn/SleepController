@@ -1664,6 +1664,10 @@ _SETTINGS_KEYS: dict = {
     "pod_guard": bool, "thermal_trial": bool,
     # Simple mode (docs/SIMPLE_MODE.md): read by the daemon each minute; on unless set false.
     "simple_control": bool,
+    # Your bedtime curve (dial values, read by the daemon each minute): docs/BEDTIME_CURVE.md.
+    "bedtime_curve_enabled": bool,
+    **{k: float for k in ("bedtime_get_in_dial", "bedtime_sleep_dial", "bedtime_cool_hold_min",
+                          "bedtime_ramp_min", "bedtime_ready_from_hour")},
     **{k: float for k in ("neutral_temp_f", "deep_bias_temp_f", "wake_ramp_temp_f",
                           "wake_window_min", "wake_vibration_power", "max_step_f",
                           "hrv_target_ms", "wake_events_max")},
@@ -1690,6 +1694,11 @@ def _config_defaults() -> dict:
         "thermal_trial": bool(getattr(AppConfig.default().thermal_trial, "enabled", False)),
         # Simple mode: the bed is your temperature + a bedtime warm start + a rise for the alarm.
         "simple_control": False,
+        # Your bedtime curve: cool to get in, warming while you fall asleep.
+        "bedtime_curve_enabled": True,          # on for the live bed (run_daemon.py)
+        "bedtime_get_in_dial": t.bedtime_get_in_dial, "bedtime_sleep_dial": t.bedtime_sleep_dial,
+        "bedtime_cool_hold_min": t.bedtime_cool_hold_min, "bedtime_ramp_min": t.bedtime_ramp_min,
+        "bedtime_ready_from_hour": t.bedtime_ready_from_hour,
     }
 
 

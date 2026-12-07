@@ -827,6 +827,21 @@ class Tunables:
     #: latency, then Autopilot's early/middle/late offsets -- instead of holding the last
     #: command (SleepController._curve_tick, docs/NO_SIGNAL_CURVE.md).
     curve_when_blind: bool = True
+    #: YOUR BEDTIME CURVE, on the Eight Sleep dial (2026-12-07: "-2 cold when I get into it,
+    #: then approaches 3+ when trying to get me to sleep"). The bed is held at
+    #: ``bedtime_get_in_dial`` in the evening until you get in (from ``bedtime_ready_from_hour``),
+    #: stays there ``bedtime_cool_hold_min``, then rises over ``bedtime_ramp_min`` to
+    #: ``bedtime_sleep_dial`` and holds it until you are asleep; then the night curve. Replaces
+    #: the warm-opener/settle cascade while on (SleepController._bedtime_curve_target).
+    #: Off in the library; the live daemon turns it on (run_daemon.py, Settings to turn off).
+    #: Your explicit curve while you are awake is exempt from the variability cap (3 F per 8
+    #: min, which would stretch -2 -> +3 to ~37 min); the 2 F/min slew still applies.
+    bedtime_curve_enabled: bool = False
+    bedtime_get_in_dial: float = -2.0
+    bedtime_sleep_dial: float = 3.0
+    bedtime_cool_hold_min: float = 3.0
+    bedtime_ramp_min: float = 12.0
+    bedtime_ready_from_hour: int = 20
     curve_blind_after_min: float = 10.0
     rem_warm_offset_f: float = 1.5  # small warm bias in REM (Autopilot RCT) above neutral
     level_min: int = -100

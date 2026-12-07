@@ -1605,6 +1605,20 @@ class SleepController:
         else:
             self._cold_since = None
 
+        # YOUR BEDTIME CURVE: cool when you get in, warming while you fall asleep.
+        bed_curve = self._bedtime_curve_target(state, now, cfg)
+        if bed_curve is not None:
+            # Slew-limited like every command (the evening hold primes the start, so on the
+            # real bed the first tick is already at the get-in level).
+            new_f, why = bed_curve
+            prev = self._last_target_f
+            new_f = self._bedtime_slew(prev, new_f, cfg)
+            target_f = round(new_f, 2)
+            level = self.thermal.to_level(target_f)
+            action = self._action_for(prev if prev is not None else target_f, target_f)
+            reason = f"bedtime curve: {why}"
+            self.thermal.note_override(target_f, now=now)
+
         # SIMPLE MODE (``simple_control``): the bed is your temperature, a warm start at bedtime
         # and a gentle rise before the alarm -- nothing else moves it. Every other input above
         # still runs (so the learners keep their records) but is overruled here.
@@ -1815,6 +1829,22 @@ class SleepController:
         except TypeError:
             return None
         if blind_min < float(getattr(t, "curve_blind_after_min", 10.0) or 0.0):
+            # Not blind long enough to assume anything -- but the bedtime curve is a clock and
+            # needs no data: run it rather than let the stale-data hold freeze the bed.
+            if state is ControllerState.INDUCTION:
+                bc = self._bedtime_curve_target(state, now, cfg)
+                if bc is not None:
+                    prev = self._last_target_f
+                    target_f = round(self._bedtime_slew(prev, bc[0], cfg), 2)
+                    self.thermal.note_override(target_f, now=now)
+                    self._last_target_f = target_f
+                    decision = self._build(
+                        now, state, objective, ThermalIntent.ONSET_WARM, target_f,
+                        self.thermal.to_level(target_f),
+                        self._action_for(prev if prev is not None else target_f, target_f),
+                        f"bedtime curve: {bc[1]}", 0.5, frame, wake_signals=[])
+                    self._record_decision(decision)
+                    return decision
             return None
         if not getattr(self, "curve_active", False):
             self.curve_active = True
@@ -1836,6 +1866,21 @@ class SleepController:
                               "(your usual; no live signal)")
             state = ControllerState.MAINTENANCE
 
+        bed_curve = self._bedtime_curve_target(state, now, cfg)
+        if state is ControllerState.INDUCTION and bed_curve is not None:
+            f, why = bed_curve
+            prev = self._last_target_f
+            target_f = round(self._bedtime_slew(prev, f, cfg), 2)
+            self.thermal.note_override(target_f, now=now)
+            self._last_target_f = target_f
+            decision = self._build(
+                now, state, objective, ThermalIntent.ONSET_WARM, target_f,
+                self.thermal.to_level(target_f),
+                self._action_for(prev if prev is not None else target_f, target_f),
+                f"no live heart rate for {blind_min:.0f} min: bedtime curve: {why} "
+                f"(asleep assumed at {onset_at:%H:%M})", 0.5, frame, wake_signals=[])
+            self._record_decision(decision)
+            return decision
         if state is ControllerState.INDUCTION:
             intent = ThermalIntent.ONSET_WARM
             self.thermal.phase_offset_f = 0.0
@@ -1879,6 +1924,53 @@ class SleepController:
             f"no live heart rate for {blind_min:.0f} min: {why}", 0.5, frame, wake_signals=[])
         self._record_decision(decision)
         return decision
+
+    def _bedtime_slew(self, prev, f, cfg):
+        """The bedtime curve's own limit: the 2 F/min slew. It is exempt from the variability
+        cap (your explicit curve while awake), so the cap's window is refilled with it."""
+        step = float(getattr(cfg.tunables, "max_step_f", 2.0) or 2.0)
+        out = f if prev is None else max(prev - step, min(prev + step, f))
+        try:
+            self.thermal._recent_targets.clear()
+            self.thermal._recent_targets.append(out)
+        except Exception:
+            pass
+        return out
+
+    def _bedtime_curve_target(self, state, now, cfg):
+        """Your bedtime curve while falling asleep (INDUCTION), or None (off, another state, a
+        nap, simple mode). Minutes from getting into bed (or a "help me fall asleep" press):
+        hold ``bedtime_get_in_dial`` for ``bedtime_cool_hold_min``, rise linearly over
+        ``bedtime_ramp_min`` to ``bedtime_sleep_dial``, hold it until onset. Dials are the
+        Eight Sleep dial (level / 10)."""
+        t = cfg.tunables
+        if (state is not ControllerState.INDUCTION
+                or not bool(getattr(t, "bedtime_curve_enabled", False))
+                or bool(getattr(t, "simple_control", False))
+                or getattr(self, "session_mode", "night") in ("nap_power", "nap_cycle")):
+            return None
+        start = getattr(self, "_induction_entered_at", None) or getattr(self, "_bed_entry_time",
+                                                                         None)
+        if start is None:
+            return None
+        from sleepctl.controller.calibration import level_to_fahrenheit
+        lo_d = float(getattr(t, "bedtime_get_in_dial", -2.0))
+        hi_d = float(getattr(t, "bedtime_sleep_dial", 3.0))
+        lo_f = float(level_to_fahrenheit(int(round(max(-10.0, min(10.0, lo_d)) * 10))))
+        hi_f = float(level_to_fahrenheit(int(round(max(-10.0, min(10.0, hi_d)) * 10))))
+        try:
+            mins = max(0.0, (now - start).total_seconds() / 60.0)
+        except TypeError:
+            return None
+        hold = max(0.0, float(getattr(t, "bedtime_cool_hold_min", 3.0) or 0.0))
+        ramp = max(0.0, float(getattr(t, "bedtime_ramp_min", 12.0) or 0.0))
+        if mins < hold:
+            return lo_f, f"getting in at {lo_d:+.0f}"
+        if ramp > 0 and mins < hold + ramp:
+            frac = (mins - hold) / ramp
+            f = lo_f + frac * (hi_f - lo_f)
+            return f, f"warming toward {hi_d:+.0f} to help you fall asleep"
+        return hi_f, f"holding {hi_d:+.0f} until you are asleep"
 
     def _simple_target(self, state, intent, now, required_wake, cfg):
         """Simple mode's whole control law, or None when it does not apply (off, idle, a nap).

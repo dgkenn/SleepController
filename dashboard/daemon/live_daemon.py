@@ -1223,6 +1223,68 @@ class LiveDashboardDaemon:
         self._simple_cache = (on, now)
         return on
 
+    _BEDTIME_KEYS = {"bedtime_curve_enabled": bool, "bedtime_get_in_dial": float,
+                     "bedtime_sleep_dial": float, "bedtime_cool_hold_min": float,
+                     "bedtime_ramp_min": float, "bedtime_ready_from_hour": float}
+
+    def _bedtime_settings(self) -> None:
+        """Copy the Settings page's bedtime-curve values onto the tunables (at most once a
+        minute); a key not set keeps the config default."""
+        now = time.monotonic()
+        if now - getattr(self, "_bedtime_read", -1e9) < 60.0:
+            return
+        self._bedtime_read = now
+        t = self.cfg.tunables
+        if not hasattr(self, "_bedtime_defaults"):
+            self._bedtime_defaults = {k: getattr(t, k) for k in self._BEDTIME_KEYS}
+        vals = dict(self._bedtime_defaults)
+        try:
+            rows = self.repo.conn.execute(
+                "SELECT key, value FROM settings_kv WHERE key IN (%s)"
+                % ",".join("?" * len(self._BEDTIME_KEYS)), tuple(self._BEDTIME_KEYS)).fetchall()
+            for k, v in rows:
+                try:
+                    vals[k] = self._BEDTIME_KEYS[k](json.loads(v))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        for k, v in vals.items():
+            setattr(t, k, int(v) if k == "bedtime_ready_from_hour" else v)
+
+    def _pre_bed_window(self, now) -> bool:
+        """The evening before you get in: from ``bedtime_ready_from_hour`` until 05:00, while no
+        session runs, in Auto with the bed on. The bed waits at your get-in temperature."""
+        t = self.cfg.tunables
+        if (not bool(getattr(t, "bedtime_curve_enabled", False)) or self._simple()
+                or self.mode != "auto" or not self.power_on or self.paused or self.away
+                or self.dry_run or self._session_running()):
+            return False
+        start = int(getattr(t, "bedtime_ready_from_hour", 20) or 20)
+        return now.hour >= start or now.hour < 5
+
+    async def _hold_pre_bed_level(self, frame, now) -> None:
+        """Hold the get-in temperature before bed (a change made on the Pod is honoured, as by
+        day). Written on a change or a keepalive, like Manual."""
+        from sleepctl.controller.calibration import level_to_fahrenheit
+        dial = float(getattr(self.cfg.tunables, "bedtime_get_in_dial", -2.0))
+        level = int(round(max(-10.0, min(10.0, dial)) * 10))
+        ctl = self.cycle.controller
+        # the curve starts from here when you get in (its first tick is not a slew from 85 F)
+        ctl._last_target_f = float(level_to_fahrenheit(level))
+        if getattr(self, "_last_commanded_level", None) is not None:
+            await self._guard_pod(frame, now)
+        if self._user_override_active(now):
+            return
+        mono = time.monotonic()
+        last = getattr(self, "_pre_bed_written", None)
+        if last and last[0] == level and mono - last[1] < self.MANUAL_KEEPALIVE_S:
+            return
+        await self._set_level(level)
+        self._pre_bed_written = (level, mono)
+        if not last or last[0] != level:
+            self._log(f"bedtime: the bed waits at {dial:+.0f} ({level}) for you to get in")
+
     APP_NUDGE_BURST_S = 30.0
     APP_NUDGE_BURST_MAX_F = 7.0      # about two Eight Sleep dial steps
     APP_NIGHT_OVER_WARM_F = 4.0
@@ -2877,7 +2939,8 @@ class LiveDashboardDaemon:
         if self._user_override_active(datetime.now()):
             return False      # a hand on the phone owns it for the hold
         return bool(self._session_running()
-                    or getattr(self.cfg.tunables, "idle_pod_writes", False))
+                    or getattr(self.cfg.tunables, "idle_pod_writes", False)
+                    or self._pre_bed_window(datetime.now()))
 
     def _restart_would_damage(self, state: str) -> bool:
         """Is this a state a daemon restart cannot be recovered from?
@@ -4925,9 +4988,13 @@ class LiveDashboardDaemon:
                 "window_min": (self.wake or {}).get("window_min"),
                 "forced": forced, "p_wake": la.get("p_wake"),
                 "wake_thermal_f": self._wake_thermal_f,
-                "onset_warm_f": getattr(self, "_onset_warm_f", None),
-                "onset_cold_settle_f": getattr(self, "_onset_cold_settle_f", None),
-                "warm_pulse_on": getattr(self, "_warm_pulse_on", None),
+                # Your bedtime curve ran instead of the onset explorer's warm opener: not a
+                # sample of its arms (onset_records skips a night without them).
+                **({"onset_warm_f": None, "onset_cold_settle_f": None, "warm_pulse_on": None}
+                   if bool(getattr(self.cfg.tunables, "bedtime_curve_enabled", False)) else
+                   {"onset_warm_f": getattr(self, "_onset_warm_f", None),
+                    "onset_cold_settle_f": getattr(self, "_onset_cold_settle_f", None),
+                    "warm_pulse_on": getattr(self, "_warm_pulse_on", None)}),
                 "night_type": getattr(self.context, "night_type", None)}
 
     def _flush_wake_log(self) -> None:
@@ -5015,6 +5082,7 @@ class LiveDashboardDaemon:
             # or as a control.)
             self.cycle.controller.actuation_suspended = ((self.mode != "auto")
                                                          or bool(self.dry_run) or self._simple())
+            self._bedtime_settings()
             decision = self.cycle.decide(frame, self.context, now)
             self._maybe_replan_nap()
             self._maybe_log_onset()
@@ -5027,7 +5095,12 @@ class LiveDashboardDaemon:
                     await self._guard_pod(frame, now)
             elif self.mode == "auto":
                 idle_writes = bool(getattr(self.cfg.tunables, "idle_pod_writes", False))
-                if self._session_running() or idle_writes:
+                if self._pre_bed_window(now) and not idle_writes:
+                    try:
+                        await self._hold_pre_bed_level(frame, now)
+                    except Exception as exc:
+                        self._skip("pre-bed hold", exc)
+                elif self._session_running() or idle_writes:
                     # The guard looks FIRST, every tick: a person's change on the bed must be seen
                     # (and held) before the controller writes. Writing first re-sent our level
                     # over it whenever the water lagged the target (induction, any big step),
