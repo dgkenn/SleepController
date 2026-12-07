@@ -145,7 +145,8 @@ def test_a_rescue_after_a_freeze_raises_the_neutral_at_most_4f_a_night():
     """2026-12-06: 81 F the night before; frozen two hours at max cold, the user set 92 F and
     kept it till morning. Taken at once, tonight's neutral was 92 F (band 90-95 F)."""
     c = _db()
-    _manual(c, datetime(2026, 12, 4, 2, 27), datetime(2026, 12, 4, 9, 30), 81.0)
+    _manual(c, datetime(2026, 12, 3, 22, 35), datetime(2026, 12, 4, 5, 48), 76.5)
+    _manual(c, datetime(2026, 12, 4, 23, 0), datetime(2026, 12, 5, 9, 30), 81.0)
     _manual(c, datetime(2026, 12, 6, 5, 47), datetime(2026, 12, 6, 10, 0), 92.0)
     rev = cr.revealed(c, datetime(2026, 12, 6, 21, 0))
     assert rev["latest_f"] == 92.0 and rev["prev_neutral_f"] == 81.0

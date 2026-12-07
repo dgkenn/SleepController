@@ -246,6 +246,13 @@ def revealed(conn, now: Optional[datetime] = None) -> Optional[dict]:
             for n, rec in nights.items()
             if n != latest.date().isoformat() and rec.get("all") is not None]
     prev_neutral = weighted_median([p for p in prev if p[1] > 0])
+    # ...and what the bed actually USED before the latest night: there, too, the most recent
+    # warmer night won (blend). The rise is measured from that, not from an older median
+    # (which put 2026-12-06 at 80.5 F, below the 81 F the user had slept on).
+    earlier = sorted(n for n, rec in nights.items()
+                     if n != latest.date().isoformat() and rec.get("all") is not None)
+    if prev_neutral is not None and earlier:
+        prev_neutral = max(prev_neutral, float(nights[earlier[-1]]["all"]))
     return {"neutral_f": round(neutral, 2), "phase_f": phase_f,
             "prev_neutral_f": round(prev_neutral, 2) if prev_neutral is not None else None,
             "phase_extra_f": phase_extra(phase_f, neutral), "n_eff": round(n_eff, 2),
