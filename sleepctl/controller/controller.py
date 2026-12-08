@@ -1286,6 +1286,10 @@ class SleepController:
                     self.onset_detector.reset()
                     self._sleep_onset_time = None
 
+        # A session started without the edge above ("help me fall asleep") stamps here.
+        if self._bed_entry_time is None and state is ControllerState.INDUCTION:
+            self._stamp_fresh_bed_entry(now)
+
         minutes_in_bed = (
             (now - self._bed_entry_time).total_seconds() / 60.0
             if self._bed_entry_time
@@ -1776,6 +1780,43 @@ class SleepController:
     #: twelve minutes in -- before the sleeper had even reached onset -- and woke them there.
     NAP_WAKE_WINDOW_MAX_MIN = 5.0
 
+    def _clear_stale_bed_entry(self, now) -> None:
+        """Drop a bed-entry stamp left over from an earlier session (older than
+        ``BED_ENTRY_RESTAMP_MIN``), and an onset from before now with it."""
+        stamp = getattr(self, "_bed_entry_time", None)
+        try:
+            stale = stamp is not None and (now - stamp) > timedelta(
+                minutes=self.BED_ENTRY_RESTAMP_MIN)
+        except TypeError:
+            stale = True
+        if not stale:
+            return
+        self._bed_entry_time = None
+        self._bed_entry_recovered = False
+        onset = getattr(self, "_sleep_onset_time", None)
+        try:
+            old_onset = onset is not None and onset < now
+        except TypeError:
+            old_onset = True
+        if old_onset:
+            self.onset_detector.reset()
+            self._sleep_onset_time = None
+            self.onset_assumed = False
+
+    def _stamp_fresh_bed_entry(self, now) -> None:
+        """A session with no (or only a leftover) bed entry: stamp it -- the entry recovered
+        across a restart when it still describes this session, else ``now``."""
+        self._clear_stale_bed_entry(now)
+        if getattr(self, "_bed_entry_time", None) is not None:
+            return
+        recovered = self._usable_recovered_bed_entry(now)
+        self._bed_entry_time = recovered or now
+        self._bed_entry_recovered = recovered is not None
+        self._recovered_bed_entry = None
+
+    #: A bed entry older than this cannot belong to a night still falling asleep.
+    CURVE_MAX_ENTRY_AGE_H = 6.0
+
     #: Onset assumed this long after bed entry on a night with no live signal, until the daemon
     #: sets the learned value (median measured latency, from the mornings' sleep data).
     CURVE_DEFAULT_LATENCY_MIN = 20.0
@@ -1820,6 +1861,15 @@ class SleepController:
                                  ControllerState.WAKE_RECOVERY)):
             return None
         entry = getattr(self, "_bed_entry_time", None)
+        if state is ControllerState.INDUCTION:
+            try:
+                too_old = entry is None or (now - entry) > timedelta(hours=self.CURVE_MAX_ENTRY_AGE_H)
+            except TypeError:
+                too_old = True
+            if too_old:
+                # still falling asleep, so this stamp is a leftover: the session starts now
+                self._stamp_fresh_bed_entry(now)
+                entry = self._bed_entry_time
         if entry is None:
             return None
         last_live = getattr(self, "_last_live_at", None)
@@ -2107,6 +2157,12 @@ class SleepController:
             if self.sm.state in (ControllerState.IDLE, ControllerState.CALIBRATION):
                 self.sm.state = ControllerState.INDUCTION
                 self.sm.reason = "induction forced on user request (help me fall asleep)"
+                # The session starts now. This path skips the IDLE -> session edge in decide()
+                # that stamps bed entry, so 2026-12-07 21:29 the night ran from the PREVIOUS
+                # night's entry (21:37 the day before) and the no-signal curve assumed sleep at
+                # 22:22 of that day, one minute after getting in. A leftover stamp is cleared
+                # here; the next tick stamps the entry (a recovered one first, after a restart).
+                self._clear_stale_bed_entry(datetime.now())
 
     @property
     def sleep_onset_time(self) -> Optional[datetime]:

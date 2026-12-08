@@ -179,3 +179,29 @@ def test_ticks_and_assumed_onset_are_recorded_with_the_plan():
                                ).fetchone()[0])["2026-12-06"]
     assert rec["maint_ticks"] == 20 and rec["curve_ticks"] == 15
     assert rec["assumed_onset"].startswith("2026-12-07T00:00")
+
+
+def test_help_me_fall_asleep_starts_from_now_not_last_nights_entry():
+    """2026-12-07 21:29: the forced induction kept the previous night's 21:37 entry, and the
+    curve assumed sleep at 22:22 the day before -- one minute after getting in."""
+    from datetime import datetime as _dt
+    c = _ctl()
+    c._bed_entry_time = _dt.now() - timedelta(hours=24)
+    c._sleep_onset_time = _dt.now() - timedelta(hours=23)
+    c.set_session("induce")
+    assert c.sm.state is ControllerState.INDUCTION
+    assert c._bed_entry_time is None and c._sleep_onset_time is None   # leftover cleared
+    t = _dt.now()
+    c.decide(_blind(t), ContextRecord(date="2026-12-07", required_wake_time=t +
+                                      timedelta(hours=8)), [], t)
+    assert c._bed_entry_time == t                                       # the session's own
+    assert c.sm.state is ControllerState.INDUCTION
+
+
+def test_a_leftover_entry_is_never_used_by_the_curve():
+    c = _ctl()
+    c.sm.state = ControllerState.INDUCTION
+    c._bed_entry_time = ENTRY - timedelta(hours=24)       # yesterday's
+    ds = _night(c, ENTRY + timedelta(minutes=12), start=ENTRY)
+    assert ds[-1].state is ControllerState.INDUCTION      # not "asleep" a minute in
+    assert c.sleep_onset_time is None or c.sleep_onset_time > ENTRY
