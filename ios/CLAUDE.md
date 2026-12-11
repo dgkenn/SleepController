@@ -36,6 +36,13 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
   then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
   annotation, `%0A`-separated). Fix until both jobs are green.
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
+- **TestFlight (paid Apple Developer Program, since 2026-12-11):** a commit with `[testflight]`
+  in its message runs `.github/workflows/ios-testflight.yml` → `ios/scripts/testflight.sh`:
+  Apple-managed cloud signing with the App Store Connect API key (GitHub Secrets only), archive,
+  upload. Setup and the owner's steps: `docs/ios/TESTFLIGHT.md`. Skill:
+  `.claude/skills/ios-without-mac` (read its PUBLIC-repo overrides first).
+- **Never** store a signing certificate, key or profile in the repo or on a branch (encrypted or
+  not), and never publish TestFlight crash logs or feedback here: the repo is PUBLIC.
 - Every push to the deploy branch also restarts the box's services: don't push while a night
   session is running (check `/tonight` state first; see the root CLAUDE.md).
 
@@ -46,6 +53,7 @@ ios/
   project.yml                 XcodeGen spec: targets, bundle IDs, Info.plist keys, entitlements, schemes
   CLAUDE.md                   this file
   scripts/ci_build.sh         CI: xcodegen, unsigned device build -> dist/SleepCtl.ipa, simulator tests, error annotations
+  scripts/testflight.sh       CI: cloud-signed archive + upload to TestFlight (results as annotations)
   Shared/                     compiled into the app, the widget and the Watch app (Foundation only)
     Dial.swift                Eight Sleep dial (-10..+10) <-> device level <-> water °F; mirrors sleepctl/controller/calibration.py
     Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case)

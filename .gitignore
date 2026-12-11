@@ -27,6 +27,7 @@ scratch_data/
 .claude/*
 !.claude/settings.json
 !.claude/hooks/
+!.claude/skills/
 .claude/settings.local.json
 .claude/worktrees/
 # iOS: the Xcode project is GENERATED from ios/project.yml (XcodeGen) -- never committed

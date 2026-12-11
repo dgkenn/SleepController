@@ -39,6 +39,8 @@ targets:
         CFBundleDisplayName: SleepCtl
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Only standard HTTPS/ATS: exempt, so TestFlight does not hold builds for export compliance.
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -115,6 +117,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.dgkenn.sleepctl
+        ITSAppUsesNonExemptEncryption: false
         WKBackgroundModes: [workout-processing]
         NSHealthShareUsageDescription: >-
           SleepCtl streams your heart rate to your bed controller overnight so it can see when

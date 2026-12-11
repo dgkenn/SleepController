@@ -1,0 +1,32 @@
+name: iOS TestFlight
+
+# Signs the iPhone app (with its widget and Apple Watch app) with Apple-managed cloud signing and
+# uploads it to TestFlight. Runs only when asked: a pushed commit whose message contains
+# [testflight], or "Run workflow" on GitHub. Setup and why no key is stored: docs/ios/TESTFLIGHT.md.
+on:
+  push:
+    branches: [claude/confident-gates-rg7af0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[testflight]') }}
+    concurrency:
+      group: ios-testflight
+      cancel-in-progress: false
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # 1 is the unsigned Sideloadly build's number; every upload must be higher than the last
+      BUILD_NUMBER: ${{ github.run_number }}0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign, archive and upload to TestFlight
+        run: bash ios/scripts/testflight.sh

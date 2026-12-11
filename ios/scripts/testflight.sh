@@ -1,0 +1,96 @@
+#!/bin/bash
+# CI (GitHub Actions, macOS): sign the app with Apple-managed CLOUD SIGNING and upload it to
+# TestFlight. Workflow: .github/workflows/ios-testflight.yml. Setup: docs/ios/TESTFLIGHT.md.
+#
+# Why cloud signing (and not the ios-without-mac skill's `signing` branch): this repository is
+# PUBLIC. Xcode signs with an Apple-managed distribution certificate through the App Store
+# Connect API key, so no certificate, private key or profile is ever stored anywhere -- the key
+# lives only in GitHub Secrets and in this runner's temp dir for the length of the job. Xcode's
+# automatic signing also registers the bundle IDs and enables the entitlements in project.yml
+# (HealthKit, App Groups) on the first run.
+#
+# Results come back as check-run annotations (readable without a Mac or a GitHub login); the
+# team ID and key IDs are GitHub secrets, so the runner masks them in every log line.
+#
+# Needs env: ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY (full .p8 text), APPLE_TEAM_ID,
+#            BUILD_NUMBER (must grow with every upload).
+set -uo pipefail
+cd "$(dirname "$0")/.."
+ROOT="${GITHUB_WORKSPACE:-$(cd .. && pwd)}"
+OUT=ci-out; rm -rf "$OUT"; mkdir -p "$OUT"
+fail() { echo "::error::$*"; exit 1; }
+
+for v in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY APPLE_TEAM_ID BUILD_NUMBER; do
+  [ -n "${!v:-}" ] || fail "missing secret/variable $v -- see docs/ios/TESTFLIGHT.md (GitHub secrets)"
+done
+
+XC=$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
+if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
+xcodebuild -version
+
+# The API key, for this job only (deleted at the end, and the runner is discarded anyway).
+KEY="${RUNNER_TEMP:-/tmp}/AuthKey_${ASC_KEY_ID}.p8"
+printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY"; chmod 600 "$KEY"
+trap 'rm -f "$KEY"' EXIT
+grep -q "BEGIN PRIVATE KEY" "$KEY" || fail "ASC_PRIVATE_KEY is not the .p8 text (it must include the BEGIN/END PRIVATE KEY lines)"
+AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY"
+      -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+
+command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
+for t in App Watch; do
+  sips -z 1024 1024 ../dashboard/web/public/icon-512.png \
+    --out "$t/Assets.xcassets/AppIcon.appiconset/icon-1024.png" >/dev/null
+done
+xcodegen generate --spec project.yml || fail "xcodegen failed"
+
+errors() {   # $1 = log: the lines that explain a failed archive/export/upload, as one annotation
+  grep -E ': (fatal )?error: |^error: |^xcodebuild: error|No profiles|[Pp]rovisioning profile|requires a provisioning|[Ss]igning for|entitlement|ITMS-[0-9]+|Error Domain|not (be )?found|is not available|No Accounts|Cloud signing|App Store Connect' "$1" \
+    | sed -e "s|$ROOT/||g" | awk '!seen[$0]++' | head -14 | awk '{printf "%s%%0A", $0}'
+}
+
+# 1. Archive, signed for development by Xcode's automatic signing (cloud).
+xcodebuild -project SleepCtl.xcodeproj -scheme SleepCtl -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$OUT/SleepCtl.xcarchive" \
+  -derivedDataPath build "${AUTH[@]}" \
+  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="Apple Development" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+  archive > "$OUT/archive.log" 2>&1
+status=$?
+tail -30 "$OUT/archive.log"
+[ $status -eq 0 ] || fail "archive failed:%0A$(errors "$OUT/archive.log")"
+echo "::notice::archived build $BUILD_NUMBER"
+
+# 2. What is inside (no team ID in the output: entitlement KEYS only).
+APP="$OUT/SleepCtl.xcarchive/Products/Applications/SleepCtl.app"
+[ -d "$APP" ] || fail "the archive has no SleepCtl.app"
+ents() { codesign -d --entitlements :- "$1" 2>/dev/null | plutil -convert json -o - - 2>/dev/null \
+           | python3 -c 'import json,sys; print(",".join(sorted(json.load(sys.stdin))))' 2>/dev/null; }
+echo "::notice::inside: widgets=[$(ls "$APP/PlugIns" 2>/dev/null | tr '\n' ' ')] watch=[$(ls "$APP/Watch" 2>/dev/null | tr '\n' ' ')] | app entitlements: $(ents "$APP")"
+[ -n "$(ls "$APP/Watch" 2>/dev/null)" ] || echo "::warning::no Watch app embedded"
+
+# 3. Export for App Store Connect and upload in one step (re-signed for distribution).
+cat > "$OUT/export.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>method</key><string>app-store-connect</string>
+  <key>destination</key><string>upload</string>
+  <key>signingStyle</key><string>automatic</string>
+  <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+  <key>uploadSymbols</key><true/>
+  <key>manageAppVersionAndBuildNumber</key><false/>
+</dict></plist>
+PLIST
+xcodebuild -exportArchive -archivePath "$OUT/SleepCtl.xcarchive" \
+  -exportOptionsPlist "$OUT/export.plist" -exportPath "$OUT/export" "${AUTH[@]}" \
+  > "$OUT/export.log" 2>&1
+status=$?
+rm -f "$OUT/export.plist"
+tail -30 "$OUT/export.log"
+if [ $status -ne 0 ]; then
+  if grep -qiE "no suitable application records|app record|ITMS-90..? .*bundle|Could not find.*app" "$OUT/export.log"; then
+    fail "signed OK, but App Store Connect has no app for com.dgkenn.sleepctl yet: create it (docs/ios/TESTFLIGHT.md, step 4), then run this again"
+  fi
+  fail "export/upload failed:%0A$(errors "$OUT/export.log")"
+fi
+echo "::notice::build $BUILD_NUMBER uploaded to App Store Connect. TestFlight shows it after processing (about 5-30 min)."
