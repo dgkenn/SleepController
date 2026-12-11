@@ -84,3 +84,16 @@ their comfortable temperature: 81 → 92 °F, band 90-95 °F, for the next night
 now raises the learned temperature by at most `MAX_RISE_PER_NIGHT_F` (4 °F) above the earlier
 nights' (`comfort_revealed.blend`): 85 °F, not 92 °F. A consistently warmer choice still gets
 there, over nights.
+
+## A night with no heart rate is not "abandoned" (2026-12-10)
+
+The abandon rule (end a session after `session_abandon_min`, 60, with no physiology) predates
+this curve. 2026-12-09 the user got in at 23:25 with no heart-rate source; at 00:20 the rule
+ended the session, and the evening get-in hold (docs/BEDTIME_CURVE.md) put them on dial -2
+(~76 °F) until 04:20, asleep. The controller then counted ~3 h of a longer night.
+
+Now a session that STARTED in the night window (`bedtime_ready_from_hour` 20:00 to
+`abandon_night_end_hour` 10:00) is kept without physiology while it is still night, for up to
+`curve_session_max_h` (10 h) after bed entry. A session started by a stray reading in the
+afternoon or early evening, or with an unknown start, ends as before. And once a session has
+run tonight, the evening hold waits at the night temperature, not the cool get-in level.

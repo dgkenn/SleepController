@@ -505,6 +505,13 @@ class Tunables:
     # nonsense 634-minute sleep-onset latency. Entering a session got easier with wearable bed
     # entry, so leaving one cleanly matters more, not less. 0 disables.
     session_abandon_min: float = 60.0
+    #: ...but with the no-signal curve on (curve_when_blind), a night needs no physiology: a
+    #: session in the night window (from ``bedtime_ready_from_hour`` to ``abandon_night_end_hour``)
+    #: is kept until ``curve_session_max_h`` after bed entry. 2026-12-09 the rule ended a
+    #: heart-rate-less session at 00:20, 55 min after getting in, and the evening get-in hold put
+    #: the sleeper on dial -2 (~76 F) for four hours.
+    curve_session_max_h: float = 10.0
+    abandon_night_end_hour: int = 10
     wearable_bed_entry: bool = True
     wearable_bed_entry_min_ticks: int = 5      # consecutive qualifying ticks before bed entry
     wearable_bed_entry_hr_lo: float = 30.0     # implausible below this => not a worn sensor

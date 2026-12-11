@@ -1263,13 +1263,29 @@ class LiveDashboardDaemon:
         start = int(getattr(t, "bedtime_ready_from_hour", 20) or 20)
         return now.hour >= start or now.hour < 5
 
+    def _slept_tonight(self, now) -> bool:
+        """Has a session run since this evening's get-in hold began?"""
+        start = int(getattr(self.cfg.tunables, "bedtime_ready_from_hour", 20) or 20)
+        evening = now.replace(hour=start, minute=0, second=0, microsecond=0)
+        if now.hour < start:
+            evening -= timedelta(days=1)
+        last = getattr(self, "_last_session_seen_at", None)
+        return last is not None and last >= evening
+
     async def _hold_pre_bed_level(self, frame, now) -> None:
         """Hold the get-in temperature before bed (a change made on the Pod is honoured, as by
         day). Written on a change or a keepalive, like Manual."""
-        from sleepctl.controller.calibration import level_to_fahrenheit
+        from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
         dial = float(getattr(self.cfg.tunables, "bedtime_get_in_dial", -2.0))
         level = int(round(max(-10.0, min(10.0, dial)) * 10))
         ctl = self.cycle.controller
+        if self._slept_tonight(now):
+            # A session has already run tonight: whoever is or was in this bed is asleep or
+            # coming back to it, so the bed waits at the night temperature, not the cool get-in.
+            # 2026-12-09 a session ended at 00:20 with the sleeper still in bed and this hold
+            # kept them at dial -2 (~76 F) for four hours.
+            level = int(fahrenheit_to_level(float(ctl.thermal.profile.neutral_f)))
+            dial = level / 10.0
         # the curve starts from here when you get in (its first tick is not a slew from 85 F)
         ctl._last_target_f = float(level_to_fahrenheit(level))
         if getattr(self, "_last_commanded_level", None) is not None:
@@ -5084,6 +5100,8 @@ class LiveDashboardDaemon:
                                                          or bool(self.dry_run) or self._simple())
             self._bedtime_settings()
             decision = self.cycle.decide(frame, self.context, now)
+            if self._session_running():
+                self._last_session_seen_at = now
             self._maybe_replan_nap()
             self._maybe_log_onset()
             if self.mode == "manual" and self.manual_target_f is not None:

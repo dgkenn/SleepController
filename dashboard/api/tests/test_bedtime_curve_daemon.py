@@ -69,3 +69,20 @@ def test_settings_change_the_curve():
     assert writes == [-30]
     repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'bedtime_%'")
     repo.conn.commit()
+
+
+def test_after_a_session_tonight_the_bed_waits_warm_not_at_the_get_in_cool():
+    """2026-12-09: a session ended at 00:20 with the sleeper in bed; the get-in hold then kept
+    them at dial -2 for four hours."""
+    from datetime import timedelta
+    d, _, writes = _daemon()
+    d.cycle.controller.thermal.set_measured_neutral(84.0)
+    d._last_session_seen_at = datetime(2026, 12, 10, 0, 15)
+    _run(d._hold_pre_bed_level(None, datetime(2026, 12, 10, 0, 25)))
+    from sleepctl.controller.calibration import fahrenheit_to_level
+    assert writes == [int(fahrenheit_to_level(84.0))]
+    # ...but the next evening starts cool again
+    d2, _, w2 = _daemon()
+    d2._last_session_seen_at = datetime(2026, 12, 10, 0, 15)
+    _run(d2._hold_pre_bed_level(None, datetime(2026, 12, 10, 21, 0)))
+    assert w2 == [-20]

@@ -811,7 +811,7 @@ class SleepController:
                 and frame.presence is not True
                 and frame.heart_rate is None):
             gap_min = max(0.0, (now - self._last_physio_at).total_seconds() / 60.0)
-            if gap_min >= abandon_min:
+            if gap_min >= abandon_min and not self._blind_night_keeps_session(now, cfg):
                 # The FULL session reset, not a partial one: this used to set IDLE before
                 # `state_before` was captured below, so the IDLE-transition reset never ran and
                 # the wake orchestrator's "confirmed up" carried into the next night.
@@ -1779,6 +1779,30 @@ class SleepController:
     #: a light-sleep moment in a 90-minute cycle; applied to a 20-minute power nap it opened
     #: twelve minutes in -- before the sleeper had even reached onset -- and woke them there.
     NAP_WAKE_WINDOW_MAX_MIN = 5.0
+
+    def _blind_night_keeps_session(self, now, cfg) -> bool:
+        """Does the no-signal curve keep this heart-rate-less session alive? Only at night
+        (``bedtime_ready_from_hour`` .. ``abandon_night_end_hour``) and for at most
+        ``curve_session_max_h`` from bed entry, so a session opened by a stray reading in the
+        afternoon still ends (the 2026-08-26 failure the abandon rule exists for)."""
+        t = cfg.tunables
+        if not bool(getattr(t, "curve_when_blind", True)):
+            return False
+        start = int(getattr(t, "bedtime_ready_from_hour", 20) or 20)
+        end = int(getattr(t, "abandon_night_end_hour", 10) or 10)
+
+        def _night(ts):
+            return ts.hour >= start or ts.hour < end
+        entry = getattr(self, "_bed_entry_time", None)
+        # the session must have STARTED at night (a 19:00 stray reading is not a night), and
+        # its start must be known; it is kept only while it is still night
+        if entry is None or not _night(now) or not _night(entry):
+            return False
+        try:
+            return (now - entry) < timedelta(hours=float(getattr(t, "curve_session_max_h",
+                                                                  10.0) or 0.0))
+        except TypeError:
+            return False
 
     def _clear_stale_bed_entry(self, now) -> None:
         """Drop a bed-entry stamp left over from an earlier session (older than

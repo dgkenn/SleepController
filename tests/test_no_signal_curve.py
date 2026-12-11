@@ -39,8 +39,8 @@ def _live(ts):
                        presence=True, data_age_seconds=5.0)
 
 
-def _night(c, until, frame=_blind, start=ENTRY):
-    ctx = ContextRecord(date="2026-12-06", required_wake_time=WAKE)
+def _night(c, until, frame=_blind, start=ENTRY, wake=WAKE):
+    ctx = ContextRecord(date="2026-12-06", required_wake_time=wake)
     out, recent, t = [], [], start
     while t <= until:
         f = frame(t)
@@ -205,3 +205,40 @@ def test_a_leftover_entry_is_never_used_by_the_curve():
     ds = _night(c, ENTRY + timedelta(minutes=12), start=ENTRY)
     assert ds[-1].state is ControllerState.INDUCTION      # not "asleep" a minute in
     assert c.sleep_onset_time is None or c.sleep_onset_time > ENTRY
+
+
+def _no_presence(ts):
+    """This account's Pod: no presence report at night, no heart rate."""
+    return SensorFrame(timestamp=ts, presence=None, data_age_seconds=5.0)
+
+
+def _blind_night(c, hours, start=ENTRY):
+    """As 2026-12-09: no alarm armed (an armed alarm already keeps a session alive)."""
+    _night(c, start + timedelta(minutes=2), start=start, wake=None)  # got in (Pod saw it)
+    return _night(c, start + timedelta(hours=hours), frame=_no_presence,
+                  start=start + timedelta(minutes=3), wake=None)
+
+
+def test_a_heart_rate_less_night_is_not_abandoned_after_an_hour():
+    """2026-12-09: no heart rate from 23:25; the abandon rule ended the session at 00:20 and
+    the bed went back to the evening get-in hold with the sleeper in it."""
+    c = _ctl()
+    ds = _blind_night(c, 4)
+    assert all(d.state is not ControllerState.IDLE for d in ds)
+    assert ds[-1].state is ControllerState.MAINTENANCE
+
+
+def test_an_afternoon_session_on_a_stray_reading_still_ends():
+    c = _ctl()
+    start = datetime(2026, 12, 6, 14, 0)
+    c.sm.state = ControllerState.INDUCTION
+    c._bed_entry_time = start
+    ds = _night(c, start + timedelta(minutes=90), frame=_no_presence, start=start, wake=None)
+    assert ds[-1].state is ControllerState.IDLE
+
+
+def test_a_blind_session_ends_after_the_night_cap():
+    c = _ctl()
+    c.cfg.tunables.curve_session_max_h = 2.0
+    ds = _blind_night(c, 3)
+    assert ds[-1].state is ControllerState.IDLE
