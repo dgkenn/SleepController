@@ -90,6 +90,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
     }
 
     func wakeUp() async { await act { try await self.api.wakeUp() } }
+    func alarmOff() async { await act { try await self.api.alarmOff() } }
     func induce() async { await act { try await self.api.induce() } }
 
     // MARK: config from the phone

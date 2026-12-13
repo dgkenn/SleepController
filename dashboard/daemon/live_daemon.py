@@ -1829,6 +1829,24 @@ class LiveDashboardDaemon:
                     cs.apply_clear_wake(self)
                     self.cycle.controller.wake_vibration_power = self._armed_wake_power
                     self._persist_wake()
+                elif t == "alarm_off":
+                    # "Alarm off" from the Watch / phone while it rings: the bed's vibration,
+                    # the phone alarm and the wake lights all stop and STAY off, and the night
+                    # goes on (sleeping in). Unlike "I'm awake" it neither ends the session nor
+                    # starts the morning light; unlike clearing the alarm it also darkens the
+                    # sunrise and holds the lamp off for the rest of the morning.
+                    self._stop_phone_alarm("alarm off")
+                    await self._disarm_wake("alarm off")
+                    self._end_snooze("alarm off")
+                    self._lights_off_for_snooze(datetime.now() + timedelta(hours=4))
+                    self._note_wake_cleared()
+                    cs.apply_clear_wake(self)
+                    self.cycle.controller.wake_vibration_power = self._armed_wake_power
+                    self._persist_wake()
+                    self._log("alarm off: vibration, lights and phone stopped; sleeping in")
+                    self._emit_event("wake", "info", "alarm_off",
+                                     "alarm turned off from the app; session continues",
+                                     {"source": str(p.get("source") or "app")})
                 elif t == "autopilot":
                     from sleepctl.learning import autopilot
                     autopilot.set_enabled(self.repo.conn, bool(p.get("enabled", True)))

@@ -34,3 +34,14 @@ def test_caffeine_cutoff_and_today_totals():
         repo.conn.execute("DELETE FROM apple_health WHERE metric = 'dietary_caffeine'")
         repo.conn.commit()
         repo.close()
+
+
+def test_alarm_off_endpoint_queues_the_command(auth_client):
+    r = auth_client.post("/tonight/alarm-off")
+    assert r.status_code == 200, r.text
+    repo = get_repo()
+    try:
+        row = repo.conn.execute("SELECT type FROM commands ORDER BY id DESC LIMIT 1").fetchone()
+        assert row[0] == "alarm_off"
+    finally:
+        repo.close()

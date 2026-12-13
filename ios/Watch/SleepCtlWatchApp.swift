@@ -35,9 +35,11 @@ struct WatchHomeView: View {
                             .font(.footnote).multilineTextAlignment(.center)
                     }
                     if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {
-                        WatchSnooze(alert: a)
+                        // the alarm owns the screen while it rings or is snoozed
+                        WatchAlarmScreen(alert: a)
+                    } else {
+                        WatchContextView()
                     }
-                    WatchContextView()
                     if let e = model.error ?? heart.error {
                         Text(e).font(.caption2).foregroundStyle(.orange)
                     }

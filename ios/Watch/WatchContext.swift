@@ -32,8 +32,7 @@ struct WatchContextView: View {
                 } else {
                     switch phase {
                     case .night:
-                        WatchDial()
-                        WatchSleepControls()
+                        WatchNightScreen()
                     case .bedtime:
                         BedtimeCard(now: tl.date)
                         WatchSleepControls()

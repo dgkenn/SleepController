@@ -107,6 +107,7 @@ ios/
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
     WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
+    WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     Assets.xcassets           Watch icon
   Tests/

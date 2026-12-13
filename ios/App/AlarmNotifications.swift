@@ -14,6 +14,7 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     static let category = "SLEEPCTL_WAKE"
     static let snoozeAction = "SLEEPCTL_SNOOZE"
     static let awakeAction = "SLEEPCTL_AWAKE"
+    static let offAction = "SLEEPCTL_ALARM_OFF"
     private let wakeID = "sleepctl.wake"
     private let snoozeID = "sleepctl.snooze"
 
@@ -25,7 +26,9 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
                                           options: [])
         let awake = UNNotificationAction(identifier: Self.awakeAction, title: "I'm awake",
                                          options: [])
-        let cat = UNNotificationCategory(identifier: Self.category, actions: [snooze, awake],
+        let off = UNNotificationAction(identifier: Self.offAction, title: "Alarm off (keep sleeping)",
+                                       options: [])
+        let cat = UNNotificationCategory(identifier: Self.category, actions: [snooze, off, awake],
                                          intentIdentifiers: [], options: [])
         center.setNotificationCategories([cat])
     }
@@ -158,6 +161,9 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
             snoozed(minutes: mins)
         case Self.awakeAction:
             try? await APIClient.shared.wakeUp()
+            cancelAll()
+        case Self.offAction:
+            try? await APIClient.shared.alarmOff()
             cancelAll()
         default:
             break

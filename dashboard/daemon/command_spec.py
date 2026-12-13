@@ -40,7 +40,7 @@ except Exception:  # pragma: no cover - bridge always importable in practice
         "start", "pause", "resume", "stop", "safe_default",
         "set_mode", "set_temp", "nudge_temp", "set_wake", "clear_wake",
         "power_on", "power_off", "away_on", "away_off", "prime",
-        "induce_sleep", "start_nap", "end_session",
+        "induce_sleep", "start_nap", "end_session", "alarm_off",
         "self_test", "self_test_cancel",
         "comfort_cal_start", "comfort_cal_rate", "comfort_cal_cancel",
     }

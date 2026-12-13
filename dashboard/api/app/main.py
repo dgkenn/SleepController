@@ -1522,6 +1522,14 @@ def snooze(body: SnoozeBody | None = None, repo=Depends(repo_dep), user: str = A
     return _enqueue(repo, "snooze", payload)
 
 
+@app.post("/tonight/alarm-off")
+def alarm_off(repo=Depends(repo_dep), user: str = AuthDep):
+    """Turn the ringing alarm off entirely and keep sleeping: the bed stops vibrating, the phone
+    alarm stops, the wake lights go off and stay off. The session continues (no morning light,
+    no "I'm awake"). Snooze is /tonight/snooze; getting up is /tonight/wake-up."""
+    return _enqueue(repo, "alarm_off", {"source": "app"})
+
+
 # "/tonight/wake" is taken: it SETS the wake time (line ~761). This one says you ARE awake.
 @app.post("/tonight/wake-up")
 def wake_up(repo=Depends(repo_dep), user: str = AuthDep):

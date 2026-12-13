@@ -104,3 +104,18 @@ def test_snooze_minutes_are_bounded():
     assert d._snooze_state()["minutes"] == 9 and d._snooze_state()["count"] == 2
     d._end_snooze("test")
 
+
+
+def test_alarm_off_stops_everything_and_lets_you_sleep_in():
+    d = _daemon(SnoozePod(), hue=True)
+    _wipe_snooze(d)
+    _cmd(d, "set_wake", {"wake_time": "07:00", "vibration_power": 60})
+    at = _surface_at(6, 40)
+    at[datetime(2026, 12, 4, 6, 42)] = lambda dd: _cmd(dd, "alarm_off")
+    _until(d, 7, 30, at=at)
+    assert len(d.client.calls("ring")) == 1                      # never rings again
+    assert d.hue_driver.therapy and d.hue_driver.therapy[-1] is False   # lamp off
+    assert not d.hue_driver.sunrises or d.hue_driver.sunrises[-1] < "06:43"   # no new sunrise
+    assert not d._snoozing() and not d._wake_alert_status()["ringing"]
+    assert d._session_running()                                  # the night goes on
+
