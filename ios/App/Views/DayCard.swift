@@ -87,7 +87,8 @@ struct DayCard: View {
         }
         calendarLine(t)
         if let r = t?.room, let f = r.tempF {
-            Text("Bedroom \(Int(f.rounded()))°F\(r.humidity.map { " · \(Int($0))% humidity" } ?? "")")
+            Text("Bedroom \(Int(f.rounded()))°F\(r.humidity.map { " · \(Int($0))% humidity" } ?? "")"
+                 + (r.co2Ppm.map { " · CO2 \(Int($0)) ppm" + ($0 >= 1000 ? " (stale: open a window)" : "") } ?? ""))
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }

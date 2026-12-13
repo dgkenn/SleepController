@@ -6,6 +6,8 @@ import SwiftUI
 struct ReportsView: View {
     @State private var nights: [NightBrief] = []
     @State private var report: DisruptorReport?
+    @State private var week: WeeklyReview?
+    @State private var started: String?
     @State private var error: String?
 
     private struct Bar: Identifiable {
@@ -32,6 +34,29 @@ struct ReportsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let e = error { ErrorBanner(text: e) }
+                    if let w = week, (w.nights ?? 0) > 0 {
+                        Card {
+                            SectionLabel(text: "This week")
+                            if let h = w.headline { Text(h).font(.footnote) }
+                            if let s = w.suggestion?.text {
+                                Text(s).font(.subheadline.weight(.medium))
+                            }
+                            if let key = w.suggestion?.template {
+                                Button(started == key ? "Started: two weeks, alternating" : "Try it as an experiment") {
+                                    Task {
+                                        do {
+                                            try await APIClient.shared.startExperiment(key: key)
+                                            started = key
+                                        } catch {
+                                            self.error = error.localizedDescription
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(started == key)
+                            }
+                        }
+                    }
                     Card {
                         SectionLabel(text: "Sleep, last \(nights.count) nights")
                         Chart(stageBars) { b in
@@ -86,6 +111,7 @@ struct ReportsView: View {
         do {
             nights = try await APIClient.shared.nights(limit: 21).sorted { ($0.date ?? "") < ($1.date ?? "") }
             report = try? await APIClient.shared.disruptors()
+            week = try? await APIClient.shared.weeklyReview()
             error = nil
         } catch {
             self.error = error.localizedDescription

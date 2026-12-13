@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var dashboard = Store.shared.defaults.string(forKey: "dashboardURL") ?? ""
     @State private var notifications: String?
     @State private var sonar = NightstandMonitor.sonarAllowed
+    @State private var nudges: NudgeSettings?
 
     var body: some View {
         NavigationStack {
@@ -56,6 +57,15 @@ struct SettingsView: View {
                 } header: { Text("Nightstand phone") } footer: {
                     Text("The phone's speaker plays a 19 kHz tone most adults can't hear, and its echo follows your breathing. Only when the box sees no Watch data. Turn off if you or a pet can hear it. Keep the volume up and the phone within an arm's length.")
                 }
+                if let n = nudges {
+                    Section {
+                        Toggle("Stale bedroom air (evening)", isOn: nudgeBinding(n, \.air))
+                        Toggle("No daylight by late morning", isOn: nudgeBinding(n, \.daylight))
+                        Toggle("Sunday: your week of sleep", isOn: nudgeBinding(n, \.weekly))
+                    } header: { Text("Nudges") } footer: {
+                        Text("Air needs a HomeKit CO2 sensor in the bedroom you picked. Never sent while you're asleep.")
+                    }
+                }
                 HomeAndBedroomSection()
                 Section("Account") {
                     LabeledContent("Signed in as", value: Store.shared.username ?? "—")
@@ -63,7 +73,18 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task { nudges = try? await APIClient.shared.nudges() }
         }
+    }
+
+    private func nudgeBinding(_ n: NudgeSettings, _ key: WritableKeyPath<NudgeSettings, Bool>) -> Binding<Bool> {
+        Binding(get: { nudges?[keyPath: key] ?? n[keyPath: key] },
+                set: { v in
+                    var c = nudges ?? n
+                    c[keyPath: key] = v
+                    nudges = c
+                    Task { try? await APIClient.shared.setNudges(c) }
+                })
     }
 
     private var watchState: String {

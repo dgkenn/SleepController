@@ -4483,6 +4483,17 @@ def morning_card(repo, audit: dict | None = None, now: datetime | None = None) -
                 out["why"]["sentence"] += " " + "; ".join(extra_bits).capitalize() + "."
         except Exception:
             pass
+        # stale air (HomeKit CO2)
+        try:
+            from sleepctl.learning import room_climate
+            rm = room_climate.night_means(repo.conn, days=3).get(str(night.date)) or {}
+            if rm.get("co2_ppm") is not None and rm["co2_ppm"] >= room_climate.STUFFY_PPM:
+                out["air"] = rm
+                out["why"]["sentence"] += (f" The bedroom air was stale (CO2 about "
+                                           f"{rm['co2_ppm']:.0f} ppm, up to {rm['co2_max']:.0f}): "
+                                           f"a window open a crack or a fan helps.")
+        except Exception:
+            pass
     return out
 
 
@@ -4624,7 +4635,8 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
         from sleepctl.learning import room_climate
         rc = room_climate.latest(repo.conn, max_age_min=120)
         if rc:
-            out["room"] = {"temp_f": rc.get("temp_f"), "humidity": rc.get("humidity")}
+            out["room"] = {"temp_f": rc.get("temp_f"), "humidity": rc.get("humidity"),
+                           "co2_ppm": rc.get("co2_ppm")}
     except Exception:
         pass
     caf, caf_last = _health_today(repo, "dietary_caffeine", now)
@@ -4855,3 +4867,158 @@ def read_pod_raw_state(conn, max_age_s: float = 30.0) -> dict:
     if age > max_age_s:
         return {}
     return {**st, "age_s": round(age, 1)}
+
+
+# ================================================================================
+# Wellness nudges (docs/WELLNESS.md): three pushes, each at most once in its window, each with
+# its own off switch (settings_kv "nudges_config"); checked every minute by the API's
+# background loop (main._health_watchdog_loop).
+#   air       evening, before bed: the bedroom's CO2 (HomeKit) is high -> open a window / fan.
+#             Never during a night session (it would wake you); the morning card says it then.
+#   daylight  late morning: no outdoor light yet today (Health's time in daylight) -> go out.
+#   weekly    Sunday evening: the week in sleep and one suggestion (learning.weekly_review).
+# ================================================================================
+NUDGES_KV = "nudges_config"
+NUDGES_SENT_KV = "nudges_sent"
+NUDGE_KINDS = ("air", "daylight", "weekly")
+DAYLIGHT_NUDGE_AT = (10, 45)       # local time the daylight nudge can fire from
+DAYLIGHT_NUDGE_UNTIL_H = 13
+DAYLIGHT_NUDGE_BELOW_MIN = 10
+AIR_NUDGE_HOURS = (19, 24)         # evening, before bed
+AIR_NUDGE_EVERY_H = 3
+WEEKLY_NUDGE_DAY = 6               # Sunday
+WEEKLY_NUDGE_HOURS = (18, 21)
+
+
+def _kv_json(repo, key: str, default):
+    try:
+        row = repo.conn.execute("SELECT value FROM settings_kv WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row and row[0] else default
+    except Exception:
+        return default
+
+
+def _kv_put(repo, key: str, value) -> None:
+    repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (key, json.dumps(value)))
+    repo.conn.commit()
+
+
+def nudges_config(repo) -> dict:
+    cfg = _kv_json(repo, NUDGES_KV, {}) or {}
+    return {k: bool(cfg.get(k, True)) for k in NUDGE_KINDS}
+
+
+def nudges_config_update(repo, changes: dict) -> dict:
+    cfg = nudges_config(repo)
+    for k in NUDGE_KINDS:
+        if k in changes and changes[k] is not None:
+            cfg[k] = bool(changes[k])
+    _kv_put(repo, NUDGES_KV, cfg)
+    return cfg
+
+
+def _in_session(repo) -> bool:
+    try:
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        return str(rt.get("state") or "").lower() in _LA_PHASES
+    except Exception:
+        return False
+
+
+def _health_live(repo, now: datetime, hours: float = 4.0) -> bool:
+    """Health data is reaching the box (anything synced recently): without that a missing
+    daylight reading means "not synced", not "stayed inside"."""
+    try:
+        cut = (now - timedelta(hours=hours)).isoformat()
+        r = repo.conn.execute("SELECT 1 FROM apple_health WHERE ts >= ? LIMIT 1", (cut,)).fetchone()
+        return r is not None
+    except Exception:
+        return False
+
+
+def due_nudges(repo, now: datetime | None = None) -> list[dict]:
+    """The nudges due now (not yet sent in their window): ``[{"kind", "key", "title", "body"}]``.
+    ``now`` is local naive time."""
+    now = now or datetime.now()
+    cfg = nudges_config(repo)
+    sent = _kv_json(repo, NUDGES_SENT_KV, {}) or {}
+    out: list[dict] = []
+    session = _in_session(repo)
+    # air: evening, before bed
+    if cfg["air"] and not session and AIR_NUDGE_HOURS[0] <= now.hour < AIR_NUDGE_HOURS[1]:
+        try:
+            from sleepctl.learning import room_climate
+            rc = room_climate.latest(repo.conn, max_age_min=45)
+            ppm = (rc or {}).get("co2_ppm")
+            last = sent.get("air")
+            recent = False
+            if last:
+                try:
+                    recent = now - datetime.fromisoformat(last) < timedelta(hours=AIR_NUDGE_EVERY_H)
+                except Exception:
+                    recent = False
+            if ppm is not None and ppm >= room_climate.ALERT_PPM and not recent:
+                out.append({"kind": "air", "key": now.isoformat(timespec="minutes"),
+                            "title": "Stale bedroom air",
+                            "body": f"CO2 is {ppm:.0f} ppm in the bedroom. Open a window a crack "
+                                    f"or run a fan before bed; sleep is lighter above ~1000."})
+        except Exception:
+            pass
+    # daylight: late morning, none yet
+    today = now.date().isoformat()
+    if (cfg["daylight"] and not session and sent.get("daylight") != today
+            and (now.hour, now.minute) >= DAYLIGHT_NUDGE_AT and now.hour < DAYLIGHT_NUDGE_UNTIL_H
+            and _health_live(repo, datetime.now(timezone.utc))):
+        dl, _ = _health_today(repo, "time_in_daylight", now)
+        if dl < DAYLIGHT_NUDGE_BELOW_MIN:
+            out.append({"kind": "daylight", "key": today, "title": "Get some daylight",
+                        "body": "No outdoor light yet today. 15 minutes outside before noon "
+                                "keeps your body clock early, so tonight's sleep comes on time."})
+    # weekly review: Sunday evening
+    wk = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]:02d}"
+    if (cfg["weekly"] and now.weekday() == WEEKLY_NUDGE_DAY and sent.get("weekly") != wk
+            and WEEKLY_NUDGE_HOURS[0] <= now.hour < WEEKLY_NUDGE_HOURS[1]):
+        rv = weekly_review(repo, now)
+        if rv.get("nights", 0) >= 3:
+            sug = (rv.get("suggestion") or {}).get("text") or ""
+            out.append({"kind": "weekly", "key": wk, "title": "Your week of sleep",
+                        "body": (rv.get("headline") or "") + (" " + sug if sug else "")})
+    return out
+
+
+def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
+    """Send the nudges due now and remember them. Returns what was sent."""
+    due = due_nudges(repo, now)
+    if not due:
+        return []
+    sent = _kv_json(repo, NUDGES_SENT_KV, {}) or {}
+    for n in due:
+        try:
+            _phone_push(repo, n["title"], n["body"][:400], tag=f"sleepctl-nudge-{n['kind']}",
+                        level="active")
+        except Exception:
+            pass
+        sent[n["kind"]] = n["key"]
+        try:
+            repo.log_event("wellness", "info", f"nudge_{n['kind']}", n["body"][:200], {})
+        except Exception:
+            pass
+    _kv_put(repo, NUDGES_SENT_KV, sent)
+    return due
+
+
+def weekly_review(repo, now: datetime | None = None) -> dict:
+    """learning.weekly_review with the running experiment taken into account."""
+    from sleepctl.learning import weekly_review as wr
+    now = now or datetime.now()
+    active = None
+    try:
+        from sleepctl.experiments import list_experiments
+        ex = list_experiments(repo, status="active")
+        if ex:
+            active = ex[0].get("name") or "your experiment"
+    except Exception:
+        pass
+    return wr.build(repo.conn, now.date(), active_experiment=active)

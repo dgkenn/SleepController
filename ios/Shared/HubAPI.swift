@@ -37,8 +37,10 @@ public extension APIClient {
         try await request("POST", "/presence", json: ["at_home": atHome, "source": source])
     }
 
-    func roomClimate(tempF: Double?, humidity: Double?, source: String = "homekit") async throws {
+    func roomClimate(tempF: Double?, humidity: Double?, co2: Double? = nil,
+                     source: String = "homekit") async throws {
         var body: [String: Any] = ["source": source]
+        if let c = co2, (250...10_000).contains(c) { body["co2_ppm"] = c.rounded() }
         if let t = tempF { body["temp_f"] = (t * 10).rounded() / 10 }
         if let h = humidity { body["humidity"] = h.rounded() }
         try await request("POST", "/room/climate", json: body)
@@ -71,7 +73,38 @@ public extension APIClient {
         try await request("POST", "/experiments/\(id)/stop")
     }
 
+    /// The week in sleep and one suggestion (GET /review/weekly).
+    func weeklyReview() async throws -> WeeklyReview {
+        try decode(WeeklyReview.self, try await request("GET", "/review/weekly"))
+    }
+
+    func nudges() async throws -> NudgeSettings {
+        try decode(NudgeSettings.self, try await request("GET", "/nudges/config"))
+    }
+
+    func setNudges(_ n: NudgeSettings) async throws {
+        try await request("PUT", "/nudges/config",
+                          json: ["air": n.air, "daylight": n.daylight, "weekly": n.weekly])
+    }
+
     func setWake(hhmm: String) async throws {
         try await setWake(time: hhmm, windowMin: nil, vibrationPower: nil)
     }
+}
+
+public struct WeeklyReview: Codable, Equatable, Sendable {
+    public struct Suggestion: Codable, Equatable, Sendable {
+        public var text: String?
+        public var template: String?
+    }
+    public var nights: Int?
+    public var headline: String?
+    public var changes: [String]?
+    public var suggestion: Suggestion?
+}
+
+public struct NudgeSettings: Codable, Equatable, Sendable {
+    public var air: Bool
+    public var daylight: Bool
+    public var weekly: Bool
 }

@@ -100,6 +100,7 @@ public struct ExperimentTonight: Codable, Equatable, Sendable {
 public struct RoomNow: Codable, Equatable, Sendable {
     public var tempF: Double?
     public var humidity: Double?
+    public var co2Ppm: Double?
 }
 
 public enum DayContext {

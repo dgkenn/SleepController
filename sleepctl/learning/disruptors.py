@@ -41,6 +41,7 @@ LABELS = {
     "humid_room": "Humid bedroom (60%+)", "dry_room": "Dry bedroom (30% or less)",
     "breathing": "Wind-down breathing before bed",
     "late_meal": "Ate after 21:00", "luteal": "Second half of your cycle",
+    "stuffy_room": "Stale bedroom air (CO2 1000+ ppm)",
 }
 #: A night the nightstand phone heard at least this many snores counts as a snoring night.
 SNORE_NIGHT_MIN = 20
@@ -204,10 +205,10 @@ def _sensed(conn, rows: List[dict]) -> None:
     except Exception:
         pass
     try:
-        from sleepctl.learning.room_climate import DRY_RH, HUMID_RH, night_means
+        from sleepctl.learning.room_climate import DRY_RH, HUMID_RH, STUFFY_PPM, night_means
         room = night_means(conn)
     except Exception:
-        room, HUMID_RH, DRY_RH = {}, 60.0, 30.0
+        room, HUMID_RH, DRY_RH, STUFFY_PPM = {}, 60.0, 30.0, 1000.0
     for r in rows:
         h = heard.get(r["date"])
         r["snoring"] = None if h is None else int(h.get("snore", 0) >= SNORE_NIGHT_MIN)
@@ -234,6 +235,8 @@ def _sensed(conn, rows: List[dict]) -> None:
         h = (room.get(r["date"]) or {}).get("humidity")
         r["humid_room"] = None if h is None else int(h >= HUMID_RH)
         r["dry_room"] = None if h is None else int(h <= DRY_RH)
+        co2 = (room.get(r["date"]) or {}).get("co2_ppm")
+        r["stuffy_room"] = None if co2 is None else int(co2 >= STUFFY_PPM)
 
 
 def permutation_p(a: List[float], b: List[float], n: int = PERMUTATIONS,

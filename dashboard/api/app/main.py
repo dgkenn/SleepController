@@ -621,6 +621,7 @@ def presence_get(repo=Depends(repo_dep), user: str = AuthDep):
 class RoomClimateBody(BaseModel):
     temp_f: float | None = Field(default=None, ge=40, le=100, allow_inf_nan=False)
     humidity: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    co2_ppm: float | None = Field(default=None, ge=250, le=10000, allow_inf_nan=False)
     source: str = Field(default="homekit", max_length=20)
 
 
@@ -630,7 +631,8 @@ def room_climate_post(body: RoomClimateBody, repo=Depends(repo_dep), user: str =
     by the iPhone app). The temperature becomes the bed's room reading."""
     from sleepctl.learning import room_climate
     try:
-        return room_climate.record(repo.conn, body.temp_f, body.humidity, body.source)
+        return room_climate.record(repo.conn, body.temp_f, body.humidity, body.source,
+                                   co2_ppm=body.co2_ppm)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -644,6 +646,29 @@ def room_climate_get(repo=Depends(repo_dep), user: str = AuthDep):
     if cur and cur.get("temp_f") is not None and cur.get("humidity") is not None:
         feel = room_climate.sleep_feel(cur["temp_f"], cur["humidity"])
     return {"latest": cur, "feel": feel}
+
+
+@app.get("/review/weekly")
+def review_weekly(repo=Depends(repo_dep), user: str = AuthDep):
+    """The last 7 nights vs the 4 weeks before, the disruptors that showed up, and one
+    suggestion (a ready-made experiment when one fits). sleepctl/learning/weekly_review.py."""
+    return services.weekly_review(repo)
+
+
+class NudgesBody(BaseModel):
+    air: bool | None = None
+    daylight: bool | None = None
+    weekly: bool | None = None
+
+
+@app.get("/nudges/config")
+def nudges_get(repo=Depends(repo_dep), user: str = AuthDep):
+    return services.nudges_config(repo)
+
+
+@app.put("/nudges/config")
+def nudges_put(body: NudgesBody, repo=Depends(repo_dep), user: str = AuthDep):
+    return services.nudges_config_update(repo, body.model_dump(exclude_none=True))
 
 
 class BreathingBody(BaseModel):
@@ -2092,6 +2117,10 @@ def _health_watchdog_loop() -> None:
             repo = get_repo()
             try:
                 services.evaluate_and_sync_health_alerts(repo)
+                try:
+                    services.wellness_nudges(repo)
+                except Exception:
+                    pass
                 tick += 1
                 if tick % _ML_REC_REFRESH_EVERY_N_TICKS == 0:
                     services.refresh_ml_recommendation_cache(repo)

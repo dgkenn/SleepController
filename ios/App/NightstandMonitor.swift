@@ -61,6 +61,7 @@ final class NightstandMonitor {
     private let sonar = Sonar()
     private var tone: AVAudioSourceNode?
     private var chunks: [[String: Any]] = []
+    private var lastRoomSync = Date.distantPast
 
     func start() async {
         guard !running else { return }
@@ -119,6 +120,11 @@ final class NightstandMonitor {
                 try? await Task.sleep(nanoseconds: UInt64(Self.uploadEverySeconds * 1_000_000_000))
                 guard let self else { return }
                 await self.upload()
+                // the bedroom's air overnight (HomeKit CO2 / temperature / humidity)
+                if Date().timeIntervalSince(self.lastRoomSync) >= 600 {
+                    self.lastRoomSync = Date()
+                    _ = await RoomSensors.shared.sync()
+                }
                 if let s = self.startedAt, Date().timeIntervalSince(s) > Self.maxRunHours * 3600 {
                     await self.stop()
                     return
