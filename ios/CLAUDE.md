@@ -49,6 +49,13 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - Every push to the deploy branch also restarts the box's services: don't push while a night
   session is running (check `/tonight` state first; see the root CLAUDE.md).
 
+## The Watch follows the day
+
+`Shared/DayContext.swift` decides the phase from the clock, `GET /watch/today` and whether a
+night is running: morning, day, evening, bedtime, night. Home vs away is "does the box's HOME
+address answer" (no location permission). `Watch/WatchContext.swift` lays out each phase. Keep
+phase logic pure and covered by `Tests/DayContextTests.swift`; views only read it.
+
 ## File map (purpose of every file)
 
 ```
