@@ -14,6 +14,12 @@ final class AppModel {
     var loggedIn: Bool = !(Store.shared.token ?? "").isEmpty
     var lastUpdated: Date? = Store.shared.lastStatusAt
 
+    /// The day at a glance (GET /watch/today) and where you are: the Home card follows them.
+    var today: WatchToday?
+    var place: Place = .unknown
+    private var todayAt: Date?
+    private var roomAt: Date?
+
     private let api = APIClient.shared
     private var pollTask: Task<Void, Never>?
 
@@ -44,11 +50,30 @@ final class AppModel {
             LiveNight.sync(with: s)
             WatchBridge.shared.push(status: s)
             WidgetCenter.shared.reloadAllTimelines()
+            await refreshDay()
         } catch APIError.unauthorized {
             logout()
             error = APIError.unauthorized.errorDescription
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// Every 10 min while open: the day card, home vs away, and the bedroom from HomeKit.
+    func refreshDay(force: Bool = false) async {
+        if force || todayAt == nil || Date().timeIntervalSince(todayAt!) > 600 {
+            todayAt = Date()
+            let p = await api.probePlace()
+            if p != place, p == .home {
+                // the home network answers: you are home (a backstop for the geofence)
+                try? await api.presence(atHome: true, source: "phone-wifi")
+            }
+            place = p
+            today = try? await api.watchToday()
+        }
+        if roomAt == nil || Date().timeIntervalSince(roomAt!) > 900 {
+            roomAt = Date()
+            await RoomSensors.shared.sync()
         }
     }
 

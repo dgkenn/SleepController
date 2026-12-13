@@ -57,6 +57,16 @@ targets:
           SleepCtl talks to your bed controller on your home network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Arriving home / leaving (App/HomePresence.swift): a geofence; only home/away is sent
+        NSLocationWhenInUseUsageDescription: >-
+          SleepCtl marks where home is, once, so it can tell your bed when you arrive or leave.
+        NSLocationAlwaysAndWhenInUseUsageDescription: >-
+          With the app closed, SleepCtl notices when you arrive home or leave, so the bedroom
+          lights dim for bed when it is time and the bed rests on nights away. Only "home" or
+          "away" is sent to your bed controller, never your location.
+        # The bedroom's thermostat / sensor (App/RoomSensors.swift)
+        NSHomeKitUsageDescription: >-
+          SleepCtl reads your bedroom's temperature and humidity so your bed knows the room.
         # The night on the lock screen / Dynamic Island / StandBy (App/LiveNight.swift)
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
@@ -136,7 +146,8 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.dgkenn.sleepctl
         ITSAppUsesNonExemptEncryption: false
-        WKBackgroundModes: [workout-processing]
+        WKBackgroundModes: [workout-processing, mindfulness]
+        SleepCtlAppGroup: group.com.dgkenn.sleepctl
         NSMotionUsageDescription: >-
           SleepCtl measures your movement overnight so the bed can tell when you fall asleep
           and when you wake.
@@ -153,6 +164,37 @@ targets:
       properties:
         com.apple.developer.healthkit: true
         com.apple.developer.healthkit.access: []
+        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+    dependencies:
+      - target: SleepCtlWatchWidgets
+
+  # Smart Stack / complication widget for the Watch: the right card for the time of day.
+  SleepCtlWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: WatchWidgets
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl.watchkitapp.widgets
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+    info:
+      path: WatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: SleepCtl
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+    entitlements:
+      path: WatchWidgets/SleepCtlWatchWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
 
   SleepCtlKitTests:
     type: bundle.unit-test

@@ -1978,6 +1978,24 @@ def experiment_templates(repo=Depends(repo_dep), user: str = AuthDep):
     return services.experiment_templates(repo)
 
 
+class FromTemplateBody(BaseModel):
+    key: str = Field(..., max_length=40)
+
+
+@app.post("/experiments/from-template")
+def experiment_from_template(body: FromTemplateBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """One tap from the app: two cycles of 3 nights per arm with a 1-night washout (~2 weeks).
+    One experiment at a time: 409 while another is running."""
+    from sleepctl.experiment_templates import create_from_template
+    from sleepctl.experiments import list_experiments
+    if list_experiments(repo, status="active"):
+        raise HTTPException(status_code=409, detail="an experiment is already running")
+    try:
+        return create_from_template(repo, body.key, period=3, washout=1)
+    except KeyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.get("/experiments/{exp_id}/analyze")
 def experiment_analyze(exp_id: int, repo=Depends(repo_dep), user: str = AuthDep):
     return services.experiment_analyze(repo, exp_id)

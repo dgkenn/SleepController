@@ -13,6 +13,8 @@ struct HomeView: View {
                     if let alert = model.status?.wakeAlert,
                        alert.ringing == true || alert.snoozedUntil != nil {
                         SnoozeCard(alert: alert)
+                    } else {
+                        DayCard()
                     }
                     DialCard()
                     AlarmCard()

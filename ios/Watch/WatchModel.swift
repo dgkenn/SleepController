@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import WatchConnectivity
+import WidgetKit
 
 /// The Watch's state. The phone sends the box's addresses and the sign-in token over
 /// WatchConnectivity; from then on the Watch talks to the box itself (on Wi-Fi, or through the
@@ -46,8 +47,9 @@ final class WatchModel: NSObject, WCSessionDelegate {
             if let t = try? await api.watchToday() {
                 today = t
                 if let d = try? JSON.encoder.encode(t) {
-                    UserDefaults.standard.set(d, forKey: "watch.today")
+                    Store.shared.defaults.set(d, forKey: "watch.today")   // the widget reads it
                 }
+                WidgetCenter.shared.reloadAllTimelines()
             }
         }
         do {
@@ -63,7 +65,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
     func invalidateToday() { todayAt = nil }
 
     private static func cachedToday() -> WatchToday? {
-        guard let d = UserDefaults.standard.data(forKey: "watch.today") else { return nil }
+        guard let d = Store.shared.defaults.data(forKey: "watch.today") else { return nil }
         return try? JSON.decoder.decode(WatchToday.self, from: d)
     }
 

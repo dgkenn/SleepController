@@ -49,6 +49,7 @@ struct SettingsView: View {
                     LabeledContent("Watch app", value: watchState)
                     Button("Send settings to the Watch") { WatchBridge.shared.pushConfig() }
                 }
+                HomeAndBedroomSection()
                 Section("Account") {
                     LabeledContent("Signed in as", value: Store.shared.username ?? "—")
                     Button("Sign out", role: .destructive) { model.logout() }

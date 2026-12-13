@@ -99,7 +99,9 @@ TEMPLATES = {
 
 def list_templates() -> List[dict]:
     return [{"key": k, "name": v["name"], "hypothesis": v["hypothesis"],
-             "metric": v["metric"], "variable": v["variable"]} for k, v in TEMPLATES.items()]
+             "metric": v["metric"], "variable": v["variable"],
+             "arm_a": v["arm_a"].get("label"), "arm_b": v["arm_b"].get("label")}
+            for k, v in TEMPLATES.items()]
 
 
 def template(key: str) -> dict:

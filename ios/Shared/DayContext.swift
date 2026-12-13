@@ -68,6 +68,38 @@ public struct WatchToday: Codable, Equatable, Sendable {
     public var drinks: Double?
     public var bodyClock: BodyClock?
     public var travelToday: TravelToday?
+    public var why: String?
+    public var readiness: Readiness?
+    public var calendar: CalendarMorning?
+    public var experiment: ExperimentTonight?
+    public var room: RoomNow?
+}
+
+public struct Readiness: Codable, Equatable, Sendable {
+    public var score: Double?
+    public var call: String?          // Ready | Normal day | Easy day
+    public var advice: String?
+    public var reasons: [String]?
+    public var illnessWatch: Bool?
+    public var illnessText: String?
+}
+
+public struct CalendarMorning: Codable, Equatable, Sendable {
+    public var first: String?
+    public var title: String?
+    public var suggestedWake: String?
+    public var earlierThanUsual: Bool?
+}
+
+public struct ExperimentTonight: Codable, Equatable, Sendable {
+    public var title: String?
+    public var arm: String?
+    public var label: String?
+}
+
+public struct RoomNow: Codable, Equatable, Sendable {
+    public var tempF: Double?
+    public var humidity: Double?
 }
 
 public enum DayContext {

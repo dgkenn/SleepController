@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             HealthSync.shared.enableBackgroundDelivery()
         }
         RemotePush.register()
+        HomePresence.shared.activate()     // region events relaunch the app: catch them
         return true
     }
 

@@ -53,6 +53,9 @@ ENT=App/SleepCtl.entitlements
   || /usr/libexec/PlistBuddy -c "Set :aps-environment development" "$ENT"
 /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.time-sensitive bool true" "$ENT" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :com.apple.developer.usernotifications.time-sensitive true" "$ENT"
+# HomeKit (the bedroom's thermostat / sensor: App/RoomSensors.swift), paid builds only as well.
+/usr/libexec/PlistBuddy -c "Add :com.apple.developer.homekit bool true" "$ENT" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :com.apple.developer.homekit true" "$ENT"
 
 errors() {   # $1 = log: the lines that explain a failed archive/export/upload, as one annotation
   grep -E ': (fatal )?error: |^error: |^xcodebuild: error|No profiles|[Pp]rovisioning profile|requires a provisioning|[Ss]igning for|entitlement|ITMS-[0-9]+|Error Domain|not (be )?found|is not available|No Accounts|Cloud signing|App Store Connect' "$1" \

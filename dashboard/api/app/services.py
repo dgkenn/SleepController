@@ -4322,7 +4322,7 @@ def _health_today(repo, metric: str, now: datetime) -> tuple[float, str | None]:
 # Home / away (the phone's geofence, or the Watch / phone reaching the box at home):
 # arriving home in the evening lets the wind-down fire on the lights you switch on, and a
 # night away (not home by 21:00-03:00 for 2+ h, or leaving on a planned trip day) turns the bed's
-# away mode on, off again when you are back. docs/HOME_AWAY.md.
+# away mode on, off again when you are back. docs/HOME_BASE.md.
 # ================================================================================
 _PRESENCE_KEY = "presence"
 AWAY_AFTER_H = 2.0

@@ -61,6 +61,7 @@ struct TodayView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     NavigationLink("Plan a trip or a schedule change") { TravelView() }
+                    NavigationLink("Your experiments") { ExperimentsView() }
                 }
                 Section { NavigationLink("Apple Health sync") { HealthView() } }
             }

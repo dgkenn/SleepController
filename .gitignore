@@ -41,6 +41,7 @@ ios/build.log
 ios/App/Info.plist
 ios/Widgets/Info.plist
 ios/Watch/Info.plist
+ios/WatchWidgets/Info.plist
 ios/*/*.entitlements
 # deploy env files hold real secrets (DASHBOARD_PASSWORD, JWT_SECRET, VAPID keys, Eight
 # Sleep creds) once `make up`/the operator fills them in — only .env.example is tracked.

@@ -88,3 +88,16 @@ def test_experiment_from_template_shows_tonights_arm(auth_client):
     assert d["experiment"]["arm"] in ("A", "B")
     assert d["caffeine_cutoff"] in ("12:00", "14:00")
     auth_client.post(f"/experiments/{eid}/stop")
+
+
+def test_experiment_from_template_endpoint(auth_client):
+    for e in auth_client.get("/experiments").json().get("experiments", []):
+        if e.get("status") == "active":
+            auth_client.post(f"/experiments/{e['id']}/stop")
+    r = auth_client.post("/experiments/from-template", json={"key": "cooler_middle"})
+    assert r.status_code == 200, r.text
+    assert auth_client.post("/experiments/from-template",
+                            json={"key": "warmer_late"}).status_code == 409
+    assert auth_client.post("/experiments/from-template", json={"key": "nope"}).status_code in (409, 422)
+    auth_client.post(f"/experiments/{r.json()['id']}/stop")
+    assert auth_client.post("/experiments/from-template", json={"key": "nope"}).status_code == 422

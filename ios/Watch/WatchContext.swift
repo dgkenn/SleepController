@@ -36,6 +36,7 @@ struct WatchContextView: View {
                     case .bedtime:
                         BedtimeCard(now: tl.date)
                         WatchSleepControls()
+                        NavigationLink("Breathe") { WatchBreatheView() }
                         WatchDial()
                     case .morning:
                         WatchCheckin()
@@ -48,6 +49,7 @@ struct WatchContextView: View {
                         WatchDial()
                     case .evening:
                         EveningCard(now: tl.date)
+                        NavigationLink("Breathe") { WatchBreatheView() }
                         DrinksCard()
                         WatchDial()
                         WatchSleepControls()
@@ -79,6 +81,21 @@ private struct PhaseHeader: View {
 private struct LastNightCard: View {
     @Environment(WatchModel.self) private var model
     var body: some View {
+        if let r = model.today?.readiness, let call = r.call {
+            VStack(spacing: 2) {
+                Text(call).font(.headline)
+                    .foregroundStyle(call == "Easy day" ? Color.orange : call == "Ready" ? Color.green : Color.white)
+                if r.illnessWatch == true {
+                    Label("Rest today: you may be fighting something", systemImage: "thermometer.medium")
+                        .font(.caption2).foregroundStyle(.orange).multilineTextAlignment(.center)
+                } else if let a = r.advice {
+                    Text(a).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+            }
+        }
+        if let w = model.today?.why {
+            Text(w).font(.caption2).multilineTextAlignment(.center)
+        }
         if let n = model.today?.lastNight, let h = n.sleepH {
             VStack(spacing: 2) {
                 Text(String(format: "%.1f h asleep", h)).font(.headline)
@@ -183,6 +200,12 @@ private struct EveningCard: View {
             }
             if let dlmo = model.today?.bodyClock?.dlmo {
                 Text("Melatonin rises ~\(dlmo)").font(.caption2).foregroundStyle(.secondary)
+            }
+            if let c = model.today?.calendar, c.earlierThanUsual == true, let w = c.suggestedWake {
+                Text("Early start \(c.first ?? "") · alarm \(w)?").font(.caption2).foregroundStyle(.orange)
+            }
+            if let e = model.today?.experiment?.label {
+                Text("Experiment: \(e)").font(.caption2).foregroundStyle(.purple)
             }
         }
     }

@@ -15,7 +15,7 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - **`project.yml` holds only capabilities a free Apple ID can sign** (the Sideloadly IPA must keep
   working): HealthKit (+ background delivery), Background Modes, App Groups. Paid-only ones go in
   `scripts/testflight.sh`, added to the generated entitlements at signing: today Push
-  (`aps-environment`) and Time Sensitive. Never add iCloud, In-App Purchase, Sign in with Apple,
+  (`aps-environment`), Time Sensitive and HomeKit. Never add iCloud, In-App Purchase, Sign in with Apple,
   Associated Domains or Critical Alerts. Code that uses a paid-only capability must degrade
   quietly without it (e.g. `RemotePush`: a sideloaded build just fails to register).
 - **Never put secrets, tokens, the owner's Apple ID, emails, IPs other than the documented
@@ -70,6 +70,7 @@ ios/
     Store.swift               box addresses, token (Keychain + App Group copy), last status cache
     APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
     Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
+    HubAPI.swift              presence, room climate, breathing, experiments endpoints
     Wellness.swift            nights, disruptors, body clock, travel plan: models + endpoints
     DayContext.swift          which part of the day it is (pure, tested), GET /watch/today, home-vs-away probe
   App/                        the iPhone app
@@ -92,6 +93,11 @@ ios/
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
     Views/TodayView.swift     Today tab: caffeine / drink / mood taps, body clock, TravelView (jet-lag plan)
+    Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
+    Views/ExperimentsView.swift  your n-of-1 experiments (start from a template, results, stop)
+    Views/HomeSettings.swift  Settings: "This is home" (geofence) and the HomeKit bedroom sensor
+    HomePresence.swift        geofence around home -> POST /presence (home/away only)
+    RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
     Views/ReportsView.swift   Reports tab: Swift Charts of recent nights + what the disruptor analysis found
     Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
     Views/Components.swift    Card, labels, error banner, formatting helpers
@@ -107,9 +113,12 @@ ios/
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
     WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
+    WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes
     WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     Assets.xcassets           Watch icon
+  WatchWidgets/
+    SleepCtlWatchWidgets.swift  Smart Stack / complication: the card for the time of day (relevance up at morning and bedtime)
   Tests/
     DialTests.swift           dial/level/°F agreement with the box; JSON decoding with missing fields
     ActigraphyTests.swift     Watch movement counts equal the box's (scripts/polar_pmd.py)
