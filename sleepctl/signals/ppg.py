@@ -77,7 +77,7 @@ def beats(t0: float, rate_hz: float, values) -> dict:
 
     s = F.detrend(-raw)
     bp = F.bandpass(s, fs, 0.7, 3.5, lo_width=0.3, hi_width=1.0)
-    p5, p50, p95 = np.percentile(bp[~mask] if (~mask).any() else bp, [5, 50, 95])
+    p5, p95 = np.percentile(bp[~mask] if (~mask).any() else bp, [5, 95])
     amp = float(p95 - p5)
     if amp <= 0:
         return B.empty()
