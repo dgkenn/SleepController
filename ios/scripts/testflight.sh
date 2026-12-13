@@ -44,7 +44,7 @@ chmod 600 "$KEY"
 trap 'rm -f "$KEY"' EXIT
 grep -q "BEGIN PRIVATE KEY" "$KEY" || fail "ASC_PRIVATE_KEY is not the .p8 text (it must include the BEGIN/END PRIVATE KEY lines)"
 # the key against App Store Connect first: a wrong ID fails here in seconds, not after the build
-python3 "$(dirname "$0")/asc_check.py" "$KEY" || fail "App Store Connect API key check failed (see above)"
+python3 scripts/asc_check.py "$KEY" || fail "App Store Connect API key check failed (see above)"
 AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY"
       -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 
