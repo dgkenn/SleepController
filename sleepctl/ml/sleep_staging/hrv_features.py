@@ -180,7 +180,54 @@ def nonlinear(ibis: Sequence[float], sampen: bool = True) -> Dict[str, float]:
     }
     if sampen:
         out["ibi_sampen"] = _safe(lambda: sample_entropy(v))
+    a1 = _safe(lambda: dfa_alpha1(v), None)
+    if a1 is not None:
+        out["ibi_dfa_a1"] = a1
     return out
+
+
+def dfa_alpha1(v: Sequence[float], n_min: int = 4, n_max: int = 16) -> Optional[float]:
+    """Short-term detrended fluctuation analysis exponent (DFA alpha1; Peng et al. 1995).
+
+    The fractal scaling of the beat intervals over 4-16 beats: about 0.6-0.8 in deep NREM,
+    0.8-0.9 in light sleep, 1.0-1.2 in REM and wake (Penzel et al. 2003, IEEE TBME 50:1143).
+    Same definition as NeuroKit2's ``fractal_dfa`` (integrated profile, non-overlapping boxes,
+    linear detrend per box, log-log slope of RMS fluctuation against box size). None with
+    fewer than 4 boxes at the largest scale.
+    """
+    x = [float(a) for a in v]
+    n = len(x)
+    if n < 4 * n_max:
+        return None
+    mean = sum(x) / n
+    y, acc = [], 0.0
+    for a in x:
+        acc += a - mean
+        y.append(acc)
+    logs_n, logs_f = [], []
+    for box in range(n_min, n_max + 1):
+        k = n // box
+        if k < 4:
+            continue
+        t = list(range(box))
+        tm = (box - 1) / 2.0
+        stt = sum((i - tm) ** 2 for i in t)
+        sq = 0.0
+        for b in range(k):
+            seg = y[b * box:(b + 1) * box]
+            ym = sum(seg) / box
+            slope = sum((i - tm) * (yy - ym) for i, yy in zip(t, seg)) / stt
+            sq += sum((yy - (ym + slope * (i - tm))) ** 2 for i, yy in zip(t, seg))
+        f = math.sqrt(sq / (k * box))
+        if f <= 0:
+            return None
+        logs_n.append(math.log(box))
+        logs_f.append(math.log(f))
+    if len(logs_n) < 3:
+        return None
+    mn, mf = sum(logs_n) / len(logs_n), sum(logs_f) / len(logs_f)
+    den = sum((a - mn) ** 2 for a in logs_n)
+    return sum((a - mn) * (b - mf) for a, b in zip(logs_n, logs_f)) / den if den else None
 
 
 def sample_entropy(v: Sequence[float], m: int = 2, r_frac: float = 0.2) -> Optional[float]:

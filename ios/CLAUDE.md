@@ -73,6 +73,8 @@ ios/
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
     NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only)
     Bedtime.swift             one bedtime routine (Home button, Siri, Shortcuts/NFC, Action button): nightstand + Watch + bed; App Intents
+    LiveNight.swift           starts/updates/ends the night Live Activity; uploads its push token (the box updates it overnight)
+    WakeAlarm.swift           iOS 26 AlarmKit alarm (I'm awake / Snooze to the box); #if canImport(AlarmKit), else notifications
     Assets.xcassets           app icon (PNG generated in CI from dashboard/web/public/icon-512.png)
     Views/RootView.swift      sign-in gate + tab bar; LoginView
     Views/HomeView.swift      dial card (+/-, bed now, heading to, room), snooze card, alarm, session buttons
@@ -81,8 +83,13 @@ ios/
     Views/HealthView.swift    Health permission, sync now, last result
     Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
     Views/Components.swift    Card, labels, error banner, formatting helpers
+  LiveShared/                 compiled into the app AND the widget extension (not the Watch)
+    NightActivityAttributes.swift  the night Live Activity's data; keys = the box's liveactivity content-state
+    ControlIntents.swift      intents for the controls: Going to sleep (opens app), Snooze, I'm awake, dial step
   Widgets/
-    SleepCtlWidgets.swift     lock screen + home screen widget: dial, room, alarm (fetches /status itself)
+    SleepCtlWidgets.swift     lock screen + home screen widget: dial, room, alarm (fetches /status itself); the bundle
+    NightLiveActivity.swift   the night on the lock screen, Dynamic Island and StandBy
+    Controls.swift            iOS 18 Control Center / Lock Screen / Action button controls
   Watch/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?"; launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly

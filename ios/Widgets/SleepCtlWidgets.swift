@@ -112,5 +112,15 @@ struct StatusWidget: Widget {
 
 @main
 struct SleepCtlWidgets: WidgetBundle {
-    var body: some Widget { StatusWidget() }
+    var body: some Widget {
+        StatusWidget()
+        NightLiveActivity()
+        if #available(iOS 18.0, *) {
+            BedtimeControl()
+            SnoozeControl()
+            WakeUpControl()
+            WarmerControl()
+            CoolerControl()
+        }
+    }
 }

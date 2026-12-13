@@ -14,6 +14,7 @@ ROOT="${GITHUB_WORKSPACE:-$(cd .. && pwd)}"
 XC=$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
 if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
 xcodebuild -version
+echo "::notice::$(xcodebuild -version | tr "\n" " ")"
 
 command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
 for t in App Watch; do

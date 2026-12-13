@@ -18,6 +18,8 @@ struct SleepCtlApp: App {
                 model.startPolling()
                 Task { await HealthSync.shared.sync() }
                 Task { await RemotePush.upload() }
+                // A Control Center "Going to sleep" opened the app: run the full routine.
+                if BedtimeRequest.take() { Task { await model.bedtime() } }
             case .background:
                 model.stopPolling()
                 BackgroundRefresh.schedule()

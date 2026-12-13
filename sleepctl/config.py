@@ -612,6 +612,14 @@ class Tunables:
     #: answer (under 20 min of night, no heart rate near now). "learned": the older stager only.
     #: Measured 2026-12-01 vs Apple: OpenVitals live 0.42 kappa, the learned stager 0.24.
     live_stager: str = "openvitals"
+    # SleepECG (sleepctl.ml.oss_sidecar): a second live vote from heart-rate VARIABILITY when
+    # beat intervals are flowing (the Verity's PPI). Blended into OpenVitals' posterior with
+    # this weight; alone (nrem -> light) when OpenVitals has nothing. Needs .run/venv-oss.
+    sleepecg_live_enabled: bool = True
+    sleepecg_weight: float = 0.4
+    # The sleeper's age and sex (0 female, 1 male) for SleepECG's classifier; None = unknown.
+    user_age: "int | None" = None
+    user_sex: "int | None" = None
     stager_min_hr_samples: int = 5           # need at least this many recent HR samples to trust it
     est_model_conf_cap: float = 0.7          # cap the learned model's stage confidence
     # Feed a movement signal into the stager's HR+motion variant. Kept OFF -- for a MEASURED

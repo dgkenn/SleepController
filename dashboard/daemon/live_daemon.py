@@ -650,6 +650,27 @@ class LiveDashboardDaemon:
                                                        if len(mins) >= 3 else None)
             except Exception as exc:
                 self._skip("habitual wake", exc)
+            # The body-clock model (Hannay 2019 via the sidecar; learning.circadian_model): its
+            # natural wake -- next CBTmin + your own CBTmin-to-wake gap -- replaces the median
+            # when it is fresh, so a schedule shift moves the no-alarm late phase with your
+            # clock. The run itself is a few seconds of subprocess, on its own thread.
+            try:
+                from sleepctl.learning import circadian_model as _cm
+                from app.db import get_repo as _gr
+
+                def _open():
+                    return _gr().conn
+                _cm.refresh_in_background(_open, self.repo.recent_nights(21))
+                nat = _cm.natural_wake_min_of_day(self.repo.conn)
+                if nat is not None:
+                    prev = controller.habitual_wake_min_of_day
+                    controller.habitual_wake_min_of_day = nat
+                    if prev is None or abs(prev - nat) >= 20:
+                        self._log(f"body clock: natural wake {int(nat // 60):02d}:{int(nat % 60):02d} "
+                                  f"from the circadian model (sleep-history median was "
+                                  f"{'none' if prev is None else f'{int(prev // 60):02d}:{int(prev % 60):02d}'})")
+            except Exception as exc:
+                self._skip("circadian model", exc)
             from sleepctl.benchmarks import sleep_debt_min
             from sleepctl.learning.recovery import watch_measured_nights
             controller.wake_debt_min = sleep_debt_min(
@@ -1809,6 +1830,8 @@ class LiveDashboardDaemon:
                                           hue=bool(p.get("hue", True)))
                 elif t == "induce_sleep":
                     self._start_induce()
+                    if p.get("lights_out", True):
+                        self._bedtime_lights_out()
                 elif t == "start_nap":
                     self._start_nap(p.get("duration_min"), p.get("wake_time"))
                 elif t == "end_session":
@@ -2371,6 +2394,18 @@ class LiveDashboardDaemon:
         self._record_bed_movement(bed_movement)
         return frame
 
+    @staticmethod
+    def _night_rr_batches(lo: float, hi: float) -> list:
+        """Beat-interval batches in [lo, hi] for SleepECG. Runs on the stager's own thread, so
+        it opens (and closes) its own database connection."""
+        from app.db import get_repo
+        from sleepctl.ml.oss_sidecar import rr_batches
+        repo = get_repo()
+        try:
+            return rr_batches(repo.conn, lo, hi)
+        finally:
+            repo.close()
+
     def _attach_night_hr(self, frame, window_hr) -> None:
         """The night's heart rate SO FAR, binned to 30 s, for the live OpenVitals stager (it reads
         the whole night from bed entry, not a 45-min window). Built once from the database when a
@@ -2397,6 +2432,9 @@ class LiveDashboardDaemon:
         frame.hr_night = sorted((k * 30.0 + 15.0, v[0] / v[1])
                                 for k, v in nh["bins"].items() if k * 30.0 >= start - 30.0)
         frame.night_start_unix = start
+        # SleepECG (the second live vote, from beat intervals) reads the night's beats itself,
+        # in its own thread and on its own connection, at most every 5 min.
+        frame.rr_loader = self._night_rr_batches
         try:
             from sleepctl.controller.state_estimator import live_openvitals
             from sleepctl.learning.ov_calibration import active_offsets
@@ -3446,6 +3484,11 @@ class LiveDashboardDaemon:
             services.check_daytime_alerts(self.repo)
         except Exception as exc:
             self._skip("daytime alerts", exc)
+        try:
+            from app import services
+            services.update_live_activity(self.repo)
+        except Exception as exc:
+            self._skip("live activity", exc)
 
     def _refresh_hue(self) -> None:
         """(Re)build the Hue dawn driver from the stored config; toggle the orchestrator's light
@@ -3460,7 +3503,8 @@ class LiveDashboardDaemon:
             from app import services
             c = services._get_hue_config(self.repo)
             self._hue_flags = {"wind_down": c.get("wind_down", True),
-                               "path_light": c.get("path_light", True)}
+                               "path_light": c.get("path_light", True),
+                               "lights_out": c.get("lights_out", True)}
             sig = (c["enabled"], c["bridge_ip"], c["token"], tuple(c["target_ids"]),
                    tuple(c["therapy_ids"]), c["kind"])
             if sig == getattr(self, "_hue_sig", None):
@@ -4760,6 +4804,19 @@ class LiveDashboardDaemon:
                                       enabled=bool(flags.get("path_light", True)))
         except Exception as exc:
             self._log(f"evening lights skipped: {exc}")
+
+    def _bedtime_lights_out(self) -> None:
+        """"Going to sleep": fade the room lights off over a minute, and switch the wake lamp
+        off (a plug left on from the evening). Hue setting ``lights_out`` (default on)."""
+        if not (getattr(self, "_hue_flags", None) or {}).get("lights_out", True):
+            return
+        drv = self.hue_driver
+        if drv is not None and drv.targets:
+            self._hue_async(lambda: drv.lights_out(60.0), "lights-out")
+            self._log("bedtime: room lights fading off")
+        plug = getattr(self, "plug_driver", None)
+        if plug is not None and hasattr(plug, "off"):
+            self._hue_async(plug.off, "wake-lamp-off")
 
     def _hue_async(self, fn, what: str) -> None:
         def _run():

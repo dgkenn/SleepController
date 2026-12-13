@@ -431,6 +431,7 @@ class HueConfigBody(BaseModel):
     kind: str | None = None
     wind_down: bool | None = None
     path_light: bool | None = None
+    lights_out: bool | None = None
 
 
 class HuePairBody(BaseModel):
@@ -2012,6 +2013,17 @@ def push_apns_register(body: ApnsRegisterBody, repo=Depends(repo_dep), user: str
     from app import apns
     try:
         return apns.register(repo.conn, body.token, body.env)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/push/apns/live-activity")
+def push_apns_live_activity(body: ApnsRegisterBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """The night Live Activity's own push token: the box keeps the lock screen, Dynamic Island
+    and StandBy current overnight and ends the activity in the morning."""
+    from app import apns
+    try:
+        return apns.register_live_activity(repo.conn, body.token, body.env)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

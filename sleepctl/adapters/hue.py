@@ -287,6 +287,15 @@ class HueDawnDriver:
         st = dict(WIND_DOWN_STATE, transitiontime=max(0, min(65535, int(duration_s * 10))))
         return _put_state(self.bridge_ip, self.token, self.targets, self.kind, st)
 
+    def lights_out(self, duration_s: float = 60.0) -> bool:
+        """Bedtime: fade the room's lights off over ``duration_s`` (the bridge runs the fade).
+        Only on the "Going to sleep" action -- an explicit request -- never on a schedule.
+        The therapy lamp is left to its own off path."""
+        if not self.targets:
+            return False
+        st = {"on": False, "transitiontime": max(0, min(65535, int(duration_s * 10)))}
+        return _put_state(self.bridge_ip, self.token, self.targets, self.kind, st)
+
     def path_on(self) -> list:
         """Light the path: the dimmest warm light on the room's dimmable bulbs (never the
         therapy lamp), only when every one of them is off -- a light you put on is yours.

@@ -350,3 +350,74 @@ def test_report_ready_after_the_night_closes(pushes, monkeypatch, tmp_path):
     finally:
         repo.close()
     assert len(sent) == 1
+
+
+# ------------------------------------------------------------------ the night Live Activity
+@pytest.fixture()
+def la(monkeypatch, cfg):
+    r = get_repo()
+    apns.clear_live_activities(r.conn)
+    r.conn.execute("DELETE FROM settings_kv WHERE key='live_activity_last'")
+    r.conn.commit()
+    apns.register_live_activity(r.conn, "ef" * 32)
+    sent = []
+
+    def transport(url, headers, body):
+        import json
+        sent.append((headers, json.loads(body)))
+        return 200, ""
+
+    try:
+        yield r, sent, transport
+    finally:
+        apns.clear_live_activities(r.conn)
+        r.conn.execute("DELETE FROM settings_kv WHERE key='live_activity_last'")
+        r.conn.commit()
+        r.close()
+        _runtime(state="IDLE", bed_presence=False)
+
+
+def test_live_activity_updates_on_change_and_ends_in_the_morning(la):
+    repo, sent, transport = la
+    _runtime(state="MAINTENANCE", device_level=25, wake={"wake_time": "07:30"})
+    t0 = datetime(2026, 12, 14, 2, 0).astimezone()
+    assert services.update_live_activity(repo, now=t0, transport=transport) == "update"
+    headers, payload = sent[-1]
+    assert headers["apns-push-type"] == "liveactivity"
+    assert headers["apns-topic"] == "com.dgkenn.sleepctl.push-type.liveactivity"
+    assert headers["apns-priority"] == "5"
+    cs = payload["aps"]["content-state"]
+    assert cs["dial"] == 2.5 and cs["phase"] == "Asleep" and cs["alarm"] == "07:30"
+    assert payload["aps"]["event"] == "update" and "stale-date" in payload["aps"]
+    # same state 1 min later: nothing; changed state too soon: nothing; after 2 min: update
+    assert services.update_live_activity(repo, now=t0 + timedelta(minutes=1), transport=transport) is None
+    _runtime(state="MAINTENANCE", device_level=35, wake={"wake_time": "07:30"})
+    assert services.update_live_activity(repo, now=t0 + timedelta(minutes=1), transport=transport) is None
+    assert services.update_live_activity(repo, now=t0 + timedelta(minutes=3), transport=transport) == "update"
+    # morning: idle -> one end, then the token is gone
+    _runtime(state="IDLE", bed_presence=False)
+    assert services.update_live_activity(repo, now=t0 + timedelta(hours=6), transport=transport) == "end"
+    assert sent[-1][1]["aps"]["event"] == "end" and sent[-1][0]["apns-priority"] == "10"
+    assert apns.live_activity_tokens(repo.conn) == []
+    assert services.update_live_activity(repo, now=t0 + timedelta(hours=7), transport=transport) is None
+
+
+def test_live_activity_heartbeat_keeps_it_fresh(la):
+    repo, sent, transport = la
+    _runtime(state="INDUCTION", device_level=30)
+    t0 = datetime(2026, 12, 14, 23, 0).astimezone()
+    services.update_live_activity(repo, now=t0, transport=transport)
+    assert services.update_live_activity(repo, now=t0 + timedelta(minutes=14), transport=transport) is None
+    assert services.update_live_activity(repo, now=t0 + timedelta(minutes=16), transport=transport) == "update"
+    assert sent[-1][1]["aps"]["content-state"]["phase"] == "Falling asleep"
+
+
+def test_live_activity_endpoint(auth_client):
+    r = auth_client.post("/push/apns/live-activity", json={"token": "ab" * 40})
+    assert r.status_code == 200
+    assert auth_client.post("/push/apns/live-activity", json={"token": "nothex" * 12}).status_code == 422
+    repo = get_repo()
+    try:
+        apns.clear_live_activities(repo.conn)
+    finally:
+        repo.close()

@@ -103,7 +103,12 @@ def epoch_hrv(rr_pairs: Sequence, t_end: float, window_s: float = WINDOW_S) -> O
     x = _resample(rr, _GRID_HZ)
     lf, hf = _band_power(x, _GRID_HZ, LF_BAND), _band_power(x, _GRID_HZ, HF_BAND)
     lfhf = (lf / hf) if hf > 1e-9 else None
-    return {"rmssd": rmssd, "lf_hf": lfhf, "n": len(rr),
+    try:
+        from sleepctl.ml.sleep_staging.hrv_features import dfa_alpha1
+        a1 = dfa_alpha1(rr)
+    except Exception:
+        a1 = None
+    return {"rmssd": rmssd, "lf_hf": lfhf, "n": len(rr), "dfa_a1": a1,
             "mean_hr": 60000.0 / (sum(rr) / len(rr))}
 
 
@@ -128,6 +133,10 @@ Z_VAGAL = -0.5
 Z_SYMPATHETIC = 0.5
 #: Deep calls are bounded to this share of the night's assessed epochs.
 DEEP_MAX_SHARE = 0.20
+#: DFA alpha1 at or below this corroborates a deep call (deep NREM ~0.6-0.8, light ~0.8-0.9,
+#: REM/wake 1.0-1.2; Penzel 2003). A second, independent reading of the same beats: LF/HF is
+#: spectral, alpha1 is fractal scaling. Where alpha1 cannot be computed it does not block.
+DFA_DEEP_MAX = 0.9
 #: Heart rate at or below this percentile of the night so far counts as "low" (below the
 #: night's median; the lowest quarter admitted almost nothing on replay).
 HR_LOW_PCTL = 0.5
@@ -203,7 +212,9 @@ class AutonomicRescorer:
 
         suggest = None
         deep_room = self._n_deep < DEEP_MAX_SHARE * self._n_epochs
-        if vagal_s >= DEEP_PERSIST_S and hr_low and deep_room:
+        a1 = f.get("dfa_a1")
+        fractal_ok = a1 is None or a1 <= DFA_DEEP_MAX
+        if vagal_s >= DEEP_PERSIST_S and hr_low and deep_room and fractal_ok:
             suggest = "deep"
         elif symp_s >= PERSIST_S:
             suggest = "rem"
@@ -215,6 +226,7 @@ class AutonomicRescorer:
                      "vagal_min": round(vagal_s / 60.0, 1),
                      "sympathetic_min": round(symp_s / 60.0, 1),
                      "hr_low": hr_low,
+                     "dfa_a1": (round(a1, 3) if a1 is not None else None),
                      # A sustained vagal state is NREM: a REM label there is contradicted.
                      "veto_rem": vagal_s >= PERSIST_S,
                      "n_beats": f["n"], "history": len(self._rmssd), "suggest": suggest}

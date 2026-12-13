@@ -6,6 +6,7 @@ All read through the sleepctl ``Repository`` + the dashboard tables, reusing eng
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import datetime, timedelta, timezone
 
@@ -1245,7 +1246,9 @@ def _get_hue_config(repo) -> dict:
             # evening: dim + warm the room lights that are on, an hour before bedtime
             "wind_down": bool(d.get("wind_down", True)),
             # night: the dimmest warm light when you get out of bed, off when you are back
-            "path_light": bool(d.get("path_light", True))}
+            "path_light": bool(d.get("path_light", True)),
+            # bedtime: "Going to sleep" fades the room lights off and the wake lamp off
+            "lights_out": bool(d.get("lights_out", True))}
 
 
 # --------------------------------------------------------------------- wake therapy smart plug
@@ -1470,6 +1473,7 @@ def hue_config_view(repo) -> dict:
     return {"enabled": c["enabled"], "bridge_ip": c["bridge_ip"], "target_ids": c["target_ids"],
             "therapy_ids": c["therapy_ids"], "kind": c["kind"],
             "wind_down": c["wind_down"], "path_light": c["path_light"],
+            "lights_out": c["lights_out"],
             "paired": bool(c["token"])}     # token never returned to the client
 
 
@@ -1477,7 +1481,7 @@ def hue_config_update(repo, values: dict) -> dict:
     import json as _json
     cur = _get_hue_config(repo)
     for k in ("enabled", "bridge_ip", "target_ids", "therapy_ids", "kind", "token",
-              "wind_down", "path_light"):
+              "wind_down", "path_light", "lights_out"):
         if k in values and values[k] is not None:
             cur[k] = values[k]
     repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES ('hue_config', ?) "
@@ -3319,7 +3323,18 @@ def circadian_view(repo) -> dict:
     """
     from sleepctl.controller.circadian import estimate_circadian
     est = estimate_circadian(repo)
-    return est.to_dict()
+    out = est.to_dict()
+    # The body-clock model (Hannay 2019 on your light history; learning.circadian_model):
+    # DLMO, CBTmin and the natural wake the no-alarm late phase uses. None until it has run.
+    try:
+        from sleepctl.learning.circadian_model import latest
+        m = latest(repo.conn, fresh_h=72.0)
+        out["model"] = ({k: m.get(k) for k in ("model", "computed", "dlmo_clock", "cbtmin_clock",
+                                               "natural_wake_clock", "gap_h", "n_days")}
+                        if m else None)
+    except Exception:
+        out["model"] = None
+    return out
 
 
 # ------------------------------------------------------------------ OAuth-free calendar (#10)
@@ -4130,6 +4145,73 @@ def check_daytime_alerts(repo, now: datetime | None = None) -> list[str]:
     except Exception:
         pass
     return pushed
+
+
+# ================================================================================
+# The night on the iPhone's lock screen / Dynamic Island / StandBy (a Live Activity the app
+# starts; ios/Widgets/NightLiveActivity.swift). The box keeps it current with liveactivity
+# pushes on change (at most every 2 min, at least every 15 min so it never goes stale while the
+# night runs) and ends it once the session is over. Keys match the Swift ContentState.
+# ================================================================================
+_LA_KEY = "live_activity_last"
+_LA_MIN_GAP_S = 120.0
+_LA_HEARTBEAT_S = 900.0
+_LA_PHASES = {"induction": "Falling asleep", "maintenance": "Asleep",
+              "wake_recovery": "Back to sleep", "wake_window": "Wake window",
+              "calibration": "Calibrating"}
+
+
+def _dial_of(level) -> float | None:
+    try:
+        return round(float(level) / 10.0, 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def live_activity_state(rt: dict) -> dict:
+    extra = rt.get("extra") or {}
+    state = str(rt.get("state") or "").lower()
+    wake = extra.get("wake") or {}
+    w = str(wake.get("wake_time") or "")
+    alarm = (w[11:16] if "T" in w else w[:5]) or None
+    snz = str(((extra.get("wake_alert") or {}).get("snoozed_until")) or "")
+    snoozed = (snz[11:16] if "T" in snz else snz[:5]) or None
+    out = {"dial": _dial_of(extra.get("device_level")),
+           "headingDial": _dial_of(rt.get("target_level")),
+           "bedF": (round(float(rt["bed_temp_f"]), 1)
+                    if isinstance(rt.get("bed_temp_f"), (int, float)) else None),
+           "stage": (str(rt.get("stage")) if rt.get("stage") not in (None, "unknown") else None),
+           "phase": _LA_PHASES.get(state), "alarm": alarm, "snoozedUntil": snoozed}
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def update_live_activity(repo, now: datetime | None = None, transport=None) -> str | None:
+    """Push the night's state to any running Live Activity. Returns what it did, or None."""
+    try:
+        if not apns.live_activity_tokens(repo.conn):
+            return None
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        state = str(rt.get("state") or "").lower()
+        running = state in _LA_PHASES and not rt.get("stale")
+        cs = live_activity_state(rt)
+        sig = json.dumps({k: cs.get(k) for k in ("dial", "headingDial", "stage", "phase",
+                                                  "alarm", "snoozedUntil")}, sort_keys=True)
+        last = _kv_get_json(repo, _LA_KEY) or {}
+        t = (now or datetime.now(timezone.utc)).timestamp()
+        age = t - float(last.get("at") or 0.0)
+        if running:
+            if (sig != last.get("sig") and age >= _LA_MIN_GAP_S) or age >= _LA_HEARTBEAT_S:
+                res = apns.send_live_activity(repo.conn, cs, "update", transport=transport)
+                _kv_set_json(repo, _LA_KEY, {"sig": sig, "at": t, "running": True})
+                return "update" if res.ok else f"update failed: {res.reason}"
+            return None
+        if last.get("running") or (state in ("idle", "off") and age >= _LA_HEARTBEAT_S):
+            res = apns.send_live_activity(repo.conn, cs, "end", transport=transport)
+            _kv_set_json(repo, _LA_KEY, {"sig": sig, "at": t, "running": False})
+            return "end" if res.ok else f"end failed: {res.reason}"
+    except Exception:
+        return None
+    return None
 
 
 # ================================================================================

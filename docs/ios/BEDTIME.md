@@ -17,6 +17,13 @@ You only need one of these triggers.
 | **NFC sticker on the nightstand** | iPhone Shortcuts app → Automation → **+** → NFC → scan the sticker → "Run Immediately" → action **Going to sleep** (SleepCtl). |
 | **Back Tap** | iPhone Settings → Accessibility → Touch → Back Tap → Double Tap → **Going to sleep**. |
 | **A Sleep Focus or bedtime schedule** | Shortcuts → Automation → Sleep → "When Wind Down starts" or "When Bedtime starts" → **Going to sleep**. |
+| **Control Center / Lock Screen / iPhone Action button** (iOS 18+) | Control Center → **+** → SleepCtl → **Going to sleep**. See `LIVE_ACTIVITY.md`. |
+
+## What else happens
+
+- **Lights out.** The box fades the Hue room lights off over a minute and switches the wake lamp's plug off. You can turn this off with the Hue setting `lights_out` (`PUT /wake/light/config`). It happens only on the "Going to sleep" action, never on a schedule. The evening wind-down an hour before bed is unchanged.
+- **Sleep Focus.** Apps can't switch Focus on themselves. Add **Set Focus → Sleep → On** as a second step in a Shortcut that runs **Going to sleep**, and use that Shortcut for the NFC sticker, Back Tap or Action button. Or run it the other way round: Shortcuts → Automation → **When Sleep Focus turns on** → **Going to sleep**.
+- **The Live Activity** starts on the lock screen, the Dynamic Island and StandBy (`LIVE_ACTIVITY.md`).
 
 In the morning, "I'm awake" works the same ways, by Siri ("SleepCtl good morning"), the Watch or the phone. It turns the alarm off, returns the bed to day mode, and stops the Watch stream and the nightstand monitor.
 

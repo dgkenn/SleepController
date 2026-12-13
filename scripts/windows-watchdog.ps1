@@ -727,6 +727,30 @@ function Ensure-Http2 {
     else { Log "WARN: 'httpx'/'h2' not importable yet; iPhone push is skipped until they are" }
 }
 
+function Ensure-OssSidecar {
+    # Open-source models that pin their own numpy/scipy/pandas (SleepECG: HRV staging from the
+    # Verity's beats; Arcascope circadian: the body-clock model) live in their OWN venv,
+    # .run\venv-oss, so they can never break the daemon's packages. The daemon calls them as a
+    # subprocess (sleepctl\ml\oss_sidecar.py) and carries on without them until this lands.
+    # ~350 MB once. A failed build is retried at most every 12 hours.
+    $venv = Join-Path $run "venv-oss"
+    $vpy = Join-Path $venv "Scripts\python.exe"
+    $depMarker = Join-Path $run "oss-sidecar.ok"
+    if ((Test-Path $depMarker) -and (Test-Path $vpy)) { return }
+    $tried = Join-Path $run "oss-sidecar.tried"
+    if ((Test-Path $tried) -and (((Get-Date) - (Get-Item $tried).LastWriteTime).TotalHours -lt 12)) { return }
+    Set-Content -Path $tried -Value "tried" -Encoding ASCII
+    Log "building the open-source model sidecar (.run\venv-oss: sleepecg, circadian; one-time)"
+    if (-not (Test-Path $vpy)) { & $py -m venv $venv 2>&1 | Out-Null }
+    if (-not (Test-Path $vpy)) { Log "WARN: could not create .run\venv-oss; retry in 12 h"; return }
+    & $vpy -m pip install --quiet --disable-pip-version-check sleepecg circadian 2>&1 | Out-Null
+    & $vpy -c "import sleepecg, circadian" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Set-Content -Path $depMarker -Value "ok" -Encoding ASCII
+        Log "open-source model sidecar ready"
+    } else { Log "WARN: sidecar packages not importable yet; SleepECG and the body-clock model are skipped until they are" }
+}
+
 function Ensure-OnnxRuntime {
     # The morning consensus stages each night a second time with the OpenVitals heart-rate model
     # (sleepctl/ml/openvitals_stager.py), an ONNX file run by onnxruntime. Same one-time marker
@@ -1707,6 +1731,7 @@ while ($true) {
     Ensure-WakePlugDeps
     Ensure-Http2
     Ensure-OnnxRuntime
+    Ensure-OssSidecar
     Ensure-DreamtModel
     Ensure-MesaModel
 

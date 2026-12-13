@@ -221,3 +221,46 @@ def test_the_lamp_the_user_turned_on_is_left_on_after_a_restart(monkeypatch):
     assert sent == [True, False]                       # already off: nothing more
     d3._stop_light_dose("manual", force=True)          # the user's own "Light off"
     assert sent == [True, False, False]
+
+
+# ------------------------------------------------------------------ bedtime lights out
+class FakeHueOut(FakeHue):
+    def lights_out(self, s):
+        self.calls.append(("lights_out", s))
+        return True
+
+
+class FakePlug:
+    def __init__(self):
+        self.offs = 0
+
+    def off(self):
+        self.offs += 1
+
+
+def test_going_to_sleep_fades_lights_and_lamp_off(monkeypatch):
+    d = _daemon(monkeypatch)
+    d.hue_driver = FakeHueOut()
+    d.plug_driver = FakePlug()
+    d._hue_flags["lights_out"] = True
+    d._bedtime_lights_out()
+    assert ("lights_out", 60.0) in d.hue_driver.calls
+    assert d.plug_driver.offs == 1
+
+
+def test_lights_out_can_be_turned_off(monkeypatch):
+    d = _daemon(monkeypatch)
+    d.hue_driver = FakeHueOut()
+    d.plug_driver = FakePlug()
+    d._hue_flags["lights_out"] = False
+    d._bedtime_lights_out()
+    assert d.hue_driver.calls == [] and d.plug_driver.offs == 0
+
+
+def test_hue_lights_out_fades_with_bridge_transition(monkeypatch):
+    from sleepctl.adapters import hue
+    sent = []
+    monkeypatch.setattr(hue, "_put_state", lambda ip, tok, targets, kind, st: sent.append(st) or True)
+    drv = hue.HueDawnDriver("10.0.0.2", "t", ["3"], kind="group")
+    assert drv.lights_out(60.0)
+    assert sent == [{"on": False, "transitiontime": 600}]

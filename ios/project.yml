@@ -28,6 +28,7 @@ targets:
     sources:
       - path: App
       - path: Shared
+      - path: LiveShared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl
@@ -54,6 +55,13 @@ targets:
           SleepCtl talks to your bed controller on your home network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # The night on the lock screen / Dynamic Island / StandBy (App/LiveNight.swift)
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        # iOS 26 real alarms (App/WakeAlarm.swift)
+        NSAlarmKitUsageDescription: >-
+          SleepCtl rings your wake alarm like the Clock app, through Silent and Focus, in step
+          with the bed's vibration and your wake light.
         NSMicrophoneUsageDescription: >-
           At night, on the nightstand, SleepCtl listens for snoring, coughing and sudden noises
           with Apple's on-device sound classifier, so your bed is not blamed for a noise that
@@ -84,6 +92,7 @@ targets:
     sources:
       - path: Widgets
       - path: Shared
+      - path: LiveShared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.sleepctl.widgets

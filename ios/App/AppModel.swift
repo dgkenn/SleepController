@@ -41,6 +41,7 @@ final class AppModel {
             lastUpdated = Date()
             error = nil
             if changedWake { AlarmNotifications.shared.sync(with: s) }
+            LiveNight.sync(with: s)
             WatchBridge.shared.push(status: s)
             WidgetCenter.shared.reloadAllTimelines()
         } catch APIError.unauthorized {

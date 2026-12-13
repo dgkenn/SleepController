@@ -326,6 +326,50 @@ def _http2_transport() -> Transport:
 _DEAD = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"}
 
 
+def _deliver(conn, table: str, targets: list, headers: dict, payload: bytes,
+             transport: Transport | None) -> SendResult:
+    own = transport is None
+    if own:
+        try:
+            transport = _http2_transport()
+        except ImportError:
+            return SendResult(False, "http2_unavailable")
+    res = SendResult(False)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        for dev in targets:
+            url = f"{HOSTS.get(dev['env'], HOSTS['production'])}/3/device/{dev['token']}"
+            try:
+                status_code, why = transport(url, headers, payload)
+            except Exception as exc:
+                status_code, why = 0, type(exc).__name__
+            if status_code == 200:
+                res.sent += 1
+                conn.execute(f"UPDATE {table} SET last_ok=?, last_error=NULL WHERE token=?",
+                             (now, dev["token"]))
+                continue
+            res.failed += 1
+            if status_code == 410 or why in _DEAD:
+                conn.execute(f"DELETE FROM {table} WHERE token=?", (dev["token"],))
+                res.removed += 1
+            else:
+                conn.execute(f"UPDATE {table} SET last_error=? WHERE token=?",
+                             (f"{status_code} {why}"[:120], dev["token"]))
+                if status_code == 403 and why in ("ExpiredProviderToken", "InvalidProviderToken"):
+                    with _jwt_lock:
+                        _jwt_cache.clear()
+        conn.commit()
+    finally:
+        if own and hasattr(transport, "close"):
+            try:
+                transport.close()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+    res.ok = res.sent > 0
+    res.reason = "" if res.ok else "all_failed"
+    return res
+
+
 def send_all(conn, title: str, body: str, tag: str = "sleepctl", level: str = "active",
              transport: Transport | None = None, cfg: Config | None = None) -> SendResult:
     """Send one alert to every registered device. Never raises."""
@@ -336,50 +380,85 @@ def send_all(conn, title: str, body: str, tag: str = "sleepctl", level: str = "a
         targets = devices(conn)
         if not targets:
             return SendResult(False, "no_devices")
-        own = transport is None
-        if own:
-            try:
-                transport = _http2_transport()
-            except ImportError:
-                return SendResult(False, "http2_unavailable")
         headers = {"authorization": f"bearer {_bearer(cfg)}", "apns-topic": cfg.topic,
                    "apns-push-type": "alert",
                    "apns-priority": "5" if level == "passive" else "10",
                    "apns-collapse-id": tag[:64]}
         payload = json.dumps(build_payload(title, body, tag, level)).encode("utf-8")
-        res = SendResult(False)
-        now = datetime.now(timezone.utc).isoformat()
-        try:
-            for dev in targets:
-                url = f"{HOSTS.get(dev['env'], HOSTS['production'])}/3/device/{dev['token']}"
-                try:
-                    status, why = transport(url, headers, payload)
-                except Exception as exc:
-                    status, why = 0, type(exc).__name__
-                if status == 200:
-                    res.sent += 1
-                    conn.execute("UPDATE apns_devices SET last_ok=?, last_error=NULL "
-                                 "WHERE token=?", (now, dev["token"]))
-                    continue
-                res.failed += 1
-                if status == 410 or why in _DEAD:
-                    conn.execute("DELETE FROM apns_devices WHERE token=?", (dev["token"],))
-                    res.removed += 1
-                else:
-                    conn.execute("UPDATE apns_devices SET last_error=? WHERE token=?",
-                                 (f"{status} {why}"[:120], dev["token"]))
-                    if status == 403 and why in ("ExpiredProviderToken", "InvalidProviderToken"):
-                        with _jwt_lock:
-                            _jwt_cache.clear()
-            conn.commit()
-        finally:
-            if own and hasattr(transport, "close"):
-                try:
-                    transport.close()  # type: ignore[attr-defined]
-                except Exception:
-                    pass
-        res.ok = res.sent > 0
-        res.reason = "" if res.ok else "all_failed"
+        return _deliver(conn, "apns_devices", targets, headers, payload, transport)
+    except Exception as exc:
+        return SendResult(False, f"error: {type(exc).__name__}")
+
+
+# ------------------------------------------------------------------ Live Activity (the night)
+# The iPhone shows the night on the lock screen, the Dynamic Island and StandBy
+# (ios/Widgets/NightLiveActivity.swift). The app starts it; the box keeps it current with
+# "liveactivity" pushes to the activity's own push token, and ends it in the morning.
+def _ensure_la_table(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS apns_live_activity (
+        token TEXT PRIMARY KEY, env TEXT NOT NULL, registered_at TEXT NOT NULL,
+        last_ok TEXT, last_error TEXT)""")
+
+
+def register_live_activity(conn, token: str, env: str = "production") -> dict:
+    token = (token or "").strip().lower()
+    if not _TOKEN_RE.match(token):
+        raise ValueError("activity token must be hex")
+    if env not in ENVS:
+        raise ValueError(f"env must be one of {ENVS}")
+    _ensure_la_table(conn)
+    conn.execute("INSERT INTO apns_live_activity(token, env, registered_at) VALUES (?,?,?) "
+                 "ON CONFLICT(token) DO UPDATE SET env=excluded.env, "
+                 "registered_at=excluded.registered_at, last_error=NULL",
+                 (token, env, datetime.now(timezone.utc).isoformat()))
+    conn.commit()
+    return {"ok": True}
+
+
+def live_activity_tokens(conn) -> list[dict]:
+    _ensure_la_table(conn)
+    return [{"token": r[0], "env": r[1]} for r in
+            conn.execute("SELECT token, env FROM apns_live_activity").fetchall()]
+
+
+def clear_live_activities(conn) -> None:
+    _ensure_la_table(conn)
+    conn.execute("DELETE FROM apns_live_activity")
+    conn.commit()
+
+
+def build_live_activity_payload(content_state: dict, event: str = "update",
+                                now: float | None = None, stale_s: float = 1800.0,
+                                dismiss_after_s: float = 900.0) -> dict:
+    t = int(now or time.time())
+    aps: dict[str, Any] = {"timestamp": t, "event": event, "content-state": content_state}
+    if event == "end":
+        aps["dismissal-date"] = t + int(dismiss_after_s)
+    else:
+        aps["stale-date"] = t + int(stale_s)
+    return {"aps": aps}
+
+
+def send_live_activity(conn, content_state: dict, event: str = "update",
+                       transport: Transport | None = None, cfg: Config | None = None,
+                       urgent: bool = False) -> SendResult:
+    """Update (or end) every registered night activity. Never raises."""
+    try:
+        cfg = cfg or config()
+        if cfg is None:
+            return SendResult(False, "apns_not_configured")
+        targets = live_activity_tokens(conn)
+        if not targets:
+            return SendResult(False, "no_devices")
+        headers = {"authorization": f"bearer {_bearer(cfg)}",
+                   "apns-topic": f"{cfg.topic}.push-type.liveactivity",
+                   "apns-push-type": "liveactivity",
+                   # 5 does not spend the activity's high-priority budget; the alarm does.
+                   "apns-priority": "10" if urgent or event == "end" else "5"}
+        payload = json.dumps(build_live_activity_payload(content_state, event)).encode("utf-8")
+        res = _deliver(conn, "apns_live_activity", targets, headers, payload, transport)
+        if event == "end":
+            clear_live_activities(conn)
         return res
     except Exception as exc:
         return SendResult(False, f"error: {type(exc).__name__}")

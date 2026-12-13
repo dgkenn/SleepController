@@ -47,6 +47,9 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     /// Keep the phone's alarm in step with the box: armed wake -> one notification at that time;
     /// snoozed -> one at the snooze's end; nothing armed -> none.
     func sync(with status: BedStatus) {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *), syncAlarmKit(status) { return }
+        #endif
         if let until = status.wakeAlert?.snoozedUntil, let d = Self.parse(until), d > Date() {
             schedule(id: snoozeID, at: d, title: "Snooze is over",
                      body: "Time to get up. Snooze again or tell the bed you're awake.")
@@ -63,6 +66,13 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     }
 
     func snoozed(minutes: Int) {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *), WakeAlarm.authorized {
+            Task { await WakeAlarm.schedule(at: Date().addingTimeInterval(Double(minutes) * 60),
+                                            title: "Snooze is over") }
+            return
+        }
+        #endif
         center.removeDeliveredNotifications(withIdentifiers: [wakeID, snoozeID])
         schedule(id: snoozeID, at: Date().addingTimeInterval(Double(minutes) * 60),
                  title: "Snooze is over",
@@ -70,9 +80,41 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     }
 
     func cancelAll() {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) { WakeAlarm.cancel() }
+        #endif
         center.removePendingNotificationRequests(withIdentifiers: [wakeID, snoozeID])
         center.removeDeliveredNotifications(withIdentifiers: [wakeID, snoozeID])
     }
+
+    #if canImport(AlarmKit)
+    /// iOS 26: a real alarm (AlarmKit) instead of the notification, once the user allows it.
+    /// Returns true when AlarmKit owns the alarm (the notification versions are cleared).
+    @available(iOS 26.0, *)
+    private func syncAlarmKit(_ status: BedStatus) -> Bool {
+        if WakeAlarm.undetermined {
+            if status.wake?.wakeTime != nil {
+                Task {
+                    if await WakeAlarm.requestAuthorization() { self.sync(with: status) }
+                }
+            }
+            return false
+        }
+        guard WakeAlarm.authorized else { return false }
+        center.removePendingNotificationRequests(withIdentifiers: [wakeID, snoozeID])
+        if let until = status.wakeAlert?.snoozedUntil, let d = Self.parse(until), d > Date() {
+            Task { await WakeAlarm.schedule(at: d, title: "Snooze is over") }
+            return true
+        }
+        guard let w = status.wake, (w.vibrationPower ?? 50) > 0, let when = status.wakeDate(),
+              when > Date() else {
+            WakeAlarm.cancel()
+            return true
+        }
+        Task { await WakeAlarm.schedule(at: when, title: "Time to get up") }
+        return true
+    }
+    #endif
 
     private func schedule(id: String, at date: Date, title: String, body: String) {
         let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second],

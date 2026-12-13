@@ -151,13 +151,53 @@ def _openvitals_estimate(frame, cfg):
         res = stager.predict(hr, float(start), ts.timestamp())
     except Exception:
         return None
+    ecg = _sleepecg_live(frame, cfg)
+    cap = getattr(t, "est_model_conf_cap", 0.7)
     if res is None:
-        return None
-    label, conf, _ = res
+        if ecg is None:
+            return None
+        # SleepECG alone: it cannot split NREM, so NREM reads as light (never claims deep)
+        lab, conf, _ = ecg
+        stage = {"wake": SleepStage.AWAKE, "rem": SleepStage.REM}.get(lab, SleepStage.LIGHT)
+        return (stage, round(min(float(conf), cap), 3), "sleepecg")
+    label, conf, probs = res
+    src = "openvitals"
+    if ecg is not None:
+        try:
+            from sleepctl.ml.oss_sidecar import blend_with_openvitals
+            from sleepctl.ml.openvitals.live import _classes
+            post = blend_with_openvitals(probs, _classes(), ecg[2],
+                                         float(getattr(t, "sleepecg_weight", 0.4)))
+            label = max(post, key=post.get)
+            conf, src = post[label], "openvitals+sleepecg"
+        except Exception:
+            pass
     stage = _LABEL_TO_STAGE.get("wake" if label == "awake" else label)
     if stage is None:
         return None
-    return (stage, round(min(float(conf), getattr(t, "est_model_conf_cap", 0.7)), 3), "openvitals")
+    return (stage, round(min(float(conf), cap), 3), src)
+
+
+def _sleepecg_live(frame, cfg):
+    """SleepECG's newest ``(label, conf, [wake, rem, nrem])`` for the night so far, or None.
+    Needs the daemon's ``rr_loader`` (beat intervals from the database) and the sidecar."""
+    t = cfg.tunables
+    if not bool(getattr(t, "sleepecg_live_enabled", True)):
+        return None
+    loader = getattr(frame, "rr_loader", None)
+    start = getattr(frame, "night_start_unix", None)
+    ts = getattr(frame, "timestamp", None)
+    if loader is None or start is None or ts is None:
+        return None
+    try:
+        from sleepctl.ml.oss_sidecar import live_sleepecg
+        live = live_sleepecg()
+        if live is None:
+            return None
+        return live.predict(float(start), ts.timestamp(), loader,
+                            age=getattr(t, "user_age", None), gender=getattr(t, "user_sex", None))
+    except Exception:
+        return None
 
 
 def _get_stager():
