@@ -162,5 +162,6 @@ def test_configuring_hue_is_what_enables_the_ramp():
            / "dashboard" / "daemon" / "live_daemon.py").read_text()
     assert "set_dawn_light" in src, "nothing turns the dawn ramp on"
     i = src.index("def _refresh_hue")
-    assert "set_dawn_light" in src[i:i + 1800], \
+    j = src.find("\n    def ", i + 1)
+    assert "set_dawn_light" in src[i:j if j > 0 else None], \
         "the ramp must be enabled from the Hue config, not left to a default"

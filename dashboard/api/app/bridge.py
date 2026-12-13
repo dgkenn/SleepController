@@ -23,6 +23,8 @@ VALID_COMMANDS = {
     "induce_sleep", "start_nap", "end_session",
     # The alarm turned off entirely while it rings; the night goes on
     "alarm_off",
+    # Home/away (phone geofence): arrived home; dim the room for bed now
+    "arrived_home", "wind_down_now",
     # The whole smart-wake sequence now (bed vibration, room lights, therapy lamp)
     "wake_test",
     # Autopilot on/off ({"enabled": bool})

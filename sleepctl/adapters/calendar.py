@@ -284,6 +284,15 @@ def next_wake_time_from_events(events: List[IcsEvent], now: Optional[datetime] =
     return upcoming[0].start if upcoming else None
 
 
+def first_morning_event(events: List[IcsEvent], morning, before_hour: int = 12
+                        ) -> Optional[IcsEvent]:
+    """The first timed (not all-day) event on ``morning`` (a date) starting before
+    ``before_hour``: tomorrow's earliest commitment, which sets the alarm suggestion."""
+    cands = [e for e in events
+             if not e.all_day and e.start.date() == morning and e.start.hour < before_hour]
+    return min(cands, key=lambda e: e.start) if cands else None
+
+
 class IcsCalendarSource(CalendarSource):
     """OAuth-free calendar ingest from a read-only secret ICS URL.
 

@@ -38,6 +38,8 @@ LABELS = {
     "snoring": "Snoring (heard by the phone)", "noisy": "Noisy night (sudden sounds)",
     "low_daylight": "Little daylight that day",
     "late_workout": "Workout in the evening", "low_mood": "Low mood that day",
+    "humid_room": "Humid bedroom (60%+)", "dry_room": "Dry bedroom (30% or less)",
+    "breathing": "Wind-down breathing before bed",
 }
 #: A night the nightstand phone heard at least this many snores counts as a snoring night.
 SNORE_NIGHT_MIN = 20
@@ -177,6 +179,20 @@ def _sensed(conn, rows: List[dict]) -> None:
     workouts = _health_by_day(conn, "workout_minutes")
     late_workouts = _health_by_day(conn, "workout_minutes", from_hour=LATE_WORKOUT_HOUR)
     mood = _health_mean_by_day(conn, "state_of_mind")
+    breathed = set()
+    breathed_any = False
+    try:
+        for (ts,) in conn.execute("SELECT ts FROM events WHERE code = 'breathing_session'").fetchall():
+            d = datetime.fromisoformat(str(ts))
+            breathed.add((d - timedelta(hours=12)).date().isoformat())
+            breathed_any = True
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning.room_climate import DRY_RH, HUMID_RH, night_means
+        room = night_means(conn)
+    except Exception:
+        room, HUMID_RH, DRY_RH = {}, 60.0, 30.0
     for r in rows:
         h = heard.get(r["date"])
         r["snoring"] = None if h is None else int(h.get("snore", 0) >= SNORE_NIGHT_MIN)
@@ -194,6 +210,12 @@ def _sensed(conn, rows: List[dict]) -> None:
                              else int(late_workouts.get(r["date"], 0.0) >= 10.0))
         m = mood.get(r["date"])
         r["low_mood"] = None if m is None else int(m <= LOW_MOOD_VALENCE)
+        # wind-down breathing: judged once you have done it at least once
+        r["breathing"] = (None if not breathed_any
+                          else int(r["date"] in breathed))
+        h = (room.get(r["date"]) or {}).get("humidity")
+        r["humid_room"] = None if h is None else int(h >= HUMID_RH)
+        r["dry_room"] = None if h is None else int(h <= DRY_RH)
 
 
 def permutation_p(a: List[float], b: List[float], n: int = PERMUTATIONS,

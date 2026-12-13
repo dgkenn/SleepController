@@ -934,6 +934,19 @@ class LiveDashboardDaemon:
                                      else self.context.room_temp_est_f,
                                      night_type=self.context.night_type, sham=sham,
                                      late_warm_f=late)
+                # Your experiment's arm (learning.experiments): written INTO tonight's plan so
+                # the autopilot scores what was delivered.
+                try:
+                    from sleepctl.experiments import phase_offsets_for_tonight, tonight_params
+                    arm = tonight_params(self.repo, nd)
+                    new = phase_offsets_for_tonight(arm, cur.get("offsets"))
+                    if new is not None:
+                        cur["offsets"] = new
+                        cur["experiment"] = {"exp_id": arm["exp_id"], "arm": arm["arm"]}
+                        autopilot._kv_set(self.repo.conn, autopilot.KV_PLAN, cur)
+                        self._log(f"experiment: tonight is arm {arm['arm']} ({arm['label']})")
+                except Exception as exc:
+                    self._skip("experiment arm", exc)
                 autopilot.record_plan_history(self.repo.conn, cur)
                 self._log(f"autopilot: tonight {cur['offsets']} ({cur['why']})")
             offsets = dict(cur.get("offsets") or {}) or None
@@ -1829,6 +1842,16 @@ class LiveDashboardDaemon:
                     cs.apply_clear_wake(self)
                     self.cycle.controller.wake_vibration_power = self._armed_wake_power
                     self._persist_wake()
+                elif t == "arrived_home":
+                    # Home in the evening: the wind-down (if it is due) waits a few minutes for
+                    # the lights you switch on, then dims them; away mode, if presence set it,
+                    # is lifted by its own away_off command.
+                    self._wind_down_not_before = datetime.now() + timedelta(minutes=3)
+                    self._log("presence: home")
+                elif t == "wind_down_now":
+                    drv = self.hue_driver
+                    if drv is not None and drv.targets:
+                        self._hue_async(lambda: drv.wind_down(self.WIND_DOWN_FADE_S), "wind-down")
                 elif t == "alarm_off":
                     # "Alarm off" from the Watch / phone while it rings: the bed's vibration,
                     # the phone alarm and the wake lights all stop and STAY off, and the night
@@ -2139,7 +2162,16 @@ class LiveDashboardDaemon:
         falls back to the forecast). The idle-water estimate is not the Pod's room sensor and is
         left as it is."""
         from sleepctl.learning import room_comfort as rc
-        # A real room sensor (a Hue motion sensor's thermometer) comes first, as it is.
+        # The home's own thermostat / sensor (HomeKit via the phone, learning.room_climate)
+        # first, then a Hue motion sensor's thermometer: real room sensors, as they are.
+        try:
+            from sleepctl.learning import room_climate
+            hk = room_climate.latest(self.repo.conn)
+            if hk and hk.get("temp_f") is not None:
+                return {"f": float(hk["temp_f"]), "source": hk.get("source") or "homekit",
+                        "age_min": hk.get("age_min"), "humidity": hk.get("humidity")}
+        except Exception as exc:
+            self._skip("home room sensor", exc)
         hue = self._hue_room_reading()
         if hue is not None:
             return hue
@@ -3521,6 +3553,11 @@ class LiveDashboardDaemon:
             services.update_live_activity(self.repo)
         except Exception as exc:
             self._skip("live activity", exc)
+        try:
+            from app import services
+            services.check_presence_automation(self.repo)
+        except Exception as exc:
+            self._skip("presence automation", exc)
 
     def _refresh_hue(self) -> None:
         """(Re)build the Hue dawn driver from the stored config; toggle the orchestrator's light
@@ -4863,6 +4900,27 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._log(f"evening lights skipped: {exc}")
 
+    def _log_new_awakenings(self, frame) -> None:
+        """Each awakening the controller saw (with its cause) goes to the event log, so the
+        morning "why" card (learning.morning) can read it after the session is reset."""
+        try:
+            wc = getattr(self.cycle.controller, "wake_causes", None) or []
+            last = getattr(self, "_wake_cause_last_ts", None)
+            for w in wc:
+                ts = str(w.get("ts") or "")
+                if not ts or (last is not None and ts <= last):
+                    continue
+                bed = getattr(frame, "bed_temp_f", None) if frame is not None else None
+                self._emit_event("sleep", "info", "awakening",
+                                 f"awakening ({w.get('cause') or 'unexplained'})",
+                                 {"at": ts, "cause": w.get("cause") or "unexplained",
+                                  "bed_f": round(float(bed), 1) if isinstance(bed, (int, float)) else None,
+                                  "target_f": getattr(self.cycle.controller, "_last_target_f", None)})
+                last = ts
+            self._wake_cause_last_ts = last
+        except Exception as exc:
+            self._skip("awakening log", exc)
+
     def _bedtime_lights_out(self) -> None:
         """"Going to sleep": fade the room lights off over a minute, and switch the wake lamp
         off (a plug left on from the evening). Hue setting ``lights_out`` (default on)."""
@@ -4889,12 +4947,22 @@ class LiveDashboardDaemon:
         if w:
             s = str(w)
             return s[11:16] if "T" in s else s[:5]
+        usual = None
         try:
             from sleepctl.learning.habitual_wake import usual_wake
             morning = (now + timedelta(days=1)).date() if now.hour >= 12 else now.date()
-            return usual_wake(self.repo.conn, morning, now)
+            usual = usual_wake(self.repo.conn, morning, now)
         except Exception:
-            return None
+            usual = None
+        # an early meeting tomorrow moves tonight's wind-down with it
+        try:
+            from app import services as _svc
+            cal = _svc.calendar_morning(self.repo, now, usual_wake=usual)
+            if cal and cal.get("earlier_than_usual"):
+                return cal["suggested_wake"]
+        except Exception:
+            pass
+        return usual
 
     def _maybe_wind_down(self, decision, now) -> None:
         """An hour before tonight's in-bed time (from the sleep audit: the alarm, your need, the
@@ -4931,6 +4999,17 @@ class LiveDashboardDaemon:
             self._wind_plan = plan
         at = plan[2]
         if at is None or not (at <= now <= at + timedelta(hours=3)):
+            return
+        # Not home yet: wait (it fires when you are back, within the window), and just after
+        # arriving give the lights a few minutes to be switched on.
+        try:
+            from app import services as _svc
+            if _svc.presence_state(self.repo).get("at_home") is False:
+                return
+        except Exception:
+            pass
+        nb = getattr(self, "_wind_down_not_before", None)
+        if nb is not None and now < nb:
             return
         self._mark_wake_once("wind_down", evening)
         drv = self.hue_driver
@@ -5234,6 +5313,7 @@ class LiveDashboardDaemon:
             decision = self.cycle.decide(frame, self.context, now)
             if self._session_running():
                 self._last_session_seen_at = now
+            self._log_new_awakenings(frame)
             self._maybe_replan_nap()
             self._maybe_log_onset()
             if self.mode == "manual" and self.manual_target_f is not None:

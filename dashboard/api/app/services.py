@@ -3457,6 +3457,40 @@ def calendar_refresh(repo) -> dict:
     }
 
 
+CALENDAR_PREP_MIN = 75      # from waking to the first commitment (get ready + get there)
+
+
+def calendar_morning(repo, now: datetime | None = None, usual_wake: str | None = None) -> dict | None:
+    """Tomorrow morning's first commitment from the calendar feed (the cached fetch; no network
+    hit) and the wake it implies: ``{"first", "title", "suggested_wake", "earlier_than_usual"}``,
+    or None (no feed, or nothing before noon). Times are local HH:MM."""
+    from sleepctl.adapters.calendar import first_morning_event
+    try:
+        src = _get_ics_source(repo)
+        if src is None:
+            return None
+        events = src.refresh(force=False)
+    except Exception:
+        return None
+    now = now or datetime.now()
+    morning = (now + timedelta(days=1)).date() if now.hour >= 12 else now.date()
+    ev = first_morning_event(events, morning)
+    if ev is None:
+        return None
+    start = ev.start.replace(tzinfo=None) if ev.start.tzinfo is None else \
+        ev.start.astimezone().replace(tzinfo=None)
+    wake = start - timedelta(minutes=CALENDAR_PREP_MIN)
+    earlier = True
+    if usual_wake:
+        try:
+            hh, mm = (int(x) for x in usual_wake[:5].split(":"))
+            earlier = wake.hour * 60 + wake.minute < hh * 60 + mm
+        except Exception:
+            earlier = True
+    return {"first": start.strftime("%H:%M"), "title": (ev.summary or "")[:60],
+            "suggested_wake": wake.strftime("%H:%M"), "earlier_than_usual": earlier}
+
+
 def calendar_events_view(repo) -> dict:
     """Upcoming parsed events from the last (cached) fetch, without forcing a network hit."""
     from sleepctl.adapters.calendar import next_wake_time_from_events, upcoming_events
@@ -4091,6 +4125,7 @@ _REPORT_HOURS = (5, 13)                                 # local hours a morning 
 _REMOTE_DOWN_SINCE_KEY = "remote_access_down_since"     # settings_kv -> ISO ts first seen down
 _REMOTE_DOWN_SENT_KEY = "remote_access_down_push_date"  # settings_kv -> local date pushed
 _REMOTE_DOWN_GRACE_S = 30 * 60
+_ILLNESS_SENT_KEY = "illness_watch_push_date"
 _REMOTE_PUSH_HOURS = (8, 22)
 
 
@@ -4134,6 +4169,19 @@ def check_daytime_alerts(repo, now: datetime | None = None) -> list[str]:
                            None)
         except Exception:
             pass
+
+    # 1b. The illness watch (learning.morning.readiness): once a day, in the morning.
+    try:
+        if 6 <= local.hour < 12 and _kv_get_json(repo, _ILLNESS_SENT_KEY) != local.date().isoformat():
+            from sleepctl.learning import morning
+            r = morning.readiness(repo.conn, local.date())
+            if r.get("illness_watch"):
+                _kv_set_json(repo, _ILLNESS_SENT_KEY, local.date().isoformat())
+                _phone_push(repo, "Take it easy today", r.get("illness_text") or "",
+                            tag="sleepctl-illness", level="active")
+                pushed.append("illness_watch")
+    except Exception:
+        pass
 
     # 2. Remote access (Tailscale funnel) down for 30+ minutes: one push a day, daytime only.
     # It never affects sleep control, so it waits for waking hours and never breaks Focus.
@@ -4270,6 +4318,150 @@ def _health_today(repo, metric: str, now: datetime) -> tuple[float, str | None]:
     return total, (latest.strftime("%H:%M") if latest else None)
 
 
+# ================================================================================
+# Home / away (the phone's geofence, or the Watch / phone reaching the box at home):
+# arriving home in the evening lets the wind-down fire on the lights you switch on, and a
+# night away (not home by 21:00-03:00 for 2+ h, or leaving on a planned trip day) turns the bed's
+# away mode on, off again when you are back. docs/HOME_AWAY.md.
+# ================================================================================
+_PRESENCE_KEY = "presence"
+AWAY_AFTER_H = 2.0
+
+
+def presence_state(repo) -> dict:
+    return _kv_get_json(repo, _PRESENCE_KEY) or {}
+
+
+def presence_update(repo, at_home: bool, source: str = "phone", now: datetime | None = None) -> dict:
+    now = now or datetime.now()
+    prev = presence_state(repo)
+    changed = prev.get("at_home") is None or bool(prev.get("at_home")) != bool(at_home)
+    st = dict(prev)
+    st.update({"at_home": bool(at_home), "source": str(source)[:20],
+               "seen": now.isoformat(timespec="seconds")})
+    if changed:
+        st["since"] = now.isoformat(timespec="seconds")
+    actions: list[str] = []
+    if changed and at_home:
+        bridge.enqueue_command(repo.conn, "arrived_home", {"source": source})
+        actions.append("arrived_home")
+        if st.pop("auto_away", False):
+            bridge.enqueue_command(repo.conn, "away_off", {"source": "presence"})
+            actions.append("away_off")
+    elif changed and not at_home:
+        # leaving on the departure day of a saved travel plan: away mode now
+        try:
+            from sleepctl.learning import shift_plan
+            p = shift_plan.active(repo.conn) or {}
+            dep = next((d for d in p.get("days") or [] if d.get("phase") == "travel"), None)
+            if dep and dep.get("date") == now.date().isoformat() and not st.get("auto_away"):
+                bridge.enqueue_command(repo.conn, "away_on", {"source": "presence"})
+                st["auto_away"] = True
+                actions.append("away_on (trip)")
+        except Exception:
+            pass
+    _kv_set_json(repo, _PRESENCE_KEY, st)
+    if actions:
+        try:
+            repo.log_event("presence", "info", "presence_change",
+                           f"{'home' if at_home else 'away'} ({source}): {', '.join(actions)}",
+                           {"at_home": at_home, "actions": actions})
+        except Exception:
+            pass
+    return {"at_home": bool(at_home), "changed": changed, "actions": actions}
+
+
+def check_presence_automation(repo, now: datetime | None = None) -> str | None:
+    """Away mode for a night you are not home: not home for 2+ h during 21:00-03:00 and no
+    session running. Called every daemon tick; returns what it did."""
+    now = now or datetime.now()
+    st = presence_state(repo)
+    if st.get("auto_away"):
+        # someone is in the bed after all (a geofence that missed the way home): undo it
+        try:
+            rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+            if (rt.get("extra") or {}).get("bed_presence"):
+                bridge.enqueue_command(repo.conn, "away_off", {"source": "presence"})
+                st.update({"auto_away": False, "at_home": True,
+                           "since": now.isoformat(timespec="seconds"), "source": "bed"})
+                _kv_set_json(repo, _PRESENCE_KEY, st)
+                repo.log_event("presence", "info", "auto_away_undone",
+                               "someone is in bed: away mode off", None)
+                return "away_off"
+        except Exception:
+            pass
+        return None
+    if not st or st.get("at_home") is not False:
+        return None
+    if not (now.hour >= 21 or now.hour < 3):
+        return None
+    try:
+        since = datetime.fromisoformat(st["since"])
+    except Exception:
+        return None
+    if (now - since).total_seconds() < AWAY_AFTER_H * 3600:
+        return None
+    try:
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        extra = rt.get("extra") or {}
+        if extra.get("away") or str(rt.get("state") or "").lower() in _LA_PHASES:
+            return None
+    except Exception:
+        return None
+    bridge.enqueue_command(repo.conn, "away_on", {"source": "presence"})
+    st["auto_away"] = True
+    _kv_set_json(repo, _PRESENCE_KEY, st)
+    try:
+        repo.log_event("presence", "info", "auto_away",
+                       "not home tonight: away mode on until you are back", None)
+    except Exception:
+        pass
+    return "away_on"
+
+
+def morning_card(repo, audit: dict | None = None, now: datetime | None = None) -> dict:
+    """{"why": ..., "readiness": ...} for the most recent night (learning.morning)."""
+    from sleepctl.learning import morning
+    now = now or datetime.now()
+    out: dict = {}
+    nights = repo.recent_nights(1)
+    night = nights[-1] if nights else None
+    extra = {}
+    try:
+        extra = (bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+                 .get("extra") or {})
+    except Exception:
+        pass
+    rev = extra.get("comfort_revealed") or {}
+    cool = None
+    if isinstance(rev.get("neutral_f"), (int, float)):
+        cool = float(rev["neutral_f"]) - 2.0
+    else:
+        try:
+            cool = (repo.get_comfort_profile() or {}).get("cool_edge_f")
+        except Exception:
+            cool = None
+    note = None
+    try:
+        n, prev = rev.get("neutral_f"), rev.get("prev_neutral_f")
+        if isinstance(n, (int, float)) and isinstance(prev, (int, float)) and abs(n - prev) >= 0.5:
+            note = f"your usual temperature moves to {float(n):.0f}°F"
+    except Exception:
+        note = None
+    if night is not None:
+        try:
+            out["why"] = morning.why(repo.conn, str(night.date), extra.get("autopilot"), note, cool)
+        except Exception:
+            out["why"] = None
+    debt = (audit or {}).get("debt_h")
+    sleep_h = (night.total_sleep_min / 60.0) if night is not None and night.total_sleep_min else None
+    try:
+        out["readiness"] = morning.readiness(repo.conn, now.date(), debt_h=debt, sleep_h=sleep_h)
+    except Exception:
+        out["readiness"] = None
+    return out
+
+
 def watch_today(repo, audit: dict | None = None, now: datetime | None = None) -> dict:
     now = now or datetime.now()
     out: dict = {"generated": now.replace(microsecond=0).isoformat()}
@@ -4281,6 +4473,8 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
     except Exception:
         pass
     t = (audit or {}).get("tonight") or {}
+    if (audit or {}).get("calendar"):
+        out["calendar"] = audit["calendar"]
     if t:
         out["tonight"] = {k: t.get(k) for k in ("in_bed_by", "asleep_by", "lights_down_by", "wake")}
         out["wake_is_usual"] = bool(t.get("wake_is_usual"))
@@ -4307,6 +4501,33 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
                                  "deep_min": ln.get("deep_min"), "rem_min": ln.get("rem_min")}
     except Exception:
         pass
+    # your experiment's arm tonight (learning.experiments): a caffeine cutoff or an earlier bed
+    try:
+        from sleepctl.experiments import tonight_params
+        arm = tonight_params(repo, (now - timedelta(hours=6)).date().isoformat())
+        if arm and arm.get("arm") in ("a", "b"):
+            prm = arm.get("params") or {}
+            out["experiment"] = {"title": arm.get("name"), "arm": arm["arm"].upper(),
+                                 "label": arm.get("label")}
+            if prm.get("caffeine_cutoff"):
+                out["caffeine_cutoff"] = prm["caffeine_cutoff"]
+            shift = int(prm.get("bedtime_shift_min") or 0)
+            if shift and (out.get("tonight") or {}).get("in_bed_by"):
+                hh, mm = (int(x) for x in out["tonight"]["in_bed_by"].split(":"))
+                m = (hh * 60 + mm + shift) % 1440
+                out["tonight"]["in_bed_by"] = f"{m // 60:02d}:{m % 60:02d}"
+                if out["tonight"].get("lights_down_by"):
+                    m2 = (m - 60) % 1440
+                    out["tonight"]["lights_down_by"] = f"{m2 // 60:02d}:{m2 % 60:02d}"
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning import room_climate
+        rc = room_climate.latest(repo.conn, max_age_min=120)
+        if rc:
+            out["room"] = {"temp_f": rc.get("temp_f"), "humidity": rc.get("humidity")}
+    except Exception:
+        pass
     caf, caf_last = _health_today(repo, "dietary_caffeine", now)
     out["caffeine_mg"] = round(caf)
     out["caffeine_last"] = caf_last
@@ -4321,6 +4542,16 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
         if m:
             out["body_clock"] = {"dlmo": m.get("dlmo_clock"), "cbtmin": m.get("cbtmin_clock"),
                                  "natural_wake": m.get("natural_wake_clock")}
+    except Exception:
+        pass
+    try:
+        mc = morning_card(repo, audit, now)
+        if mc.get("why"):
+            out["why"] = mc["why"].get("sentence")
+        r = mc.get("readiness") or {}
+        if r:
+            out["readiness"] = {k: r.get(k) for k in ("score", "call", "advice", "reasons",
+                                                      "illness_watch", "illness_text")}
     except Exception:
         pass
     try:

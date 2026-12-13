@@ -262,6 +262,42 @@ def apply_experiment_arm(repo, date: str, profile):
     return (replace(profile, **knobs) if knobs else profile), info
 
 
+def tonight_params(repo, date: str) -> Optional[dict]:
+    """Tonight's arm of the active experiment with its params (for arms the BED does not apply
+    through the setpoint profile: autopilot phase deltas, a caffeine cutoff, a bedtime shift).
+    ``{"exp_id", "name", "arm": "a"|"b"|"washout", "label", "params"}`` or None."""
+    active = list_experiments(repo, status="active")
+    if not active:
+        return None
+    exp = active[0]
+    arm = assign_arm(repo, exp["id"], date)
+    if arm is None:
+        return None
+    spec = exp["arm_a"] if arm == "a" else exp["arm_b"] if arm == "b" else {}
+    return {"exp_id": exp["id"], "name": exp.get("name"), "arm": arm,
+            "label": (spec or {}).get("label"), "params": (spec or {}).get("params") or {}}
+
+
+#: Arm params that move one phase of the autopilot curve (learning.autopilot), in °F.
+PHASE_DELTA_PARAMS = {"phase_early_delta_f": "early", "phase_middle_delta_f": "middle",
+                      "phase_late_delta_f": "late"}
+
+
+def phase_offsets_for_tonight(arm: Optional[dict], offsets: Optional[dict]) -> Optional[dict]:
+    """Tonight's autopilot offsets with the arm's phase deltas applied, or None when the arm
+    moves no phase (washout, no experiment, or a non-thermal experiment)."""
+    if not arm or arm.get("arm") not in ("a", "b"):
+        return None
+    prm = arm.get("params") or {}
+    deltas = {ph: float(prm[k]) for k, ph in PHASE_DELTA_PARAMS.items() if prm.get(k)}
+    if not deltas:
+        return None
+    out = dict(offsets or {"early": 0.0, "middle": 0.0, "late": 0.0})
+    for ph, d in deltas.items():
+        out[ph] = round(float(out.get(ph, 0.0)) + d, 2)
+    return out
+
+
 def stop_experiment(repo, exp_id: int, complete: bool = True) -> Optional[dict]:
     exp = get_experiment(repo, exp_id)
     if not exp:

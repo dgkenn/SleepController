@@ -264,3 +264,22 @@ def test_hue_lights_out_fades_with_bridge_transition(monkeypatch):
     drv = hue.HueDawnDriver("10.0.0.2", "t", ["3"], kind="group")
     assert drv.lights_out(60.0)
     assert sent == [{"on": False, "transitiontime": 600}]
+
+
+def test_wind_down_waits_until_you_are_home(monkeypatch):
+    d = _daemon(monkeypatch)
+    from sleepctl.learning import schedule_audit
+    from app import services
+    monkeypatch.setattr(schedule_audit, "audit", lambda conn, wake_time=None, wake_is_usual=False, latency_fallback_min=None: {
+        "tonight": {"lights_down_by": "21:30", "in_bed_by": "22:30"}})
+    d.wake = {"wake_time": "06:30"}
+    state = {"at_home": False}
+    monkeypatch.setattr(services, "presence_state", lambda repo: state)
+    d._hue_evening(_dec(ControllerState.IDLE), None, datetime(2026, 12, 3, 21, 40))
+    assert d.hue_driver.calls == []                         # out: wait
+    state["at_home"] = True
+    d._wind_down_not_before = datetime(2026, 12, 3, 22, 13)  # arrived 22:10
+    d._hue_evening(_dec(ControllerState.IDLE), None, datetime(2026, 12, 3, 22, 11))
+    assert d.hue_driver.calls == []                         # lights being switched on
+    d._hue_evening(_dec(ControllerState.IDLE), None, datetime(2026, 12, 3, 22, 14))
+    assert d.hue_driver.calls == [("wind_down", d.WIND_DOWN_FADE_S)]

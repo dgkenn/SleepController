@@ -60,6 +60,40 @@ TEMPLATES = {
         "arm_a": {"label": "variable bedtime", "params": {"anchor_bedtime": False}},
         "arm_b": {"label": "fixed anchor bedtime", "params": {"anchor_bedtime": True}},
     },
+    # Yours to run from the app (docs/WELLNESS.md). Habit arms are followed by you; the Watch
+    # and the phone show tonight's arm and move the caffeine cutoff / bedtime with it.
+    "caffeine_cutoff": {
+        "name": "Caffeine cutoff: noon vs 2 pm",
+        "hypothesis": "Stopping caffeine at noon instead of 2 pm means fewer awakenings.",
+        "variable": "caffeine_cutoff",
+        "metric": "wake_events",
+        "arm_a": {"label": "last caffeine by 14:00", "params": {"caffeine_cutoff": "14:00"}},
+        "arm_b": {"label": "last caffeine by 12:00", "params": {"caffeine_cutoff": "12:00"}},
+    },
+    "cooler_middle": {
+        "name": "A cooler middle of the night",
+        "hypothesis": "The middle of the night 1.5°F cooler means fewer awakenings.",
+        "variable": "phase_middle",
+        "metric": "wake_events",
+        "arm_a": {"label": "your usual curve", "params": {"phase_middle_delta_f": 0.0}},
+        "arm_b": {"label": "middle 1.5°F cooler", "params": {"phase_middle_delta_f": -1.5}},
+    },
+    "warmer_late": {
+        "name": "Warmer toward morning",
+        "hypothesis": "The last 3 hours 1.5°F warmer means fewer early-morning awakenings.",
+        "variable": "phase_late",
+        "metric": "wake_events",
+        "arm_a": {"label": "your usual curve", "params": {"phase_late_delta_f": 0.0}},
+        "arm_b": {"label": "last 3 h 1.5°F warmer", "params": {"phase_late_delta_f": 1.5}},
+    },
+    "earlier_bedtime": {
+        "name": "In bed 30 minutes earlier",
+        "hypothesis": "Going to bed 30 min earlier adds sleep rather than time awake.",
+        "variable": "bedtime_shift",
+        "metric": "total_sleep_min",
+        "arm_a": {"label": "your planned bedtime", "params": {"bedtime_shift_min": 0}},
+        "arm_b": {"label": "30 min earlier", "params": {"bedtime_shift_min": -30}},
+    },
 }
 
 

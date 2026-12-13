@@ -735,16 +735,16 @@ function Ensure-OssSidecar {
     # ~350 MB once. A failed build is retried at most every 12 hours.
     $venv = Join-Path $run "venv-oss"
     $vpy = Join-Path $venv "Scripts\python.exe"
-    $depMarker = Join-Path $run "oss-sidecar.ok"
+    $depMarker = Join-Path $run "oss-sidecar2.ok"     # 2: + pythermalcomfort
     if ((Test-Path $depMarker) -and (Test-Path $vpy)) { return }
     $tried = Join-Path $run "oss-sidecar.tried"
     if ((Test-Path $tried) -and (((Get-Date) - (Get-Item $tried).LastWriteTime).TotalHours -lt 12)) { return }
     Set-Content -Path $tried -Value "tried" -Encoding ASCII
-    Log "building the open-source model sidecar (.run\venv-oss: sleepecg, circadian; one-time)"
+    Log "building the open-source model sidecar (.run\venv-oss: sleepecg, circadian, pythermalcomfort; one-time)"
     if (-not (Test-Path $vpy)) { & $py -m venv $venv 2>&1 | Out-Null }
     if (-not (Test-Path $vpy)) { Log "WARN: could not create .run\venv-oss; retry in 12 h"; return }
-    & $vpy -m pip install --quiet --disable-pip-version-check sleepecg circadian 2>&1 | Out-Null
-    & $vpy -c "import sleepecg, circadian" 2>$null
+    & $vpy -m pip install --quiet --disable-pip-version-check sleepecg circadian pythermalcomfort 2>&1 | Out-Null
+    & $vpy -c "import sleepecg, circadian, pythermalcomfort" 2>$null
     if ($LASTEXITCODE -eq 0) {
         Set-Content -Path $depMarker -Value "ok" -Encoding ASCII
         Log "open-source model sidecar ready"

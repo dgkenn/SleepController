@@ -45,3 +45,46 @@ def test_alarm_off_endpoint_queues_the_command(auth_client):
         assert row[0] == "alarm_off"
     finally:
         repo.close()
+
+
+def test_morning_endpoint(auth_client):
+    r = auth_client.get("/morning")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert "readiness" in d
+    assert d["readiness"] is None or d["readiness"]["call"] in ("Ready", "Normal day", "Easy day")
+
+
+def test_calendar_morning_moves_the_plan(monkeypatch, auth_client):
+    from sleepctl.adapters.calendar import IcsEvent
+
+    class Src:
+        def refresh(self, force=False):
+            tomorrow = (datetime.now() + timedelta(days=1)).date()
+            return [IcsEvent(start=datetime.combine(tomorrow, datetime.min.time()).replace(hour=7),
+                             summary="Early flight")]
+    monkeypatch.setattr(services, "_get_ics_source", lambda repo: Src())
+    repo = get_repo()
+    try:
+        cal = services.calendar_morning(repo, now=datetime.now().replace(hour=20),
+                                        usual_wake="07:30")
+    finally:
+        repo.close()
+    assert cal["first"] == "07:00" and cal["suggested_wake"] == "05:45"
+    assert cal["earlier_than_usual"] and cal["title"] == "Early flight"
+
+
+def test_experiment_from_template_shows_tonights_arm(auth_client):
+    from sleepctl.experiment_templates import template
+    for e in auth_client.get("/experiments").json().get("experiments", []):
+        if e.get("status") == "active":
+            auth_client.post(f"/experiments/{e['id']}/stop")
+    spec = template("caffeine_cutoff")
+    spec["washout_nights"] = 0
+    r = auth_client.post("/experiments", json=spec)
+    assert r.status_code == 200, r.text
+    eid = r.json()["id"]
+    d = auth_client.get("/watch/today").json()
+    assert d["experiment"]["arm"] in ("A", "B")
+    assert d["caffeine_cutoff"] in ("12:00", "14:00")
+    auth_client.post(f"/experiments/{eid}/stop")

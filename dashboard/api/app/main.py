@@ -584,8 +584,93 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
             wake = usual_wake(repo.conn, morning, now)
         except Exception:
             wake = None
-    return schedule_audit.audit(repo.conn, wake_time=wake, wake_is_usual=usual and bool(wake),
-                                latency_fallback_min=_plan_onset_latency(repo))
+    # An early first commitment in the calendar tomorrow (before the usual wake) moves the
+    # plan: bedtime, wind-down and the caffeine cutoff follow it. It does not arm an alarm.
+    cal = None
+    if usual:
+        try:
+            cal = services.calendar_morning(repo, usual_wake=wake)
+        except Exception:
+            cal = None
+        if cal and cal.get("earlier_than_usual"):
+            wake, usual = cal["suggested_wake"], False
+    out = schedule_audit.audit(repo.conn, wake_time=wake, wake_is_usual=usual and bool(wake),
+                               latency_fallback_min=_plan_onset_latency(repo))
+    if cal:
+        out["calendar"] = cal
+    return out
+
+
+class PresenceBody(BaseModel):
+    at_home: bool
+    source: str = Field(default="phone", max_length=20)
+
+
+@app.post("/presence")
+def presence(body: PresenceBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """Home / away from the phone's geofence (or the Watch reaching the box at home). Arriving
+    lets the evening wind-down fire on your lights; a night away turns away mode on."""
+    return services.presence_update(repo, body.at_home, body.source)
+
+
+@app.get("/presence")
+def presence_get(repo=Depends(repo_dep), user: str = AuthDep):
+    return services.presence_state(repo)
+
+
+class RoomClimateBody(BaseModel):
+    temp_f: float | None = Field(default=None, ge=40, le=100, allow_inf_nan=False)
+    humidity: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    source: str = Field(default="homekit", max_length=20)
+
+
+@app.post("/room/climate")
+def room_climate_post(body: RoomClimateBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """The bedroom's temperature / humidity from the home's thermostat or sensor (HomeKit, sent
+    by the iPhone app). The temperature becomes the bed's room reading."""
+    from sleepctl.learning import room_climate
+    try:
+        return room_climate.record(repo.conn, body.temp_f, body.humidity, body.source)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/room/climate")
+def room_climate_get(repo=Depends(repo_dep), user: str = AuthDep):
+    """The latest reading and how a sleeper would feel in it (Yan 2022 sleep model)."""
+    from sleepctl.learning import room_climate
+    cur = room_climate.latest(repo.conn, max_age_min=120)
+    feel = None
+    if cur and cur.get("temp_f") is not None and cur.get("humidity") is not None:
+        feel = room_climate.sleep_feel(cur["temp_f"], cur["humidity"])
+    return {"latest": cur, "feel": feel}
+
+
+class BreathingBody(BaseModel):
+    minutes: float = Field(..., ge=0.5, le=60, allow_inf_nan=False)
+    rate_bpm: float = Field(default=6.0, ge=3, le=12, allow_inf_nan=False)
+    hr_start: float | None = Field(default=None, ge=25, le=220, allow_inf_nan=False)
+    hr_end: float | None = Field(default=None, ge=25, le=220, allow_inf_nan=False)
+
+
+@app.post("/breathing")
+def breathing_session(body: BreathingBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """A wind-down breathing session from the Watch (6 breaths a minute). Logged, so the
+    disruptor analysis compares nights with and without one."""
+    data = body.model_dump()
+    repo.log_event("wellness", "info", "breathing_session",
+                   f"breathing {body.minutes:.0f} min at {body.rate_bpm:g}/min", data)
+    return {"ok": True}
+
+
+@app.get("/morning")
+def morning_view(repo=Depends(repo_dep), user: str = AuthDep):
+    """Why last night went the way it did, and today's readiness (+ the illness watch)."""
+    try:
+        audit = sleep_audit(repo=repo, user=user)
+    except Exception:
+        audit = None
+    return services.morning_card(repo, audit)
 
 
 @app.get("/watch/today")

@@ -8,6 +8,7 @@ not be forced onto. Standard library + those packages only; no ``sleepctl`` impo
 Protocol: one JSON object on stdin ``{"cmd": ..., ...}``, one JSON object on stdout.
 
   ping       -> {"ok": true, "versions": {...}}
+  sleep_comfort {"temp_c", "rh", "clo", "quilt_cm"} -> {"ok", "sensation", "skin_c", "set_c"}
   sleepecg   {"beats": [seconds since start...], "start_clock": "HH:MM:SS",
               "age": int|null, "gender": 0|1|null, "classifier": "wrn-gru-mesa"}
              -> {"ok": true, "epoch_s": 30, "classes": ["wake","rem","nrem"], "probs": [[...]...]}
@@ -29,7 +30,7 @@ import warnings
 
 def _ping(_req):
     out = {}
-    for mod in ("sleepecg", "circadian", "numpy", "scipy"):
+    for mod in ("sleepecg", "circadian", "pythermalcomfort", "numpy", "scipy"):
         try:
             m = __import__(mod)
             out[mod] = getattr(m, "__version__", "?")
@@ -96,7 +97,22 @@ def _circadian(req):
             "dlmo_h": [round(x - off, 3) for x in dlmo]}
 
 
-CMDS = {"ping": _ping, "sleepecg": _sleepecg, "circadian": _circadian}
+def _sleep_comfort(req):
+    """Yan et al. 2022 two-node sleep model (pythermalcomfort): an hour under a duvet in this
+    room -> thermal sensation and skin temperature at the end of it."""
+    from pythermalcomfort.models import two_nodes_gagge_sleep
+
+    n = 60
+    t = float(req["temp_c"])
+    r = two_nodes_gagge_sleep(tdb=[t] * n, tr=[t] * n, v=[float(req.get("v", 0.1))] * n,
+                              rh=[float(req["rh"])] * n, clo=[float(req.get("clo", 0.4))] * n,
+                              thickness_quilt=[float(req.get("quilt_cm", 3.0))] * n)
+    return {"ok": True, "sensation": round(float(r.t_sens[-1]), 2),
+            "skin_c": round(float(r.t_skin[-1]), 2), "set_c": round(float(r.set[-1]), 2)}
+
+
+CMDS = {"ping": _ping, "sleepecg": _sleepecg, "circadian": _circadian,
+        "sleep_comfort": _sleep_comfort}
 
 
 def main() -> int:
