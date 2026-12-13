@@ -12,9 +12,12 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
   the right folder; change targets/settings/entitlements/Info.plist keys in `project.yml`.
 - **Never commit `Info.plist` or `.entitlements` files** — XcodeGen writes them from
   `project.yml` (git-ignored).
-- **Never add a capability a free Apple ID can't sign**: no Push Notifications/APNs, iCloud,
-  In-App Purchase, Sign in with Apple, Associated Domains, Time Sensitive/Critical alerts
-  entitlements. Allowed: HealthKit (+ background delivery), Background Modes, App Groups.
+- **`project.yml` holds only capabilities a free Apple ID can sign** (the Sideloadly IPA must keep
+  working): HealthKit (+ background delivery), Background Modes, App Groups. Paid-only ones go in
+  `scripts/testflight.sh`, added to the generated entitlements at signing: today Push
+  (`aps-environment`) and Time Sensitive. Never add iCloud, In-App Purchase, Sign in with Apple,
+  Associated Domains or Critical Alerts. Code that uses a paid-only capability must degrade
+  quietly without it (e.g. `RemotePush`: a sideloaded build just fails to register).
 - **Never put secrets, tokens, the owner's Apple ID, emails, IPs other than the documented
   default, or the funnel hostname in code.** The repo is PUBLIC. Users type addresses and
   sign in at runtime; the token lives in the Keychain/App Group.
@@ -64,6 +67,7 @@ ios/
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
+    RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
     HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery)
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
@@ -83,6 +87,7 @@ ios/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?"; launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
+    WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     Assets.xcassets           Watch icon
   Tests/
     DialTests.swift           dial/level/°F agreement with the box; JSON decoding with missing fields

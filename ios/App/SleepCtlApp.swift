@@ -17,6 +17,7 @@ struct SleepCtlApp: App {
             case .active:
                 model.startPolling()
                 Task { await HealthSync.shared.sync() }
+                Task { await RemotePush.upload() }
             case .background:
                 model.stopPolling()
                 BackgroundRefresh.schedule()
@@ -37,6 +38,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if HealthSync.shared.available {
             HealthSync.shared.enableBackgroundDelivery()
         }
+        RemotePush.register()
         return true
+    }
+
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        RemotePush.didRegister(deviceToken)
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // Expected on a sideloaded build (no push entitlement). Local alarms still work.
     }
 }

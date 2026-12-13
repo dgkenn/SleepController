@@ -175,6 +175,12 @@ public final class APIClient: @unchecked Sendable {
         try await request("POST", "/nightstand/ingest", json: ["events": events])
     }
 
+    /// This phone's Apple push token (`POST /push/apns/register`), so the box's alerts arrive
+    /// as notifications. `env` is "production" (TestFlight/App Store) or "development".
+    public func registerPush(token: String, env: String) async throws {
+        try await request("POST", "/push/apns/register", json: ["token": token, "env": env])
+    }
+
     /// The morning check-in (`POST /checkin`), rested on the box's 0-10 scale.
     public func checkin(rested: Double) async throws {
         try await request("POST", "/checkin", json: ["rested": max(0, min(10, rested))])

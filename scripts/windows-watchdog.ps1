@@ -708,6 +708,25 @@ function Ensure-WakePlugDeps {
     else { Log "WARN: 'tinytuya' not importable yet; the wake-light plug will retry next cycle" }
 }
 
+function Ensure-Http2 {
+    # Apple push (dashboard/api/app/apns.py) needs HTTP/2: httpx + h2. Same marker pattern as
+    # onnxruntime (a failed install retries at most every 6 hours). The API imports it lazily at
+    # send time, so no restart is needed once it lands.
+    $depMarker = Join-Path $run "http2-deps.ok"
+    if (Test-Path $depMarker) { return }
+    $tried = Join-Path $run "http2-deps.tried"
+    if ((Test-Path $tried) -and (((Get-Date) - (Get-Item $tried).LastWriteTime).TotalHours -lt 6)) { return }
+    & $py -c "import httpx, h2" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Set-Content -Path $tried -Value "tried" -Encoding ASCII
+        Log "installing 'httpx' + 'h2' for Apple push to the iPhone app (one-time)"
+        & $py -m pip install --quiet --disable-pip-version-check httpx h2 2>&1 | Out-Null
+        & $py -c "import httpx, h2" 2>$null
+    }
+    if ($LASTEXITCODE -eq 0) { Set-Content -Path $depMarker -Value "ok" -Encoding ASCII }
+    else { Log "WARN: 'httpx'/'h2' not importable yet; iPhone push is skipped until they are" }
+}
+
 function Ensure-OnnxRuntime {
     # The morning consensus stages each night a second time with the OpenVitals heart-rate model
     # (sleepctl/ml/openvitals_stager.py), an ONNX file run by onnxruntime. Same one-time marker
@@ -1686,6 +1705,7 @@ while ($true) {
     Handle-BluetoothResetRequest
     Ensure-Verity
     Ensure-WakePlugDeps
+    Ensure-Http2
     Ensure-OnnxRuntime
     Ensure-DreamtModel
     Ensure-MesaModel

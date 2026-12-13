@@ -3439,6 +3439,13 @@ class LiveDashboardDaemon:
             services.check_pre_bed_readiness(self.repo)
         except Exception as exc:
             self._skip("pre-bed readiness check", exc)
+        # Daytime pushes: "Last night's report is ready" once the night is closed out, and
+        # "Remote access is down" (one a day, waking hours). Self-throttled, cheap per tick.
+        try:
+            from app import services
+            services.check_daytime_alerts(self.repo)
+        except Exception as exc:
+            self._skip("daytime alerts", exc)
 
     def _refresh_hue(self) -> None:
         """(Re)build the Hue dawn driver from the stored config; toggle the orchestrator's light

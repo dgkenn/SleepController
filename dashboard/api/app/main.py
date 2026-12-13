@@ -1998,6 +1998,36 @@ def push_subscribe(body: PushSubscribeBody, repo=Depends(repo_dep), user: str = 
 @app.post("/push/unsubscribe")
 def push_unsubscribe(body: dict = Body(...), repo=Depends(repo_dep), user: str = AuthDep):
     return services.remove_push_subscription(repo, body.get("endpoint", ""))
+
+
+class ApnsRegisterBody(BaseModel):
+    token: str = Field(..., min_length=64, max_length=200)
+    env: str = "production"
+
+
+@app.post("/push/apns/register")
+def push_apns_register(body: ApnsRegisterBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """The iPhone app's APNs device token (hex). Every alert then also goes to the phone as an
+    Apple push (see app/apns.py); nothing is sent until the box has an APNs key configured."""
+    from app import apns
+    try:
+        return apns.register(repo.conn, body.token, body.env)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/push/apns/unregister")
+def push_apns_unregister(body: ApnsRegisterBody, repo=Depends(repo_dep), user: str = AuthDep):
+    from app import apns
+    apns.unregister(repo.conn, body.token)
+    return {"ok": True}
+
+
+@app.get("/push/apns/status")
+def push_apns_status(repo=Depends(repo_dep), user: str = AuthDep):
+    """Presence only: key configured, registered device count, HTTP/2 available."""
+    from app import apns
+    return apns.status(repo.conn)
 # ---- Circadian phase model + OAuth-free calendar ingest (#10) ----
 @app.get("/circadian")
 def circadian(repo=Depends(repo_dep), user: str = AuthDep):

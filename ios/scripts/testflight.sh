@@ -43,6 +43,17 @@ for t in App Watch; do
 done
 xcodegen generate --spec project.yml || fail "xcodegen failed"
 
+# Push (alerts from the box) and Time Sensitive (they break through Focus) exist only in this
+# paid-account build: a free-account sideload of ci_build.sh's IPA can't sign them, so they are
+# added to the generated (git-ignored) entitlements here, not in project.yml. "development" is
+# what Xcode writes; exporting for App Store Connect re-signs it as production.
+ENT=App/SleepCtl.entitlements
+[ -f "$ENT" ] || fail "xcodegen did not write $ENT"
+/usr/libexec/PlistBuddy -c "Add :aps-environment string development" "$ENT" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :aps-environment development" "$ENT"
+/usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.time-sensitive bool true" "$ENT" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :com.apple.developer.usernotifications.time-sensitive true" "$ENT"
+
 errors() {   # $1 = log: the lines that explain a failed archive/export/upload, as one annotation
   grep -E ': (fatal )?error: |^error: |^xcodebuild: error|No profiles|[Pp]rovisioning profile|requires a provisioning|[Ss]igning for|entitlement|ITMS-[0-9]+|Error Domain|not (be )?found|is not available|No Accounts|Cloud signing|App Store Connect' "$1" \
     | sed -e "s|$ROOT/||g" | awk '!seen[$0]++' | head -14 | awk '{printf "%s%%0A", $0}'

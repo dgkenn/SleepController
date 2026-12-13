@@ -2246,9 +2246,7 @@ def _push_wearable_link(repo, kind: str, title: str, body: str, now: datetime) -
                 return
         last[kind] = now.isoformat()
         _kv_set_json(repo, _WEARABLE_LINK_PUSH_KEY, last)
-        push_sender.deliver_custom(title=title, body=body,
-                                   subscriptions=list_push_subscriptions(repo),
-                                   tag=f"sleepctl-wearable-{kind}")
+        _phone_push(repo, title, body, tag=f"sleepctl-wearable-{kind}")
     except Exception:
         pass
 
@@ -3089,6 +3087,48 @@ def learning_ledger_view(repo) -> dict:
 # it to the existing ``alerts`` table/endpoint and the Web Push sender.
 # ============================================================================
 from app import health_monitor, push_sender  # noqa: E402
+from app import apns  # noqa: E402
+
+
+def _apns_quiet(reason: str) -> bool:
+    return reason in ("apns_not_configured", "no_devices")
+
+
+def _phone_push(repo, title: str, body: str, tag: str, level: str = "active",
+                subscriptions: list[dict] | None = None):
+    """Every alert to every phone: Web Push (``push_sender``) AND Apple push to the iPhone
+    app (``apns``). Returns a ``push_sender.PushResult`` with the counts of both, so callers
+    that read ``.ok``/``.sent`` work unchanged. ``level`` is the iPhone interruption level:
+    "time-sensitive" (breaks through Focus; night failures, tonight-will-not-work), "active"
+    (normal), or "passive" (silent, e.g. the routine morning report)."""
+    subs = list_push_subscriptions(repo) if subscriptions is None else subscriptions
+    web = push_sender.deliver_custom(title=title, body=body, subscriptions=subs, tag=tag)
+    try:
+        ios = apns.send_all(repo.conn, title, body, tag=tag, level=level)
+    except Exception as exc:  # send_all never raises; belt and braces
+        ios = apns.SendResult(False, f"error: {type(exc).__name__}")
+    ok = bool(getattr(web, "ok", False)) or ios.ok
+    if ok:
+        reason = ""
+    elif _apns_quiet(ios.reason):
+        reason = getattr(web, "reason", "")
+    else:
+        reason = f"{getattr(web, 'reason', '')}; apns {ios.reason}".strip("; ")
+    return push_sender.PushResult(
+        ok=ok, reason=reason,
+        sent=int(getattr(web, "sent", 0) or 0) + ios.sent,
+        failed=int(getattr(web, "failed", 0) or 0) + ios.failed,
+        stale_removed=int(getattr(web, "stale_removed", 0) or 0) + ios.removed)
+
+
+def phone_push_targets(repo) -> int:
+    """How many places an alert can go: Web Push subscriptions + registered iPhones."""
+    n = len(list_push_subscriptions(repo))
+    try:
+        n += apns.device_count(repo.conn)
+    except Exception:
+        pass
+    return n
 
 
 # Health-monitor alert types are namespaced with "health_" so they never collide with
@@ -3230,7 +3270,11 @@ def evaluate_and_sync_health_alerts(repo, recent_errors: list[str] | None = None
         subs = list_push_subscriptions(repo)
         for issue in to_push:
             result = push_sender.deliver(issue, subs)
-            if result.ok:
+            ios = apns.send_all(repo.conn, "SleepCtl alert",
+                                issue.get("message", "A controller issue needs attention."),
+                                tag=str(issue.get("code", "sleepctl-alert")),
+                                level="time-sensitive")
+            if result.ok or ios.ok:
                 pushed += 1
             if result.stale_removed:
                 # best-effort cleanup of dead subscriptions surfaced by the transport
@@ -3552,9 +3596,10 @@ def maybe_send_morning_report(repo, force: bool = False) -> dict:
         return {"sent": False, "reason": "throttled", "trigger": reason, "report": report}
 
     subs = list_push_subscriptions(repo)
-    title = "SleepCtl: system needs attention" if is_critical else "SleepCtl morning report"
-    result = push_sender.deliver_custom(title=title, body=report["body"], subscriptions=subs,
-                                        tag="sleepctl-morning-report")
+    title = "SleepCtl: system needs attention" if is_critical else "Last night's report is ready"
+    result = _phone_push(repo, title, report["body"], tag="sleepctl-morning-report",
+                         level="time-sensitive" if is_critical else "active",
+                         subscriptions=subs)
 
     if is_critical:
         _kv_set_json(repo, _MORNING_REPORT_LAST_CRITICAL_KEY, now.isoformat())
@@ -3594,6 +3639,14 @@ _THERMAL_FAILURE_CODES = {"stuck_prime", "reduced_capacity", "low_water", "froze
 _NIGHT_FAILURE_CODES = ({"device_offline", "reservoir_empty", "stuck_commands",
                         "data_stale_at_night"} | _THERMAL_FAILURE_CODES)
 _NIGHT_FAILURE_LAST_SENT_PREFIX = "night_failure_last_sent__"  # + code -> settings_kv: ISO ts
+# Night INFORMATION pushes (not failures): the bed is coping, but you'd want to know. Their
+# throttle is sticky (not cleared when the condition ends) and long, so a Watch that drops
+# in and out, or a Pod schedule that keeps trying, is one notification, not a stream.
+_NIGHT_INFO_CODES = {"no_hr_source", "external_cold_blocked"}
+_NIGHT_FAILURE_CODES = _NIGHT_FAILURE_CODES | _NIGHT_INFO_CODES
+_NO_HR_RATE_LIMIT_S = 10 * 3600          # once a night
+_COLD_BLOCKED_RATE_LIMIT_S = 3 * 3600
+_COLD_BLOCKED_LOOKBACK_S = 15 * 60
 _THERMAL_HISTORY_HOURS = 1           # state_history window fed to the thermal detectors
 _THERMAL_HISTORY_LIMIT = 200
 
@@ -3734,6 +3787,50 @@ def _detect_thermal_failure_conditions(rt: dict, repo, now: datetime) -> list[di
     return out
 
 
+def _detect_night_info_conditions(rt: dict, repo, now: datetime) -> list[dict]:
+    """"No heart-rate source tonight" (the session is running on the learned no-signal curve)
+    and "Pod schedule tried to cool you -- blocked" (the daemon refused an outside cold change).
+    Both are handled already, so they never break through Focus: an evening one makes a sound
+    (you're probably still awake and can put the Watch on), one after midnight is silent and
+    waits in Notification Center."""
+    extra = rt.get("extra") or {}
+    out: list[dict] = []
+    local = datetime.now()
+    level = "active" if 19 <= local.hour <= 23 else "passive"
+    try:
+        curve = extra.get("curve") or {}
+        if curve.get("active"):
+            out.append({
+                "code": "no_hr_source", "severity": "info", "level": level,
+                "rate_limit_s": _NO_HR_RATE_LIMIT_S,
+                "title": "No heart-rate source tonight",
+                "body": ("The bed is following your learned bedtime curve because no heart rate "
+                         "is coming in. Put the Watch on (or start it from the phone) to steer "
+                         "live."),
+            })
+    except Exception:
+        pass
+    try:
+        since = (local - timedelta(seconds=_COLD_BLOCKED_LOOKBACK_S)).isoformat()
+        hits = [e for e in repo.recent_events(limit=20, category="device", since_iso=since)
+                if e.get("code") == "external_cold_refused"]
+        if hits:
+            data = hits[0].get("data") or {}
+            obs = data.get("observed_f")
+            what = f" to {float(obs):.0f}°F" if isinstance(obs, (int, float)) else ""
+            out.append({
+                "code": "external_cold_blocked", "severity": "info", "level": "passive",
+                "rate_limit_s": _COLD_BLOCKED_RATE_LIMIT_S,
+                "title": "Pod schedule tried to cool you — blocked",
+                "body": (f"Something outside SleepCtl (the Eight Sleep app or its schedule) set "
+                         f"the bed{what} at night. It was put back to your level"
+                         f"{f' ({len(hits)} times)' if len(hits) > 1 else ''}."),
+            })
+    except Exception:
+        pass
+    return out
+
+
 def check_and_alert_failures(repo) -> list[dict]:
     """The nighttime-failure detector + pusher. Meant to be called on every daemon tick (both
     daemons) so a silent failure gets a phone push even with no browser tab open to drive the
@@ -3764,11 +3861,13 @@ def check_and_alert_failures(repo) -> list[dict]:
 
     conditions = _detect_failure_conditions(rt, repo, now)
     conditions += _detect_thermal_failure_conditions(rt, repo, now)
+    conditions += _detect_night_info_conditions(rt, repo, now)
     active_codes = {c["code"] for c in conditions}
 
     # Auto-clear any per-condition throttle whose condition is no longer active, so the NEXT
     # time it appears it re-alerts right away rather than waiting out the rest of the hour.
-    for code in _NIGHT_FAILURE_CODES - active_codes:
+    # (Not the information pushes: theirs is sticky on purpose, see _NIGHT_INFO_CODES.)
+    for code in _NIGHT_FAILURE_CODES - active_codes - _NIGHT_INFO_CODES:
         key = _NIGHT_FAILURE_LAST_SENT_PREFIX + code
         if _kv_get_json(repo, key):
             _kv_set_json(repo, key, None)
@@ -3809,19 +3908,21 @@ def check_and_alert_failures(repo) -> list[dict]:
         if last_sent:
             try:
                 age = (now - datetime.fromisoformat(last_sent)).total_seconds()
-                should_push = age >= _NIGHT_FAILURE_RATE_LIMIT_S
+                should_push = age >= cond.get("rate_limit_s", _NIGHT_FAILURE_RATE_LIMIT_S)
             except Exception:
                 should_push = True
         try:
-            repo.log_event("alert", "warn" if should_push else "info", cond["code"],
-                           cond["body"], cond)
+            repo.log_event("alert",
+                           "warn" if should_push and cond["code"] not in _NIGHT_INFO_CODES
+                           else "info", cond["code"], cond["body"], cond)
         except Exception:
             pass
         if should_push:
             if subs is None:
                 subs = list_push_subscriptions(repo)
-            push_sender.deliver_custom(title=cond["title"], body=cond["body"],
-                                       subscriptions=subs, tag=f"sleepctl-night-{cond['code']}")
+            _phone_push(repo, cond["title"], cond["body"],
+                        tag=f"sleepctl-night-{cond['code']}",
+                        level=cond.get("level", "time-sensitive"), subscriptions=subs)
             _kv_set_json(repo, key, now.isoformat())
 
     return result
@@ -3918,9 +4019,8 @@ def check_pre_bed_readiness(repo, now: datetime | None = None, force: bool = Fal
     except Exception:
         pass
     try:
-        push_sender.deliver_custom(title=cond["title"], body=cond["body"],
-                                   subscriptions=list_push_subscriptions(repo),
-                                   tag="sleepctl-prebed")
+        _phone_push(repo, cond["title"], cond["body"], tag="sleepctl-prebed",
+                    level="time-sensitive")
     except Exception:
         pass
     return cond
@@ -3932,16 +4032,104 @@ def send_test_night_alert(repo) -> dict:
     or faking runtime_state -- same delivery path (``push_sender.deliver_custom``) real
     conditions use. Backs ``POST /diag/action/test-alert``."""
     subs = list_push_subscriptions(repo)
-    result = push_sender.deliver_custom(
-        title="SleepCtl test alert",
-        body="Test of the nighttime failure push — if this arrived, delivery works.",
-        subscriptions=subs, tag="sleepctl-night-test")
+    result = _phone_push(
+        repo, "SleepCtl test alert",
+        "Test of the nighttime failure push — if this arrived, delivery works.",
+        tag="sleepctl-night-test", level="time-sensitive", subscriptions=subs)
     try:
         repo.log_event("alert", "info", "test_alert", "test nighttime failure push sent",
                        {"sent": result.sent, "failed": result.failed, "ok": result.ok})
     except Exception:
         pass
     return {"ok": result.ok, "sent": result.sent}
+
+
+# ================================================================================
+# Daytime pushes: "Last night's report is ready" and "Remote access is down".
+# Called every daemon tick next to the pre-bed check; self-throttled through settings_kv.
+# ================================================================================
+_REPORT_AUTO_KEY = "morning_report_auto_for_night"     # settings_kv -> the night date it covered
+_REPORT_HOURS = (5, 13)                                 # local hours a morning report may go out
+_REMOTE_DOWN_SINCE_KEY = "remote_access_down_since"     # settings_kv -> ISO ts first seen down
+_REMOTE_DOWN_SENT_KEY = "remote_access_down_push_date"  # settings_kv -> local date pushed
+_REMOTE_DOWN_GRACE_S = 30 * 60
+_REMOTE_PUSH_HOURS = (8, 22)
+
+
+def _session_idle(rt: dict) -> bool:
+    extra = rt.get("extra") or {}
+    state = str(extra.get("state") or rt.get("state") or "").upper()
+    return state in ("", "IDLE", "OFF", "NONE")
+
+
+def check_daytime_alerts(repo, now: datetime | None = None) -> list[str]:
+    """Returns the codes pushed this call (for tests/logging). Never raises."""
+    local = now or datetime.now()
+    pushed: list[str] = []
+    try:
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+    except Exception:
+        rt = {}
+
+    # 1. Last night's report, once the night is closed out (the summary row is written when
+    # you get up) and the bed is idle -- never mid-session, never for a nap.
+    try:
+        if _REPORT_HOURS[0] <= local.hour < _REPORT_HOURS[1] and _session_idle(rt):
+            nights = repo.recent_nights(1)
+            night = nights[-1] if nights else None
+            nd = str(getattr(night, "date", "") or "")
+            fresh = False
+            if nd:
+                try:
+                    age_days = (local.date() - datetime.fromisoformat(nd[:10]).date()).days
+                    fresh = 0 <= age_days <= 1
+                except Exception:
+                    fresh = False
+            if fresh and _kv_get_json(repo, _REPORT_AUTO_KEY) != nd:
+                _kv_set_json(repo, _REPORT_AUTO_KEY, nd)
+                res = maybe_send_morning_report(repo)
+                if res.get("sent"):
+                    pushed.append("report_ready")
+    except Exception as exc:
+        try:
+            repo.log_event("alert", "info", "report_ready", f"morning report push skipped: {exc!r}",
+                           None)
+        except Exception:
+            pass
+
+    # 2. Remote access (Tailscale funnel) down for 30+ minutes: one push a day, daytime only.
+    # It never affects sleep control, so it waits for waking hours and never breaks Focus.
+    try:
+        from app.diagnostics import _check_remote_access
+        chk = _check_remote_access(bridge.run_dir())
+        if chk.get("status") == "warn":
+            since = _kv_get_json(repo, _REMOTE_DOWN_SINCE_KEY)
+            if not since:
+                _kv_set_json(repo, _REMOTE_DOWN_SINCE_KEY, local.isoformat())
+            else:
+                down_s = (local - datetime.fromisoformat(since)).total_seconds()
+                today = local.date().isoformat()
+                if (down_s >= _REMOTE_DOWN_GRACE_S
+                        and _REMOTE_PUSH_HOURS[0] <= local.hour < _REMOTE_PUSH_HOURS[1]
+                        and _kv_get_json(repo, _REMOTE_DOWN_SENT_KEY) != today):
+                    _kv_set_json(repo, _REMOTE_DOWN_SENT_KEY, today)
+                    body = ("You can't reach the bed from outside your home network. The bed "
+                            "itself is fine.")
+                    if chk.get("remedy"):
+                        body += f" Fix: {chk['remedy']}"
+                    _phone_push(repo, "Remote access is down", body[:400],
+                                tag="sleepctl-remote-access", level="active")
+                    try:
+                        repo.log_event("alert", "info", "remote_access_down", body[:400], None)
+                    except Exception:
+                        pass
+                    pushed.append("remote_access_down")
+        elif chk.get("status") == "ok":
+            if _kv_get_json(repo, _REMOTE_DOWN_SINCE_KEY):
+                _kv_set_json(repo, _REMOTE_DOWN_SINCE_KEY, None)
+    except Exception:
+        pass
+    return pushed
 
 
 # ================================================================================
@@ -4047,7 +4235,7 @@ def deliver_wake_push(repo, *, stage: str | None = None, minutes_early: float | 
         return {"sent": False, "reason": "already_sent_tonight"}
 
     subs = list_push_subscriptions(repo)
-    if not subs:
+    if not subs and not phone_push_targets(repo):
         return {"sent": False, "reason": "no_subscriptions"}
 
     if stage in ("light", "awake") and minutes_early:
@@ -4058,8 +4246,8 @@ def deliver_wake_push(repo, *, stage: str | None = None, minutes_early: float | 
     else:
         body = "Time to get up."
 
-    result = push_sender.deliver_custom(title="SleepCtl: time to wake up", body=body,
-                                        subscriptions=subs, tag="sleepctl-wake")
+    result = _phone_push(repo, "SleepCtl: time to wake up", body, tag="sleepctl-wake",
+                         level="time-sensitive", subscriptions=subs)
     if result.ok and result.sent:
         _kv_set_json(repo, _WAKE_PUSH_SENT_KEY, night_date)
     return {"sent": bool(result.ok and result.sent), "reason": result.reason or "ok",
