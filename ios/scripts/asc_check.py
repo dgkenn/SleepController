@@ -14,8 +14,6 @@ import re
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 
 
 def b64(x: bytes) -> bytes:
@@ -39,13 +37,23 @@ def token(path: str, kid: str, iss: str) -> str:
 
 
 def get(tok: str, path: str):
-    req = urllib.request.Request("https://api.appstoreconnect.apple.com" + path,
-                                 headers={"Authorization": "Bearer " + tok})
+    """GET with curl (the Mac's own certificate store; Python's may have none). The token goes
+    in through stdin, never on the command line."""
+    cfg = f'header = "Authorization: Bearer {tok}"\n'
+    r = subprocess.run(["curl", "-sS", "-g", "--max-time", "30", "--config", "-", "-o", "-",
+                        "-w", "\n%{http_code}", "https://api.appstoreconnect.apple.com" + path],
+                       input=cfg.encode(), capture_output=True)
+    out = r.stdout.decode(errors="replace")
+    body, _, code = out.rpartition("\n")
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.status, json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        return e.code, {}
+        code = int(code)
+    except ValueError:
+        print(f"::error::could not reach App Store Connect: {r.stderr.decode(errors='replace')[:200]}")
+        return 0, {}
+    try:
+        return code, json.loads(body or "{}")
+    except ValueError:
+        return code, {}
 
 
 def fingerprints(path: str, kid: str, iss: str) -> None:
@@ -106,4 +114,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:              # say what broke, never the secrets
+        print(f"::error::key check crashed: {type(exc).__name__} at line "
+              f"{exc.__traceback__.tb_next.tb_lineno if exc.__traceback__.tb_next else '?'}")
+        sys.exit(1)
