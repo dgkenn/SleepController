@@ -166,15 +166,36 @@ public final class APIClient: @unchecked Sendable {
 
     /// The Watch's overnight stream (`POST /watch/ingest`): one entry per ~2 s window,
     /// `["hr": bpm?, "acc": Actigraphy.Counts.json]`. docs/NIGHT_SENSORS.md.
-    public func sendWatchBatch(_ samples: [[String: Any]], batteryPct: Double?) async throws {
+    /// The reply's `capture` says how often to take wrist heartbeat windows.
+    @discardableResult
+    public func sendWatchBatch(_ samples: [[String: Any]], batteryPct: Double?) async throws
+        -> [String: Any] {
         var body: [String: Any] = ["samples": samples]
         if let b = batteryPct, b >= 0 { body["battery_pct"] = (b * 100).rounded() / 100 }
-        try await request("POST", "/watch/ingest", json: body)
+        let data = try await request("POST", "/watch/ingest", json: body)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    /// Biosignal chunks (`POST /signals/ingest`, sleepctl/learning/biosignals.py):
+    /// `{"kind", "t0": unix s, "rate_hz", "channels", "values": interleaved, "source", "meta"?}`.
+    /// docs/BIOSIGNALS.md.
+    @discardableResult
+    public func sendSignals(_ chunks: [[String: Any]]) async throws -> [String: Any] {
+        let data = try await request("POST", "/signals/ingest", json: ["chunks": chunks])
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    /// "I ate" (`POST /meal`): the last meal's time is one of the night's factors.
+    public func meal(kind: String = "meal") async throws {
+        try await request("POST", "/meal", json: ["kind": kind])
     }
 
     /// The nightstand phone's events (`POST /nightstand/ingest`): labels, never audio.
-    public func sendNightstand(_ events: [[String: Any]]) async throws {
-        try await request("POST", "/nightstand/ingest", json: ["events": events])
+    /// The reply's `sonar` says whether the phone should run its sonar (no Watch tonight).
+    @discardableResult
+    public func sendNightstand(_ events: [[String: Any]]) async throws -> [String: Any] {
+        let data = try await request("POST", "/nightstand/ingest", json: ["events": events])
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     /// This phone's Apple push token (`POST /push/apns/register`), so the box's alerts arrive

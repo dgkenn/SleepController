@@ -77,9 +77,13 @@ targets:
         NSMicrophoneUsageDescription: >-
           At night, on the nightstand, SleepCtl listens for snoring, coughing and sudden noises
           with Apple's on-device sound classifier, so your bed is not blamed for a noise that
-          woke you. Nothing is recorded or sent but the labels.
+          woke you; on nights without the Watch it hears the echo of an inaudible tone to follow
+          your breathing. Nothing is recorded or sent but labels, loudness and the echo's timing.
         NSMotionUsageDescription: >-
           SleepCtl notices when you pick the phone up at night, so the bed knows you are awake.
+        NSCameraUsageDescription: >-
+          The optional morning pulse check reads your pulse from a fingertip over the camera,
+          with the light on. Nothing is recorded or kept but the pulse trace.
         UIBackgroundModes: [fetch, processing, audio]
         BGTaskSchedulerPermittedIdentifiers:
           - com.dgkenn.sleepctl.refresh

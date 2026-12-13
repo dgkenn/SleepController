@@ -4900,6 +4900,52 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._log(f"evening lights skipped: {exc}")
 
+    def _biosignal_tick(self, frame, now) -> None:
+        """The new biosignals into the night (learning.biosignals, docs/BIOSIGNALS.md):
+
+        * breathing from wrist motion (else the phone's sonar) becomes the frame's breathing rate
+          when nothing else gives one -- the onset and stage logic read it;
+        * every 5 min in a session, breathing pauses (wrist / sonar / the snore->silence->gasp
+          sound) and position changes go to the night-event log, where a pause before an
+          awakening marks it "breathing" (not the bed) for the controller and the learners;
+        * 5 min after the session ends, the stand test on the getting-up the Watch saw."""
+        from sleepctl.learning import biosignals
+        mono = time.monotonic()
+        try:
+            if frame is not None and getattr(frame, "respiratory_rate", None) is None:
+                last = getattr(self, "_breath_cache", None)
+                if last is None or mono - last[0] >= 60:
+                    self._breath_cache = (mono, biosignals.recent_breathing(self.repo.conn))
+                rb = self._breath_cache[1]
+                if rb and rb.get("rate_bpm"):
+                    frame.respiratory_rate = float(rb["rate_bpm"])
+        except Exception as exc:
+            self._skip("wrist breathing", exc)
+        try:
+            if self._session_running() and mono - getattr(self, "_derived_ev_mono", 0.0) >= 300:
+                self._derived_ev_mono = mono
+                hi = now.timestamp()
+                from sleepctl.learning import night_events
+                after = max(getattr(self, "_derived_ev_hi", 0.0), hi - 900)
+                evs = biosignals.derived_events(self.repo.conn, hi - 900, hi - 60,
+                                                emit_after=after)
+                self._derived_ev_hi = hi - 60
+                if evs:
+                    night_events.record(self.repo.conn, evs, source="derived")
+        except Exception as exc:
+            self._skip("derived night events", exc)
+        try:
+            around = getattr(self, "_stand_test_around", None)
+            if around is not None and now.timestamp() - around >= 300:
+                self._stand_test_around = None
+                st = biosignals.auto_stand_test(self.repo.conn, around)
+                if st:
+                    s = st["stand"]
+                    self._log(f"stand test: heart rate {s['hr_lying']:.0f} -> {s['hr_peak']:.0f} "
+                              f"on getting up (+{s['rise_bpm']:.0f})")
+        except Exception as exc:
+            self._skip("stand test", exc)
+
     def _log_new_awakenings(self, frame) -> None:
         """Each awakening the controller saw (with its cause) goes to the event log, so the
         morning "why" card (learning.morning) can read it after the session is reset."""
@@ -5303,6 +5349,7 @@ class LiveDashboardDaemon:
             self.cycle.controller.actuation_suspended = ((self.mode != "auto")
                                                          or bool(self.dry_run) or self._simple())
             self._bedtime_settings()
+            self._biosignal_tick(frame, now)
             try:
                 # The nightstand phone's last few minutes (pickups, sounds): docs/NIGHT_SENSORS.md
                 from sleepctl.learning import night_events
@@ -5540,6 +5587,8 @@ class LiveDashboardDaemon:
             else:
                 self._stop_phone_alarm("bed exit")
             self._session_went_idle()
+            # the stand test runs on the getting-up the Watch saw (learning.biosignals)
+            self._stand_test_around = now.timestamp()
             ended_kind = getattr(self, "_last_session_kind", None)
             self._last_session_kind = None      # the next session declares its own kind
         if left_bed and self._saw_sleep and ended_kind == "nap":

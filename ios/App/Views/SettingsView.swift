@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var remote = Store.shared.remoteURL
     @State private var dashboard = Store.shared.defaults.string(forKey: "dashboardURL") ?? ""
     @State private var notifications: String?
+    @State private var sonar = NightstandMonitor.sonarAllowed
 
     var body: some View {
         NavigationStack {
@@ -48,6 +49,12 @@ struct SettingsView: View {
                 Section("Apple Watch") {
                     LabeledContent("Watch app", value: watchState)
                     Button("Send settings to the Watch") { WatchBridge.shared.pushConfig() }
+                }
+                Section {
+                    Toggle("Sonar breathing on nights without the Watch", isOn: $sonar)
+                        .onChange(of: sonar) { _, v in NightstandMonitor.sonarAllowed = v }
+                } header: { Text("Nightstand phone") } footer: {
+                    Text("The phone's speaker plays a 19 kHz tone most adults can't hear, and its echo follows your breathing. Only when the box sees no Watch data. Turn off if you or a pet can hear it. Keep the volume up and the phone within an arm's length.")
                 }
                 HomeAndBedroomSection()
                 Section("Account") {

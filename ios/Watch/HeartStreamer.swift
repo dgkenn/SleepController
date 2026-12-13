@@ -13,8 +13,19 @@ import WatchKit
 /// goes to the box's `POST /watch/ingest`, which feeds the same pipeline as the Verity: the
 /// stager, the movement wake detector, sleep-onset signals, data-quality guards.
 ///
+/// Two more streams go to `POST /signals/ingest` (docs/BIOSIGNALS.md):
+///   wrist_acc_lf  the accelerometer averaged to 5 Hz, 3 axes: breathing rate and pauses, and
+///                 the wrist angle (sleeping position, turns) are worked out on the box;
+///   wrist_bcg     30 s at the Watch's fast accelerometer rate (CMBatchedSensorManager, 800 Hz,
+///                 averaged to 100 Hz) while you lie still: each heartbeat jolts the wrist, so the
+///                 box finds beat-to-beat intervals the Watch otherwise never gives out. How often
+///                 comes from the box (`capture.bcg_every_s` in the /watch/ingest reply): every few
+///                 minutes before the alarm and after an awakening, rarely otherwise.
+///
 /// Started by "Going to sleep" on the Watch, or from the iPhone's bedtime action
-/// (`HKHealthStore.startWatchApp` -> `WatchAppDelegate.handle(_:)`); stopped by "I'm awake".
+/// (`HKHealthStore.startWatchApp` -> `WatchAppDelegate.handle(_:)`). "I'm up" keeps it going for
+/// 3 more minutes (`stopAfterGettingUp`) so the box sees you get out of bed: the heart rate's
+/// jump when you stand is the automatic morning stand test.
 @MainActor
 @Observable
 final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
@@ -27,8 +38,18 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     var sent = 0
     var failures = 0
     var error: String?
+    /// "I'm up": still streaming until then, for the stand test.
+    var endingAt: Date?
+    /// Seconds between wrist heartbeat windows (0 = none), set by the box.
+    var bcgEverySeconds: Double = 600
+    var bcgWindows = 0
 
     static let sampleHz = 50.0
+    static let lfHz = 5.0
+    static let bcgSeconds = 30.0
+    static let bcgDecimate = 8
+    /// Movement counts at or under this are "still" (the windows only work then).
+    static let stillPIM = 3.0
     static let windowSeconds = 2.0
     static let uploadEverySeconds = 30.0
     /// Kept while the box is unreachable (about 2 hours of windows), oldest dropped first.
@@ -44,6 +65,14 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     private var windowTask: Task<Void, Never>?
     private var uploadTask: Task<Void, Never>?
     private var uploading = false
+    private var lfT0: Double?
+    private var lfValues: [Double] = []
+    private var chunks: [[String: Any]] = []
+    private var lastBCG: Date?
+    private var bcgRunning = false
+    private var batched: CMBatchedSensorManager?
+    private let bcgBuffer = BCGBuffer()
+    private var stopTask: Task<Void, Never>?
 
     func authorize() async throws {
         let hr = HKQuantityType(.heartRate)
@@ -51,6 +80,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     }
 
     func start() async {
+        stopTask?.cancel(); stopTask = nil; endingAt = nil
         guard !running else { return }
         do {
             try await authorize()
@@ -77,6 +107,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
 
     /// Ends the session and throws the workout away: it is a measurement, not exercise.
     func stop() async {
+        stopTask?.cancel(); stopTask = nil; endingAt = nil
+        stopBCG()
         stopMotion()
         await upload()
         guard let s = session else { running = false; return }
@@ -90,6 +122,18 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         running = false
     }
 
+    /// "I'm up" / "I'm awake": keep measuring while you get out of bed, then stop.
+    func stopAfterGettingUp(seconds: Double = 180) {
+        guard running else { return }
+        stopTask?.cancel()
+        endingAt = Date().addingTimeInterval(seconds)
+        stopTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.stop()
+        }
+    }
+
     // MARK: motion -> windows -> batches
 
     private func startMotion() {
@@ -101,7 +145,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             let buf = buffer
             motion.startAccelerometerUpdates(to: motionQueue) { data, _ in
                 guard let a = data?.acceleration else { return }
-                buf.append((a.x * a.x + a.y * a.y + a.z * a.z).squareRoot())
+                buf.append(a.x, a.y, a.z)
             }
         }
         windowTask?.cancel()
@@ -128,7 +172,10 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     }
 
     private func closeWindow() {
-        let mags = buffer.drain()
+        let xyz = buffer.drain()
+        let mags = xyz.map { ($0.0 * $0.0 + $0.1 * $0.1 + $0.2 * $0.2).squareRoot() }
+        appendLowRate(xyz)
+        defer { maybeStartBCG() }
         var sample: [String: Any] = [:]
         if mags.count >= 10 {
             let c = Actigraphy.counts(magnitudes: mags)
@@ -142,21 +189,137 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     }
 
     private func upload() async {
-        guard !uploading, !pending.isEmpty else { return }
+        guard !uploading else { return }
         uploading = true
         defer { uploading = false }
-        let batch = Array(pending.prefix(120))
-        let level = Double(WKInterfaceDevice.current().batteryLevel)
-        do {
-            try await APIClient.shared.sendWatchBatch(batch, batteryPct: level >= 0 ? level * 100 : nil)
-            pending.removeFirst(min(batch.count, pending.count))
-            sent += batch.count
-            lastSent = Date()
-            error = nil
-        } catch {
-            failures += 1
-            self.error = error.localizedDescription
+        flushLowRate()
+        if !pending.isEmpty {
+            let batch = Array(pending.prefix(120))
+            let level = Double(WKInterfaceDevice.current().batteryLevel)
+            do {
+                let reply = try await APIClient.shared.sendWatchBatch(
+                    batch, batteryPct: level >= 0 ? level * 100 : nil)
+                if let cap = reply["capture"] as? [String: Any],
+                   let every = (cap["bcg_every_s"] as? NSNumber)?.doubleValue {
+                    bcgEverySeconds = every
+                }
+                pending.removeFirst(min(batch.count, pending.count))
+                sent += batch.count
+                lastSent = Date()
+                error = nil
+            } catch {
+                failures += 1
+                self.error = error.localizedDescription
+                return
+            }
         }
+        while !chunks.isEmpty {
+            // the 100 Hz windows are big: a few per request
+            var n = 0, size = 0
+            while n < chunks.count, n < 20,
+                  size + ((chunks[n]["values"] as? [Double])?.count ?? 0) <= 30_000 || n == 0 {
+                size += (chunks[n]["values"] as? [Double])?.count ?? 0
+                n += 1
+            }
+            do {
+                try await APIClient.shared.sendSignals(Array(chunks.prefix(n)))
+                chunks.removeFirst(n)
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        }
+    }
+
+    // MARK: 5 Hz wrist motion (breathing, wrist angle)
+
+    /// One 2-s window's 50 Hz samples, averaged to 5 Hz and added to the running chunk.
+    private func appendLowRate(_ xyz: [(Double, Double, Double)]) {
+        let groups = Int((Double(xyz.count) / Self.sampleHz * Self.lfHz).rounded())
+        guard groups >= 1, xyz.count >= groups * 2 else { flushLowRate(); return }
+        if lfT0 == nil { lfT0 = Date().timeIntervalSince1970 - Self.windowSeconds }
+        for g in 0..<groups {
+            let a = g * xyz.count / groups, b = (g + 1) * xyz.count / groups
+            var sx = 0.0, sy = 0.0, sz = 0.0
+            for i in a..<b { sx += xyz[i].0; sy += xyz[i].1; sz += xyz[i].2 }
+            let n = Double(b - a)
+            lfValues.append(contentsOf: [Self.r5(sx / n), Self.r5(sy / n), Self.r5(sz / n)])
+        }
+    }
+
+    private func flushLowRate() {
+        defer { lfT0 = nil; lfValues.removeAll(keepingCapacity: true) }
+        guard let t0 = lfT0, lfValues.count >= 3 * Int(Self.lfHz) * 10 else { return }
+        enqueue(["kind": "wrist_acc_lf", "t0": t0, "rate_hz": Self.lfHz, "channels": 3,
+                 "values": lfValues, "source": "watch"])
+    }
+
+    private func enqueue(_ chunk: [String: Any]) {
+        chunks.append(chunk)
+        // about 2 hours of motion chunks while the box is unreachable; oldest dropped first
+        if chunks.count > 240 { chunks.removeFirst(chunks.count - 240) }
+    }
+
+    private static func r5(_ v: Double) -> Double { (v * 100_000).rounded() / 100_000 }
+
+    // MARK: wrist heartbeats (ballistocardiography)
+
+    private func maybeStartBCG() {
+        guard running, !bcgRunning, endingAt == nil, bcgEverySeconds > 0,
+              CMBatchedSensorManager.isAccelerometerSupported,
+              let pim = lastPIM, pim <= Self.stillPIM else { return }
+        if let last = lastBCG, Date().timeIntervalSince(last) < bcgEverySeconds { return }
+        bcgRunning = true
+        lastBCG = Date()
+        bcgBuffer.reset()
+        let mgr = CMBatchedSensorManager()
+        batched = mgr
+        let buf = bcgBuffer
+        mgr.startAccelerometerUpdates { batch, _ in
+            guard let batch else { return }
+            for d in batch {
+                buf.append(d.timestamp, d.acceleration.x, d.acceleration.y, d.acceleration.z)
+            }
+        }
+        let hint = lastBPM
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.bcgSeconds * 1_000_000_000))
+            self?.finishBCG(hrHint: hint)
+        }
+    }
+
+    private func stopBCG() {
+        batched?.stopAccelerometerUpdates()
+        batched = nil
+        bcgRunning = false
+    }
+
+    private func finishBCG(hrHint: Double?) {
+        guard bcgRunning else { return }
+        stopBCG()
+        let s = bcgBuffer.drain()
+        guard s.count >= 4000, let first = s.first, let last = s.last, last.0 > first.0 else { return }
+        // you moved during it: no clean beats in this one
+        if let pim = lastPIM, pim > Self.stillPIM * 2 { return }
+        let rate = Double(s.count - 1) / (last.0 - first.0)
+        let k = Self.bcgDecimate
+        var values: [Double] = []
+        values.reserveCapacity(s.count / k * 3)
+        var i = 0
+        while i + k <= s.count {
+            var sx = 0.0, sy = 0.0, sz = 0.0
+            for j in i..<(i + k) { sx += s[j].1; sy += s[j].2; sz += s[j].3 }
+            values.append(contentsOf: [Self.r5(sx / Double(k)), Self.r5(sy / Double(k)),
+                                       Self.r5(sz / Double(k))])
+            i += k
+        }
+        // CoreMotion timestamps count from boot
+        let boot = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+        var meta: [String: Any] = [:]
+        if let h = hrHint { meta["hr_bpm"] = (h * 10).rounded() / 10 }
+        enqueue(["kind": "wrist_bcg", "t0": boot + first.0, "rate_hz": rate / Double(k),
+                 "channels": 3, "values": values, "source": "watch", "meta": meta])
+        bcgWindows += 1
     }
 
     // MARK: delegates
@@ -187,19 +350,40 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     }
 }
 
-/// Accelerometer magnitudes from CoreMotion's queue, read by the main actor every window.
+/// Accelerometer samples (g, 3 axes) from CoreMotion's queue, read by the main actor every window.
 final class MotionBuffer: @unchecked Sendable {
     private let lock = NSLock()
-    private var mags: [Double] = []
+    private var xyz: [(Double, Double, Double)] = []
 
-    func append(_ m: Double) {
-        lock.lock(); mags.append(m); lock.unlock()
+    func append(_ x: Double, _ y: Double, _ z: Double) {
+        lock.lock(); xyz.append((x, y, z)); lock.unlock()
     }
 
-    func drain() -> [Double] {
+    func drain() -> [(Double, Double, Double)] {
         lock.lock(); defer { lock.unlock() }
-        let out = mags
-        mags.removeAll(keepingCapacity: true)
+        let out = xyz
+        xyz.removeAll(keepingCapacity: true)
+        return out
+    }
+}
+
+/// The fast accelerometer's batches (timestamp since boot, x, y, z), for one heartbeat window.
+final class BCGBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var s: [(Double, Double, Double, Double)] = []
+
+    func reset() { lock.lock(); s.removeAll(keepingCapacity: true); lock.unlock() }
+
+    func append(_ t: Double, _ x: Double, _ y: Double, _ z: Double) {
+        lock.lock()
+        if s.count < 800 * 40 { s.append((t, x, y, z)) }
+        lock.unlock()
+    }
+
+    func drain() -> [(Double, Double, Double, Double)] {
+        lock.lock(); defer { lock.unlock() }
+        let out = s
+        s.removeAll()
         return out
     }
 }

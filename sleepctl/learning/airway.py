@@ -187,6 +187,7 @@ def night_airway(conn, lo: float, hi: float) -> Optional[dict]:
         "snore_source": _snore_source(eight.get("snoreDuration"), phone["snores"]),
         "phone_snores": phone["snores"], "phone_coughs": phone["coughs"],
         "phone_noise_spikes": phone["spikes"],
+        **_signal_fields(conn, onset, final),
         "eight_short_awakes": _count_series(eight, "shortAwakes"),
         "eight_toss_turns": eight.get("tnt") if isinstance(eight.get("tnt"), (int, float)) else None,
     }
@@ -197,6 +198,27 @@ def night_airway(conn, lo: float, hi: float) -> Optional[dict]:
 PHONE_SNORE_EVENT_S = 8.0
 #: Coughs a night (heard by the phone) worth a line in the report.
 COUGH_NOTE_PER_NIGHT = 10
+
+
+def _signal_fields(conn, onset: float, final: float) -> dict:
+    """Breathing pauses (wrist motion / sonar), the phone's snore->silence->gasp pauses, and
+    where the snoring was by sleeping position (learning.biosignals)."""
+    try:
+        from sleepctl.learning import biosignals, night_events
+        snores = [t for t, _, _ in night_events.events_between(conn, onset, final,
+                                                                 kinds=("snore",))]
+        ns = biosignals.night_summary(conn, onset, final, snores)
+    except Exception:
+        return {}
+    pos = ns.get("positions") or []
+    total_snores = sum(p["snores"] for p in pos)
+    top = max(pos, key=lambda p: p["snores"]) if pos and total_snores else None
+    return {"breathing_rate_wrist": ns.get("breathing_rate_bpm"),
+            "breathing_pauses_per_h": ns.get("breathing_pauses_per_h"),
+            "audio_pauses": ns.get("audio_pauses"), "turns": ns.get("turns"),
+            "snore_position_share": (round(top["snores"] / total_snores, 2) if top else None),
+            "snore_position_minutes_share": (round(top["minutes"] / max(1, sum(p["minutes"] for p in pos)), 2)
+                                             if top else None)}
 
 
 def _snore_source(pod_s, phone_n) -> Optional[str]:
@@ -347,6 +369,23 @@ def report(conn, nights: int = 14) -> dict:
         notes.append(f"The nightstand phone heard about {statistics.fmean(coughs):.0f} coughs "
                      "a night.")
     summary["phone_coughs"] = round(statistics.fmean(coughs), 1) if coughs else None
+    bp = [r["breathing_pauses_per_h"] for r in rows if r.get("breathing_pauses_per_h") is not None]
+    summary["breathing_pauses_per_h"] = round(statistics.fmean(bp), 1) if bp else None
+    if bp and statistics.fmean(bp) >= 5:
+        notes.append(f"Breathing pauses of 10 s or more: about {statistics.fmean(bp):.0f} an hour "
+                     "(from wrist motion / the phone's sonar). Worth raising with a doctor.")
+    ap = [r["audio_pauses"] for r in rows if r.get("audio_pauses") is not None]
+    if ap and statistics.fmean(ap) >= 3:
+        notes.append(f"The phone heard the snore -> silence -> gasp pattern about "
+                     f"{statistics.fmean(ap):.0f} times a night.")
+    pshare = [(r["snore_position_share"], r["snore_position_minutes_share"]) for r in rows
+              if r.get("snore_position_share") is not None]
+    if pshare:
+        s_share = statistics.fmean(a for a, _ in pshare)
+        m_share = statistics.fmean(b for _, b in pshare)
+        if s_share >= 0.7 and m_share <= 0.5:
+            notes.append(f"Most snoring ({s_share:.0%}) happens in one sleeping position you spend "
+                         f"only {m_share:.0%} of the night in: positional snoring, often the back.")
     return {
         "generated": datetime.now().isoformat(timespec="minutes"),
         "summary": summary, "nights": rows, "stands_out": notes, "not_measured": missing,

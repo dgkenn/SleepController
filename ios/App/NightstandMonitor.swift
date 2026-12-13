@@ -17,6 +17,15 @@ import SoundAnalysis
 /// The box uses them to see an awakening at once (a pickup), to keep noise-caused awakenings out
 /// of the temperature learning, and as snoring/noise factors in the disruptor analysis.
 ///
+/// Also sends two signal streams to `POST /signals/ingest` (docs/BIOSIGNALS.md), still never audio:
+///   audio_level   the room's loudness once a second -- snoring that stops, silence, then a gasp
+///                 is a breathing pause, worked out on the box;
+///   sonar         on nights the Watch isn't worn (the box says so in its reply): the speaker
+///                 plays an inaudible 19 kHz tone and the microphone hears its echo; chest motion
+///                 moves the echo's phase, so breathing shows up from a meter away. Sent as the
+///                 echo's in-phase/quadrature pair, 10 times a second. Off in Settings if you
+///                 (or a pet) can hear it.
+///
 /// Runs with the "audio" background mode while the night lasts; stops on "I'm awake", or by
 /// itself after 14 hours. Needs the phone on its charger.
 @MainActor
@@ -29,6 +38,12 @@ final class NightstandMonitor {
     var lastUpload: Date?
     var counts: [String: Int] = [:]
     var error: String?
+    var sonarOn = false
+    /// Settings: allow the sonar on nights without the Watch.
+    static var sonarAllowed: Bool {
+        get { UserDefaults.standard.object(forKey: "sonarAllowed") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "sonarAllowed") }
+    }
 
     static let uploadEverySeconds = 60.0
     static let maxRunHours = 14.0
@@ -43,6 +58,9 @@ final class NightstandMonitor {
     private let tilt = TiltDetector()
     private let sink = EventSink()
     private var loop: Task<Void, Never>?
+    private let sonar = Sonar()
+    private var tone: AVAudioSourceNode?
+    private var chunks: [[String: Any]] = []
 
     func start() async {
         guard !running else { return }
@@ -66,10 +84,14 @@ final class NightstandMonitor {
             meter.sink = sink
             let meter = self.meter
             let queue = analysisQueue
+            let sonar = self.sonar
+            sonar.configure(sampleRate: format.sampleRate)
             input.installTap(onBus: 0, bufferSize: 8192, format: format) { buffer, when in
                 meter.process(buffer)
+                sonar.demodulate(buffer)
                 queue.async { analyzer.analyze(buffer, atAudioFramePosition: when.sampleTime) }
             }
+            attachTone()
             engine.prepare()
             try engine.start()
         } catch {
@@ -108,6 +130,8 @@ final class NightstandMonitor {
     func stop() async {
         guard running else { return }
         loop?.cancel(); loop = nil
+        sonarOn = false
+        sonar.enabled = false
         motion.stopDeviceMotionUpdates()
         teardownAudio()
         running = false
@@ -117,16 +141,57 @@ final class NightstandMonitor {
     private func teardownAudio() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        if let t = tone { engine.detach(t); tone = nil }
         analyzer?.removeAllRequests()
         analyzer = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// The 19 kHz tone, silent until the sonar is switched on (its gain is the sonar's switch).
+    private func attachTone() {
+        let out = engine.outputNode.inputFormat(forBus: 0)
+        let fs = out.sampleRate > 0 ? out.sampleRate : 48_000
+        guard fs >= 2 * Sonar.toneHz + 2_000,
+              let mono = AVAudioFormat(standardFormatWithSampleRate: fs, channels: 1) else { return }
+        let gen = ToneGenerator(sampleRate: fs, frequency: Sonar.toneHz)
+        let sonar = self.sonar
+        let node = AVAudioSourceNode(format: mono) { _, _, frameCount, abl -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(abl)
+            gen.render(into: buffers, frames: Int(frameCount), on: sonar.enabled)
+            return noErr
+        }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: mono)
+        tone = node
+    }
+
     private func upload() async {
+        // one-second loudness and the sonar's echo, as signal chunks
+        if let lv = meter.drainLevels() {
+            chunks.append(["kind": "audio_level", "t0": lv.t0, "rate_hz": 1.0, "channels": 1,
+                           "values": lv.values, "source": "iphone"])
+        }
+        if let iq = sonar.drain() {
+            chunks.append(["kind": "sonar", "t0": iq.t0, "rate_hz": Sonar.outHz, "channels": 2,
+                           "values": iq.values, "source": "iphone"])
+        }
+        if chunks.count > 240 { chunks.removeFirst(chunks.count - 240) }
+        while !chunks.isEmpty {
+            let n = min(20, chunks.count)
+            do {
+                try await APIClient.shared.sendSignals(Array(chunks.prefix(n)))
+                chunks.removeFirst(n)
+            } catch { break }
+        }
         let events = sink.drain()
-        guard !events.isEmpty else { return }
         do {
-            try await APIClient.shared.sendNightstand(events)
+            let reply = try await APIClient.shared.sendNightstand(events)
+            let want = (reply["sonar"] as? Bool ?? false) && Self.sonarAllowed && tone != nil
+            if want != sonarOn {
+                sonarOn = want
+                sonar.enabled = want
+            }
+            guard !events.isEmpty else { return }
             lastUpload = Date()
             for e in events {
                 if let k = e["kind"] as? String, k != "noise_level" { counts[k, default: 0] += 1 }
@@ -194,7 +259,9 @@ final class SoundObserver: NSObject, SNResultsObserving, @unchecked Sendable {
     func requestDidComplete(_ request: SNRequest) {}
 }
 
-/// Room level (dBFS) per audio buffer: a running baseline, sudden spikes, a per-minute mean.
+/// Room level (dBFS) per audio buffer: a running baseline, sudden spikes, a per-minute mean, and
+/// a once-a-second level for the box's breathing-pause finder. Measured below 4 kHz (two
+/// low-pass stages), so the sonar's 19 kHz tone never counts as room noise.
 final class LevelMeter: @unchecked Sendable {
     weak var sink: EventSink?
     static let spikeOverBaselineDB = 15.0
@@ -204,15 +271,47 @@ final class LevelMeter: @unchecked Sendable {
     private var minuteSum = 0.0
     private var minuteN = 0
     private var minuteStart = Date()
+    private var secSum = 0.0
+    private var secN = 0
+    private var secStart: Double?
+    private var levelsT0: Double?
+    private var levels: [Double] = []
+    private var lp1 = Biquad(), lp2 = Biquad()
+    private var lpRate = 0.0
 
     func process(_ buffer: AVAudioPCMBuffer) {
         guard let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
         let n = Int(buffer.frameLength)
-        var sq: Float = 0
-        for i in 0..<n { sq += ch[i] * ch[i] }
-        let rms = Double((sq / Float(n)).squareRoot())
-        let db = 20 * log10(max(rms, 1e-7))
+        let fs = buffer.format.sampleRate
         lock.lock()
+        if fs != lpRate {
+            lp1 = Biquad.lowPass(cutoff: 4_000, sampleRate: fs)
+            lp2 = Biquad.lowPass(cutoff: 4_000, sampleRate: fs)
+            lpRate = fs
+        }
+        var sq = 0.0
+        for i in 0..<n {
+            let v = lp2.step(lp1.step(Double(ch[i])))
+            sq += v * v
+        }
+        lock.unlock()
+        let rms = (sq / Double(n)).squareRoot()
+        let db = 20 * log10(max(rms, 1e-7))
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        // once a second, for the breathing-pause finder; a gap restarts the run
+        if let s = secStart, now - s >= 1.0 {
+            if let t0 = levelsT0, abs(t0 + Double(levels.count) - s) > 3 {
+                levels.removeAll(); levelsT0 = nil
+            }
+            if levelsT0 == nil { levelsT0 = s }
+            levels.append((secSum / Double(max(secN, 1)) * 10).rounded() / 10)
+            if levels.count > 7200 { levels.removeAll(); levelsT0 = nil }   // box away > 2 h
+            secSum = 0; secN = 0; secStart = now
+        } else if secStart == nil {
+            secStart = now
+        }
+        secSum += db; secN += 1
         let base = baseline ?? db
         let spike = db >= Self.spikeFloorDBFS && db - base >= Self.spikeOverBaselineDB
         // the baseline follows the room slowly, and not during a spike
@@ -226,6 +325,129 @@ final class LevelMeter: @unchecked Sendable {
         lock.unlock()
         if spike { sink?.add("noise_spike", value: db, refractory: 20) }
         if let m = minuteMean { sink?.add("noise_level", value: m) }
+    }
+
+    /// The once-a-second levels since the last call.
+    func drainLevels() -> (t0: Double, values: [Double])? {
+        lock.lock(); defer { lock.unlock() }
+        guard let t0 = levelsT0, levels.count >= 10 else { return nil }
+        let out = (t0, levels)
+        levelsT0 = t0 + Double(levels.count)
+        levels.removeAll(keepingCapacity: true)
+        return out
+    }
+}
+
+/// A second-order filter section (RBJ cookbook).
+struct Biquad {
+    var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
+    private var z1 = 0.0, z2 = 0.0
+
+    static func lowPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071) -> Biquad {
+        let w = 2 * Double.pi * cutoff / sampleRate
+        let alpha = sin(w) / (2 * q), c = cos(w), a0 = 1 + alpha
+        var f = Biquad()
+        f.b0 = (1 - c) / 2 / a0; f.b1 = (1 - c) / a0; f.b2 = (1 - c) / 2 / a0
+        f.a1 = -2 * c / a0; f.a2 = (1 - alpha) / a0
+        return f
+    }
+
+    mutating func step(_ x: Double) -> Double {
+        let y = b0 * x + z1
+        z1 = b1 * x - a1 * y + z2
+        z2 = b2 * x - a2 * y
+        return y
+    }
+}
+
+/// The sonar's receiver: the microphone signal mixed down at 19 kHz (in-phase and quadrature)
+/// and averaged to 10 values a second. Breathing moves the echo's phase by a fraction of the
+/// 1.8 cm wavelength each breath; the box takes the pair's main direction of motion as the
+/// breathing trace (sleepctl/signals/respiration.py).
+final class Sonar: @unchecked Sendable {
+    static let toneHz = 19_000.0
+    static let outHz = 10.0
+    private let lock = NSLock()
+    private var _enabled = false
+    var enabled: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _enabled }
+        set { lock.lock(); _enabled = newValue; if !newValue { reset() }; lock.unlock() }
+    }
+    private var fs = 48_000.0
+    private var cosT: [Double] = [], sinT: [Double] = []
+    private var idx = 0
+    private var accI = 0.0, accQ = 0.0, accN = 0
+    private var block = 4_800
+    private var t0: Double?
+    private var values: [Double] = []
+
+    func configure(sampleRate: Double) {
+        lock.lock(); defer { lock.unlock() }
+        fs = sampleRate > 0 ? sampleRate : 48_000
+        // one exact repeat of the tone against the sample clock: fs / gcd(fs, f) samples
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
+        let fsI = Int(fs.rounded()), fI = Int(Self.toneHz)
+        let period = max(1, min(fsI / max(gcd(fsI, fI), 1), 96_000))
+        cosT = (0..<period).map { cos(2 * .pi * Self.toneHz * Double($0) / fs) }
+        sinT = (0..<period).map { -sin(2 * .pi * Self.toneHz * Double($0) / fs) }
+        block = max(1, Int(fs / Self.outHz))
+        idx = 0
+        reset()
+    }
+
+    private func reset() {
+        accI = 0; accQ = 0; accN = 0; t0 = nil; values.removeAll()
+    }
+
+    func demodulate(_ buffer: AVAudioPCMBuffer) {
+        guard let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        lock.lock(); defer { lock.unlock() }
+        let n = Int(buffer.frameLength)
+        guard _enabled, !cosT.isEmpty else { idx = (idx + n) % max(cosT.count, 1); return }
+        let period = cosT.count
+        for i in 0..<n {
+            let x = Double(ch[i])
+            accI += x * cosT[idx]; accQ += x * sinT[idx]
+            idx += 1; if idx == period { idx = 0 }
+            accN += 1
+            if accN == block {
+                if t0 == nil { t0 = Date().timeIntervalSince1970 - Double(n - i) / fs }
+                values.append((accI / Double(block) * 1e6).rounded() / 1e6)
+                values.append((accQ / Double(block) * 1e6).rounded() / 1e6)
+                accI = 0; accQ = 0; accN = 0
+                if values.count > 2 * 25 * 600 { values.removeAll(); t0 = nil }
+            }
+        }
+    }
+
+    func drain() -> (t0: Double, values: [Double])? {
+        lock.lock(); defer { lock.unlock() }
+        guard let t = t0, values.count >= 2 * Int(Self.outHz) * 10 else { return nil }
+        let out = (t, values)
+        t0 = t + Double(values.count / 2) / Self.outHz
+        values.removeAll(keepingCapacity: true)
+        return out
+    }
+}
+
+/// A steady sine for the sonar, rendered on the audio thread; silent when off.
+final class ToneGenerator: @unchecked Sendable {
+    private let step: Double
+    private var phase = 0.0
+    static let amplitude: Float = 0.25
+
+    init(sampleRate: Double, frequency: Double) {
+        step = 2 * .pi * frequency / sampleRate
+    }
+
+    func render(into buffers: UnsafeMutableAudioBufferListPointer, frames: Int, on: Bool) {
+        for b in buffers {
+            guard let p = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            for i in 0..<frames {
+                p[i] = on ? Self.amplitude * Float(sin(phase + step * Double(i))) : 0
+            }
+        }
+        phase = (phase + step * Double(frames)).truncatingRemainder(dividingBy: 2 * .pi)
     }
 }
 

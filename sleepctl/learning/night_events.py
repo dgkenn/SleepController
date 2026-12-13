@@ -28,7 +28,11 @@ from typing import Iterable, List, Optional, Sequence
 
 #: What the phone may report. Sounds are the CAUSES; a pickup is a consequence of being awake.
 SOUND_KINDS = ("snore", "cough", "speech", "noise_spike")
-KINDS = SOUND_KINDS + ("noise_level", "pickup")
+#: Derived from the new biosignals (learning.biosignals): a breathing pause (wrist motion,
+#: sonar, or the snore->silence->gasp sound pattern) and a change of sleeping position.
+KINDS = SOUND_KINDS + ("noise_level", "pickup", "breath_pause", "turn")
+#: What explains an awakening without blaming the bed: a sound, or a breathing pause.
+EXPLAIN_KINDS = SOUND_KINDS + ("breath_pause",)
 #: An awakening this soon after a sound (or up to GRACE_AFTER_S before it: clocks, batching)
 #: is explained by the sound.
 CAUSE_LOOKBACK_S = 180.0
@@ -146,7 +150,7 @@ def drop_explained(conn: sqlite3.Connection, wake_ts: Sequence) -> list:
     if not known:
         return list(wake_ts)
     sounds = [t for t, _, _ in events_between(conn, min(known) - CAUSE_LOOKBACK_S,
-                                              max(known) + GRACE_AFTER_S)]
+                                              max(known) + GRACE_AFTER_S, kinds=EXPLAIN_KINDS)]
     if not sounds:
         return list(wake_ts)
     flags = explained([e if e is not None else -1e18 for e in epochs], sounds)

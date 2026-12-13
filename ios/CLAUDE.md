@@ -78,11 +78,11 @@ ios/
     AppModel.swift            observable app state; 5 s polling while open; all user actions
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
-    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too
+    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too; heartbeat series + ECG voltage -> POST /signals/ingest; VO2max, HR recovery, cycle
     HealthLog.swift           the app's own Health entries: caffeine, drinks, mood (State of Mind, iOS 18)
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
-    NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only)
+    NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only); 1 Hz loudness + 19 kHz sonar (no-Watch nights) -> POST /signals/ingest
     Bedtime.swift             one bedtime routine (Home button, Siri, Shortcuts/NFC, Action button): nightstand + Watch + bed; App Intents
     LiveNight.swift           starts/updates/ends the night Live Activity; uploads its push token (the box updates it overnight)
     WakeAlarm.swift           iOS 26 AlarmKit alarm (I'm awake / Snooze to the box); #if canImport(AlarmKit), else notifications
@@ -92,7 +92,7 @@ ios/
     Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
-    Views/TodayView.swift     Today tab: caffeine / drink / mood taps, body clock, TravelView (jet-lag plan)
+    Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan)
     Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
     Views/ExperimentsView.swift  your n-of-1 experiments (start from a template, results, stop)
     Views/HomeSettings.swift  Settings: "This is home" (geofence) and the HomeKit bedroom sensor
@@ -111,7 +111,7 @@ ios/
   Watch/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?" + mood (State of Mind); launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
-    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
+    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows -> POST /signals/ingest (docs/BIOSIGNALS.md); keeps going 3 min after "I'm up" for the stand test
     WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
     WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes
     WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)

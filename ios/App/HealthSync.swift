@@ -35,6 +35,21 @@ final class HealthSync: @unchecked Sendable {
         for (id, kind, unit) in q {
             if let t = HKObjectType.quantityType(forIdentifier: id) { out.append((t, kind, unit)) }
         }
+        // fitness, for the morning readiness (training load) -- docs/BIOSIGNALS.md
+        if let t = HKObjectType.quantityType(forIdentifier: .vo2Max) {
+            out.append((t, "vo2_max", HKUnit(from: "ml/kg*min")))
+        }
+        if let t = HKObjectType.quantityType(forIdentifier: .heartRateRecoveryOneMinute) {
+            out.append((t, "heart_rate_recovery", bpm))
+        }
+        // cycle phase, a night factor (off for steering unless you turn it on)
+        if let t = HKObjectType.categoryType(forIdentifier: .menstrualFlow) {
+            out.append((t, "menstrual_flow", nil))
+        }
+        // beat-to-beat: Apple's own heartbeat series (its HRV readings), and any ECG you take
+        // -- its voltage trace, 512 times a second. Both become beats on the box.
+        out.append((HKSeriesType.heartbeat(), "beats", nil))
+        out.append((HKObjectType.electrocardiogramType(), "ecg", nil))
         if #available(iOS 18.0, *),
            let t = HKObjectType.quantityType(forIdentifier: .appleSleepingBreathingDisturbances) {
             out.append((t, "breathing_disturbances", .count()))
@@ -119,9 +134,13 @@ final class HealthSync: @unchecked Sendable {
             do {
                 let (samples, anchor) = try await newSamples(type)
                 if !samples.isEmpty {
-                    for chunk in stride(from: 0, to: samples.count, by: 500) {
-                        let part = Array(samples[chunk..<min(chunk + 500, samples.count)])
-                        try await send(part, kind: kind, unit: unit)
+                    if kind == "beats" || kind == "ecg" {
+                        try await sendSignals(samples, kind: kind)
+                    } else {
+                        for chunk in stride(from: 0, to: samples.count, by: 500) {
+                            let part = Array(samples[chunk..<min(chunk + 500, samples.count)])
+                            try await send(part, kind: kind, unit: unit)
+                        }
                     }
                     sent += samples.count
                 }
@@ -136,6 +155,75 @@ final class HealthSync: @unchecked Sendable {
         defaults.set(Date(), forKey: "health.lastSync")
         defaults.set(summary, forKey: "health.lastResult")
         return summary
+    }
+
+    // MARK: beat-to-beat (POST /signals/ingest)
+
+    /// Heartbeat series -> `beats` chunks (one per unbroken run of beats); ECGs -> `ecg` chunks.
+    private func sendSignals(_ samples: [HKSample], kind: String) async throws {
+        var chunks: [[String: Any]] = []
+        for s in samples {
+            let t0 = s.startDate.timeIntervalSince1970
+            if let hb = s as? HKHeartbeatSeriesSample {
+                for run in try await beatRuns(hb) where run.count >= 5 {
+                    chunks.append(["kind": "beats", "t0": t0, "rate_hz": 0, "channels": 1,
+                                   "values": run.map { ($0 * 1000).rounded() / 1000 },
+                                   "source": "apple_hrv"])
+                }
+            } else if let e = s as? HKElectrocardiogram {
+                let fs = e.samplingFrequency?.doubleValue(for: .hertz()) ?? 512
+                let v = try await ecgMicrovolts(e)
+                guard v.count >= Int(fs) * 10 else { continue }
+                chunks.append(["kind": "ecg", "t0": t0, "rate_hz": fs, "channels": 1,
+                               "values": v.map { ($0 * 10).rounded() / 10 },
+                               "source": "apple_ecg"])
+            }
+        }
+        // ECGs are ~15k values each: a few per request
+        var i = 0
+        while i < chunks.count {
+            let n = kind == "ecg" ? 2 : 40
+            try await api.sendSignals(Array(chunks[i..<min(i + n, chunks.count)]))
+            i += n
+        }
+    }
+
+    /// The series' beat times (seconds from its start), split where the Watch lost the pulse.
+    private func beatRuns(_ s: HKHeartbeatSeriesSample) async throws -> [[Double]] {
+        let acc = Accumulator()
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKHeartbeatSeriesQuery(heartbeatSeries: s) { _, t, gap, done, err in
+                if let err {
+                    if acc.finish() { cont.resume(throwing: err) }
+                    return
+                }
+                acc.beat(t, gap: gap)
+                if done, acc.finish() { cont.resume(returning: acc.runs) }
+            }
+            store.execute(q)
+        }
+    }
+
+    private func ecgMicrovolts(_ e: HKElectrocardiogram) async throws -> [Double] {
+        let acc = Accumulator()
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKElectrocardiogramQuery(e) { _, result in
+                switch result {
+                case .measurement(let m):
+                    if let v = m.quantity(for: .appleWatchSimilarToLeadI)?
+                        .doubleValue(for: .voltUnit(with: .micro)) {
+                        acc.beat(v, gap: false)
+                    }
+                case .done:
+                    if acc.finish() { cont.resume(returning: acc.runs.first ?? []) }
+                case .error(let err):
+                    if acc.finish() { cont.resume(throwing: err) }
+                @unknown default:
+                    break
+                }
+            }
+            store.execute(q)
+        }
     }
 
     private func send(_ samples: [HKSample], kind: String, unit: HKUnit?) async throws {
@@ -161,4 +249,28 @@ final class HealthSync: @unchecked Sendable {
                                    ends: kind == "sleep" ? ends : nil,
                                    values: values, source: source)
     }
+}
+
+/// Collects a query's callbacks (HealthKit calls them on its own queue) and makes sure the
+/// continuation is resumed once.
+private final class Accumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _runs: [[Double]] = [[]]
+    private var finished = false
+
+    func beat(_ v: Double, gap: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if gap, !(_runs.last?.isEmpty ?? true) { _runs.append([]) }
+        _runs[_runs.count - 1].append(v)
+    }
+
+    /// true the first time only
+    func finish() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if finished { return false }
+        finished = true
+        return true
+    }
+
+    var runs: [[Double]] { lock.lock(); defer { lock.unlock() }; return _runs }
 }

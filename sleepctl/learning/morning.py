@@ -24,7 +24,8 @@ from typing import Dict, List, Optional, Tuple
 
 BASELINE_DAYS = 28
 MIN_BASELINE = 7
-CAUSE_WORDS = {"noise": "a noise", "phone": "picking up the phone", "unexplained": "nothing obvious"}
+CAUSE_WORDS = {"noise": "a noise", "phone": "picking up the phone",
+               "breathing": "a pause in your breathing", "unexplained": "nothing obvious"}
 
 
 # ------------------------------------------------------------------ helpers
@@ -97,7 +98,7 @@ def why(conn, night_date: str, tonight_plan: Optional[dict] = None,
         first = "No awakenings the bed noticed"
     else:
         parts = []
-        for c in ("noise", "phone", "unexplained"):
+        for c in ("noise", "breathing", "phone", "unexplained"):
             k = causes.get(c, 0)
             if k:
                 parts.append(f"{k} by {CAUSE_WORDS[c]}" if c != "unexplained"
@@ -176,8 +177,34 @@ def _delta(value: Optional[float], base: List[float]) -> Optional[float]:
     return value - statistics.median(base)
 
 
+def hr_dip_pct(conn, today: date) -> Optional[float]:
+    """How far heart rate fell overnight: (yesterday 10-20 h mean - last night 00-06 h mean) /
+    daytime mean, %. Under 10% ("non-dipping") is a recovery flag."""
+    d0 = datetime.combine(today - timedelta(days=1), datetime.min.time())
+    day = [v for t, v in _health_rows(conn, "heart_rate", d0 + timedelta(hours=10),
+                                      d0 + timedelta(hours=20))]
+    night = [v for t, v in _health_rows(conn, "heart_rate", d0 + timedelta(hours=24),
+                                        d0 + timedelta(hours=30))]
+    if len(day) < 10 or len(night) < 10:
+        return None
+    dm, nm = statistics.fmean(day), statistics.fmean(night)
+    return round((dm - nm) / dm * 100.0, 1) if dm > 0 else None
+
+
+def training_load(conn, today: date) -> Optional[float]:
+    """Acute:chronic workout minutes (last 7 days vs the 28-day weekly average)."""
+    end = datetime.combine(today, datetime.min.time())
+    rows = _health_rows(conn, "workout_minutes", end - timedelta(days=28), end)
+    if not rows:
+        return None
+    acute = sum(v for t, v in rows if t >= end - timedelta(days=7))
+    chronic = sum(v for _, v in rows) / 4.0
+    return round(acute / chronic, 2) if chronic >= 30 else None
+
+
 def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None,
-              sleep_h: Optional[float] = None, need_h: float = 8.0) -> dict:
+              sleep_h: Optional[float] = None, need_h: float = 8.0,
+              check: Optional[dict] = None) -> dict:
     today = today or datetime.now().date()
     last = today - timedelta(days=1)                       # last night's evening date
     metrics = {
@@ -218,8 +245,30 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
             score -= min(15.0, 6.0 * short)
             if short >= 1.0:
                 reasons.append(f"{sleep_h:.1f} h asleep last night")
+    # The morning check (camera pulse / ECG HRV, the stand test: learning.biosignals)
+    if check:
+        rv = check.get("rmssd_vs_usual")
+        if isinstance(rv, (int, float)):
+            if rv <= 0.8:
+                score -= 8.0
+                reasons.append("morning HRV check below your usual")
+            elif rv >= 1.15:
+                score += 4.0
+        sr = check.get("stand_rise_vs_usual")
+        if isinstance(sr, (int, float)) and sr >= 8.0:
+            score -= 6.0
+            reasons.append("stand test: heart rate rose more than usual")
+    dip = hr_dip_pct(conn, today)
+    if dip is not None and dip < 10.0:
+        score -= 4.0
+        reasons.append("heart rate barely dipped overnight")
+    load = training_load(conn, today)
+    extra_sleep = 0
+    if load is not None and load >= 1.3:
+        reasons.append(f"training load up ({load:.1f}x your usual)")
+        extra_sleep = 30
     score = max(0.0, min(100.0, score))
-    known = sum(1 for k in ("hrv", "rhr") if z[k] is not None)
+    known = sum(1 for k in ("hrv", "rhr") if z[k] is not None) + (1 if check else 0)
 
     # illness watch: two or more signals off baseline together
     flags = []
@@ -240,7 +289,10 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
         call, advice = "Ready", "a good day for a hard session"
     else:
         call, advice = "Normal day", "train as planned; keep tonight's bedtime"
+    if extra_sleep and call != "Easy day":
+        advice += f"; your training load is up, so aim for {extra_sleep} min more sleep"
     out = {"score": round(score) if known or debt_h is not None or sleep_h is not None else None,
+           "hr_dip_pct": dip, "training_load": load, "check": check,
            "call": call, "advice": advice, "reasons": reasons,
            "values": {k: (round(v, 2) if v is not None else None) for k, v in vals.items()},
            "z": {k: (round(v, 2) if v is not None else None) for k, v in z.items()},

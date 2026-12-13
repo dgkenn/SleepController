@@ -40,6 +40,7 @@ LABELS = {
     "late_workout": "Workout in the evening", "low_mood": "Low mood that day",
     "humid_room": "Humid bedroom (60%+)", "dry_room": "Dry bedroom (30% or less)",
     "breathing": "Wind-down breathing before bed",
+    "late_meal": "Ate after 21:00", "luteal": "Second half of your cycle",
 }
 #: A night the nightstand phone heard at least this many snores counts as a snoring night.
 SNORE_NIGHT_MIN = 20
@@ -179,6 +180,20 @@ def _sensed(conn, rows: List[dict]) -> None:
     workouts = _health_by_day(conn, "workout_minutes")
     late_workouts = _health_by_day(conn, "workout_minutes", from_hour=LATE_WORKOUT_HOUR)
     mood = _health_mean_by_day(conn, "state_of_mind")
+    late_meals, meals_any = set(), False
+    try:
+        for (ts,) in conn.execute("SELECT ts FROM events WHERE code = 'meal'").fetchall():
+            d = datetime.fromisoformat(str(ts))
+            meals_any = True
+            if d.hour >= 21 or d.hour < 3:
+                late_meals.add((d - timedelta(hours=12)).date().isoformat())
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning.cycle import phases_by_night
+        cyc = phases_by_night(conn)
+    except Exception:
+        cyc = {}
     breathed = set()
     breathed_any = False
     try:
@@ -213,6 +228,9 @@ def _sensed(conn, rows: List[dict]) -> None:
         # wind-down breathing: judged once you have done it at least once
         r["breathing"] = (None if not breathed_any
                           else int(r["date"] in breathed))
+        r["late_meal"] = None if not meals_any else int(r["date"] in late_meals)
+        if cyc:
+            r["luteal"] = None if r["date"] not in cyc else int(cyc[r["date"]] == "luteal")
         h = (room.get(r["date"]) or {}).get("humidity")
         r["humid_room"] = None if h is None else int(h >= HUMID_RH)
         r["dry_room"] = None if h is None else int(h <= DRY_RH)

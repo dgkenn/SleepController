@@ -4456,10 +4456,109 @@ def morning_card(repo, audit: dict | None = None, now: datetime | None = None) -
     debt = (audit or {}).get("debt_h")
     sleep_h = (night.total_sleep_min / 60.0) if night is not None and night.total_sleep_min else None
     try:
-        out["readiness"] = morning.readiness(repo.conn, now.date(), debt_h=debt, sleep_h=sleep_h)
+        from sleepctl.learning import biosignals
+        check = biosignals.latest_check(repo.conn)
+    except Exception:
+        check = None
+    try:
+        out["readiness"] = morning.readiness(repo.conn, now.date(), debt_h=debt, sleep_h=sleep_h,
+                                             check=check)
     except Exception:
         out["readiness"] = None
+    if night is not None and out.get("why"):
+        # the night's breathing, pauses and positions from the new signals
+        try:
+            from sleepctl.learning import biosignals, night_events
+            lo, hi = morning.night_window(str(night.date))
+            snores = [t for t, k, _ in night_events.events_between(
+                repo.conn, lo.timestamp(), hi.timestamp(), kinds=("snore",))]
+            ns = biosignals.night_summary(repo.conn, lo.timestamp(), hi.timestamp(), snores)
+            out["signals"] = ns
+            extra_bits = []
+            if ns.get("breathing_pauses"):
+                extra_bits.append(f"your breathing paused {ns['breathing_pauses']} times")
+            if ns.get("turns") is not None:
+                extra_bits.append(f"you changed position {ns['turns']} times")
+            if extra_bits:
+                out["why"]["sentence"] += " " + "; ".join(extra_bits).capitalize() + "."
+        except Exception:
+            pass
     return out
+
+
+# ================================================================================
+# When the beat-to-beat detail matters most. The Watch takes 30-s 800 Hz heartbeat windows
+# (wrist ballistocardiography) every few minutes while still; the box asks for them more often
+# at the moments they change a decision. (A morning ECG adds little over the camera pulse
+# check, so it is not prompted; any ECG taken in the ECG app is still read and used.)
+# ================================================================================
+BCG_EVERY_DEFAULT_S = 600
+BCG_EVERY_KEY_S = 180
+
+
+def sonar_directive(repo) -> bool:
+    """Whether the nightstand phone should run its sonar (an inaudible 19 kHz tone whose echo
+    shows breathing): only in a night session the Watch isn't covering -- no wrist motion
+    received in the last 10 minutes. docs/BIOSIGNALS.md."""
+    try:
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        if str(rt.get("state") or "").lower() not in _LA_PHASES:
+            return False
+        from sleepctl.learning import biosignals
+        biosignals.ensure_schema(repo.conn)
+        r = repo.conn.execute("SELECT MAX(t0) FROM signal_chunks WHERE kind = 'wrist_acc_lf'"
+                              ).fetchone()
+        last = r[0] if r else None
+        return last is None or datetime.now(timezone.utc).timestamp() - float(last) > 600
+    except Exception:
+        return False
+
+
+def bcg_directive(repo, now: datetime | None = None) -> dict:
+    """``{"bcg_every_s", "reason"}`` for the Watch (returned by /watch/ingest)."""
+    now = now or datetime.now()
+    every, reason = BCG_EVERY_DEFAULT_S, "routine"
+    try:
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        extra = rt.get("extra") or {}
+        state = str(rt.get("state") or "").lower()
+        if state not in _LA_PHASES:
+            return {"bcg_every_s": 0, "reason": "no session"}
+        # a real beat stream (Verity / H10) already flowing: the wrist windows add little
+        try:
+            cut = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+            r = repo.conn.execute("SELECT source FROM rr_intervals WHERE ts >= ? ORDER BY id DESC "
+                                  "LIMIT 1", (cut,)).fetchone()
+            if r is not None and r[0] not in ("watch_bcg", "apple_hrv"):
+                return {"bcg_every_s": 1800, "reason": "beat stream from a strap"}
+        except Exception:
+            pass
+        w = str((extra.get("wake") or {}).get("wake_time") or "")
+        alarm = None
+        if w:
+            hh, mm = (int(x) for x in (w[11:16] if "T" in w else w[:5]).split(":"))
+            alarm = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if alarm < now - timedelta(hours=1):
+                alarm += timedelta(days=1)
+        causes = extra.get("wake_causes") or []
+        last_wake = None
+        if causes:
+            try:
+                last_wake = datetime.fromisoformat(str(causes[-1].get("ts")))
+            except Exception:
+                last_wake = None
+        onset = (extra.get("curve") or {}).get("onset_assumed")
+        if state == "wake_window" or (alarm and timedelta(0) <= alarm - now <= timedelta(minutes=50)):
+            every, reason = BCG_EVERY_KEY_S, "before the alarm: finding light sleep"
+        elif state == "wake_recovery" or (last_wake and now - last_wake <= timedelta(minutes=20)):
+            every, reason = BCG_EVERY_KEY_S, "after an awakening: is it settling?"
+        elif state == "induction":
+            every, reason = BCG_EVERY_KEY_S, "falling asleep: tonight's baseline"
+        elif onset:
+            every, reason = 300, "no live heart rate: beats from the wrist"
+    except Exception:
+        pass
+    return {"bcg_every_s": every, "reason": reason}
 
 
 def watch_today(repo, audit: dict | None = None, now: datetime | None = None) -> dict:

@@ -27,7 +27,8 @@ struct WatchImAwakeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         try await APIClient.shared.wakeUp()
-        await HeartStreamer.shared.stop()
+        // keeps measuring while you get up: the automatic stand test
+        HeartStreamer.shared.stopAfterGettingUp()
         return .result()
     }
 }

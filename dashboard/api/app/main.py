@@ -978,7 +978,45 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
             ok += 1
         else:
             bad += 1
-    return {"ok": True, "ingested": ok, "skipped": bad}
+    # Tell the Watch how often to take its 800 Hz heartbeat windows: more often at the moments
+    # the beat-to-beat detail matters most (services.bcg_directive).
+    try:
+        directive = services.bcg_directive(repo)
+    except Exception:
+        directive = None
+    return {"ok": True, "ingested": ok, "skipped": bad, "capture": directive}
+
+
+class SignalsBody(BaseModel):
+    """Raw-ish biosignal chunks from the Watch and the iPhone (sleepctl/learning/biosignals.py):
+    wrist motion, wrist heartbeat windows, sonar, loudness, camera pulse, ECG, Apple's beats."""
+    chunks: list[dict] = Field(default_factory=list, max_length=50)
+
+
+@app.post("/signals/ingest")
+def signals_ingest(body: SignalsBody, request: Request, token: str | None = None,
+                   repo=Depends(repo_dep)):
+    _bcg_auth(request, token)
+    from sleepctl.learning import biosignals
+    return biosignals.record_chunks(repo.conn, body.chunks)
+
+
+@app.get("/signals/check")
+def signals_check(repo=Depends(repo_dep), user: str = AuthDep):
+    """The latest morning check (camera pulse / ECG HRV, the stand test) against your usual."""
+    from sleepctl.learning import biosignals
+    return {"check": biosignals.latest_check(repo.conn, within_h=24 * 7)}
+
+
+class MealBody(BaseModel):
+    kind: str = Field(default="meal", max_length=20)     # meal | snack
+
+
+@app.post("/meal")
+def meal(body: MealBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """"I ate" from the app: the last meal's time is compared with your nights."""
+    repo.log_event("wellness", "info", "meal", f"{body.kind} logged", {"kind": body.kind})
+    return {"ok": True}
 
 
 class NightstandBody(BaseModel):
@@ -994,7 +1032,9 @@ def nightstand_ingest(body: NightstandBody, request: Request, token: str | None 
     ``{"t": unix s, "kind", "value"?, "conf"?}``. sleepctl/learning/night_events.py."""
     _bcg_auth(request, token)
     from sleepctl.learning import night_events
-    return night_events.record(repo.conn, body.events, source="iphone")
+    out = night_events.record(repo.conn, body.events, source="iphone")
+    out["sonar"] = services.sonar_directive(repo)
+    return out
 
 
 @app.post("/automation/sleep")

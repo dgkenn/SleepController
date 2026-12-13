@@ -34,6 +34,16 @@ struct TodayView: View {
                         Label("Two drinks", systemImage: "wineglass")
                     }
                 }
+                Section {
+                    Button { log(done: "Meal logged") { try await APIClient.shared.meal(kind: "meal") } } label: {
+                        Label("I just ate", systemImage: "fork.knife")
+                    }
+                    Button { log(done: "Snack logged") { try await APIClient.shared.meal(kind: "snack") } } label: {
+                        Label("Snack", systemImage: "carrot.fill")
+                    }
+                } header: { Text("Food") } footer: {
+                    Text("Tap when you finish eating; a meal after 9 pm counts as a late meal in your sleep analysis.")
+                }
                 if #available(iOS 18.0, *) {
                     Section {
                         HStack {
@@ -62,6 +72,11 @@ struct TodayView: View {
                     }
                     NavigationLink("Plan a trip or a schedule change") { TravelView() }
                     NavigationLink("Your experiments") { ExperimentsView() }
+                }
+                Section {
+                    NavigationLink("Pulse check (60 s, fingertip)") { PulseCheckView() }
+                } header: { Text("Morning check") } footer: {
+                    Text("Optional. The stand test runs by itself when you get out of bed with the Watch on.")
                 }
                 Section { NavigationLink("Apple Health sync") { HealthView() } }
             }

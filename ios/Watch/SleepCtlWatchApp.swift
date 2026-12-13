@@ -140,7 +140,7 @@ struct WatchSleepControls: View {
                 Button("I'm awake") {
                     Task {
                         await model.wakeUp()
-                        await heart.stop()
+                        heart.stopAfterGettingUp()
                     }
                 }
                 .tint(.orange)

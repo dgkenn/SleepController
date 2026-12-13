@@ -44,6 +44,8 @@ KEPT = {
     "environmental_audio_exposure",
     # the app's mood log (Health "State of Mind" valence, -1..1) and workouts (minutes)
     "state_of_mind", "workout_minutes",
+    # fitness and cycle (docs/BIOSIGNALS.md): readiness and the disruptor analysis
+    "vo2_max", "heart_rate_recovery", "menstrual_flow",
 }
 #: Other spellings of a kept metric (export apps and watchOS versions differ).
 _METRIC_ALIASES = {
@@ -113,6 +115,9 @@ RANGES = {
     "environmental_audio_exposure": (0.0, 140.0),   # dBA
     "state_of_mind": (-1.0, 1.0),               # valence: very unpleasant .. very pleasant
     "workout_minutes": (0.0, 1440.0),           # one workout's duration, stamped at its start
+    "vo2_max": (10.0, 90.0),                    # ml/kg/min (Apple's cardio fitness)
+    "heart_rate_recovery": (0.0, 100.0),        # bpm drop 1 min after a workout
+    "menstrual_flow": (0.0, 5.0),               # HKCategoryValueVaginalBleeding raw value
 }
 #: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
 WRIST_DEVIATION_RANGE = (-5.0, 5.0)
@@ -664,6 +669,9 @@ _NUMERIC_KINDS = {
     "environmental_audio_exposure": "environmental_audio_exposure",
     "mood": "state_of_mind", "state_of_mind": "state_of_mind",
     "workout": "workout_minutes", "workout_minutes": "workout_minutes",
+    "vo2max": "vo2_max", "vo2_max": "vo2_max",
+    "hr_recovery": "heart_rate_recovery", "heart_rate_recovery": "heart_rate_recovery",
+    "menstrual_flow": "menstrual_flow",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.
@@ -768,7 +776,7 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         else:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
                     "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature, "
-                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout",
+                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout, vo2max, hr_recovery, menstrual_flow",
                     "got": kind[:30]}
     if kind in ("sleep", "sleep_analysis"):
         # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the

@@ -41,7 +41,7 @@ struct WatchAlarmScreen: View {
                     WKInterfaceDevice.current().play(.success)
                     Task {
                         await model.wakeUp()
-                        await heart.stop()
+                        heart.stopAfterGettingUp()
                     }
                 } label: {
                     VStack(spacing: 0) {
@@ -118,7 +118,7 @@ struct WatchNightScreen: View {
             Button("I'm awake") {
                 Task {
                     await model.wakeUp()
-                    await heart.stop()
+                    heart.stopAfterGettingUp()
                 }
             }
             Button("Cancel", role: .cancel) {}

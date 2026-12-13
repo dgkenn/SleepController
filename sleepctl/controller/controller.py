@@ -1213,6 +1213,8 @@ class SleepController:
             from sleepctl.learning.night_events import SOUND_KINDS, CAUSE_LOOKBACK_S
             if self._night_event_within(now, SOUND_KINDS, CAUSE_LOOKBACK_S):
                 cause = "noise"
+            elif self._night_event_within(now, ("breath_pause",), CAUSE_LOOKBACK_S):
+                cause = "breathing"          # an airway arousal, not the bed's temperature
             elif getattr(self, "_pickup_wake", False):
                 cause = "phone"
             else:
@@ -1407,7 +1409,7 @@ class SleepController:
                 # mostly breaks the REM-rich back of the night, when thermoregulation is weak
                 # (Okamoto-Mizuno 2012; Raymann 2008). docs/THERMAL_SCHEDULE.md.
                 # ...unless a sound woke them: then the bed was not the cause.
-                if getattr(self, "last_wake_cause", None) != "noise":
+                if getattr(self, "last_wake_cause", None) not in ("noise", "breathing"):
                     self._note_cold_awakening()
         elif state is ControllerState.WAKE_WINDOW:
             # Multi-signal orchestrator: fuse the calibrated P(wake) with stage to catch a real
