@@ -51,6 +51,8 @@ logs and feedback screenshots on a `ci-reports` branch. This repository is **pub
 
 TestFlight builds expire after 90 days; internal testers need no review.
 
+Status 2026-12-13: secrets set and the app registered by the owner; first upload started.
+
 ## Day to day
 
 A commit with `[testflight]` in its message (or GitHub → Actions → iOS TestFlight → Run
