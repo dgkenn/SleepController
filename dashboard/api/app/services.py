@@ -4238,6 +4238,107 @@ def update_live_activity(repo, now: datetime | None = None, transport=None) -> s
 
 
 # ================================================================================
+# The Watch's (and the phone Home's) day at a glance: one small payload the Watch fetches every
+# ~15 min, then picks its screen from the clock and from whether it is home (ios/Shared/
+# DayContext.swift). Everything optional; any part that fails is left out.
+# ================================================================================
+DAYLIGHT_GOAL_MIN = 30          # minutes outdoors a day (morning best for the body clock)
+CAFFEINE_CLEAR_H = 8            # last caffeine this long before bed
+CAFFEINE_CUTOFF_LATEST_H = 14   # ...and never later than this hour (the disruptor analysis' line)
+
+
+def _health_today(repo, metric: str, now: datetime) -> tuple[float, str | None]:
+    """(sum today, local HH:MM of the latest sample) for an apple_health metric."""
+    total, last = 0.0, None
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        rows = repo.conn.execute("SELECT ts, value FROM apple_health WHERE metric = ? AND ts >= ?",
+                                 (metric, (start - timedelta(days=1)).isoformat())).fetchall()
+    except Exception:
+        return total, last
+    latest = None
+    for ts, v in rows:
+        try:
+            d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            d = d.astimezone().replace(tzinfo=None) if d.tzinfo else d
+        except Exception:
+            continue
+        if d >= start and v is not None:
+            total += float(v)
+            if latest is None or d > latest:
+                latest = d
+    return total, (latest.strftime("%H:%M") if latest else None)
+
+
+def watch_today(repo, audit: dict | None = None, now: datetime | None = None) -> dict:
+    now = now or datetime.now()
+    out: dict = {"generated": now.replace(microsecond=0).isoformat()}
+    try:
+        rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+        extra = rt.get("extra") or {}
+        out["away"] = bool(extra.get("away"))
+        out["session_running"] = str(rt.get("state") or "").lower() in _LA_PHASES
+    except Exception:
+        pass
+    t = (audit or {}).get("tonight") or {}
+    if t:
+        out["tonight"] = {k: t.get(k) for k in ("in_bed_by", "asleep_by", "lights_down_by", "wake")}
+        out["wake_is_usual"] = bool(t.get("wake_is_usual"))
+        try:
+            hh, mm = (int(x) for x in str(t["in_bed_by"]).split(":"))
+            bed_min = hh * 60 + mm + (1440 if hh < 12 else 0)
+            cut = min(bed_min - CAFFEINE_CLEAR_H * 60, CAFFEINE_CUTOFF_LATEST_H * 60)
+            out["caffeine_cutoff"] = f"{int(cut // 60) % 24:02d}:{int(cut % 60):02d}"
+        except Exception:
+            out["caffeine_cutoff"] = f"{CAFFEINE_CUTOFF_LATEST_H:02d}:00"
+    for k in ("debt_h", "sleep_debt_h"):
+        if (audit or {}).get(k) is not None:
+            out["debt_h"] = audit[k]
+            break
+    try:
+        st = checkin_status(repo)
+        out["checkin_due"] = bool(st.get("due"))
+        ln = st.get("last_night") or {}
+        if ln:
+            out["last_night"] = {"date": ln.get("date"),
+                                 "sleep_h": (round(ln["total_sleep_min"] / 60.0, 1)
+                                             if ln.get("total_sleep_min") else None),
+                                 "wake_ups": ln.get("wake_events"),
+                                 "deep_min": ln.get("deep_min"), "rem_min": ln.get("rem_min")}
+    except Exception:
+        pass
+    caf, caf_last = _health_today(repo, "dietary_caffeine", now)
+    out["caffeine_mg"] = round(caf)
+    out["caffeine_last"] = caf_last
+    dl, _ = _health_today(repo, "time_in_daylight", now)
+    out["daylight_min"] = round(dl)
+    out["daylight_goal_min"] = DAYLIGHT_GOAL_MIN
+    alc, _ = _health_today(repo, "alcoholic_beverages", now)
+    out["drinks"] = round(alc, 1)
+    try:
+        from sleepctl.learning.circadian_model import latest
+        m = latest(repo.conn, fresh_h=72.0)
+        if m:
+            out["body_clock"] = {"dlmo": m.get("dlmo_clock"), "cbtmin": m.get("cbtmin_clock"),
+                                 "natural_wake": m.get("natural_wake_clock")}
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning import shift_plan
+        p = shift_plan.active(repo.conn)
+        day = next((d for d in (p or {}).get("days") or []
+                    if d.get("date") == now.date().isoformat()), None)
+        if day:
+            out["travel_today"] = {"phase": day.get("phase"), "home": day.get("home"),
+                                   "destination": day.get("destination"),
+                                   "shifted_h": day.get("shifted_h"),
+                                   "shift_h": (p or {}).get("shift_h")}
+    except Exception:
+        pass
+    return out
+
+
+# ================================================================================
 # Advisory CBT-I sleep-window guidance (sleepctl.cbti)
 #
 # PURELY ADVISORY. Sleep restriction is the first-line evidence-based treatment for the

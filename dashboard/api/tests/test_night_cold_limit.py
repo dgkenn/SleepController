@@ -84,3 +84,40 @@ def test_auto_holds_a_cold_extreme_for_45_min_not_an_hour():
     d._user_override = None
     d._adopt_user_override(-20, 2, T0)                  # ~77 F: inside the margin
     assert d._user_override["until"] == T0 + timedelta(minutes=60)
+
+
+def test_a_second_cold_choice_the_same_night_stands():
+    # 2026-12-11: the user set -2.5, -3 and -2 on purpose; the limit warmed each back.
+    d = _daemon()
+    d.mode = "manual"
+    d.manual_target_f = 74.0
+    d._limit_night_cold_manual(T0)
+    d._limit_night_cold_manual(T0 + timedelta(minutes=45))
+    assert d.manual_target_f == 79.0 and d._manual_limit_f == 79.0
+    d.manual_target_f = 73.0                            # chosen cold again
+    d._limit_night_cold_manual(T0 + timedelta(minutes=70))
+    d._limit_night_cold_manual(T0 + timedelta(minutes=200))
+    assert d.manual_target_f == 73.0                    # left alone for the rest of the night
+    # the next night the limit is back
+    nxt = T0 + timedelta(days=1)
+    d.manual_target_f = 70.0
+    d._limit_night_cold_manual(nxt)
+    d._limit_night_cold_manual(nxt + timedelta(minutes=46))
+    assert d.manual_target_f == 79.0
+
+
+def test_the_limits_own_setting_is_not_a_comfort_choice():
+    import json
+    import sqlite3
+    from sleepctl.learning import comfort_revealed as cr
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE state_history (ts TEXT, state TEXT, mode TEXT, extra TEXT)")
+    conn.execute("CREATE TABLE events (ts TEXT, code TEXT, data TEXT)")
+    t = datetime(2026, 12, 12, 1, 0)
+    for k in range(60):
+        conn.execute("INSERT INTO state_history VALUES (?,?,?,?)",
+                     ((t + timedelta(minutes=k)).isoformat(), "maintenance", "manual",
+                      json.dumps({"manual_target_f": 83.0, "manual_by_limit": True})))
+    conn.commit()
+    got = cr._samples(conn, t - timedelta(hours=2))
+    assert not any(v for night in got.values() for v in night.values())

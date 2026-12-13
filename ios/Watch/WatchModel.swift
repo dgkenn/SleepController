@@ -12,6 +12,10 @@ final class WatchModel: NSObject, WCSessionDelegate {
     var error: String?
     var busy = false
     var configured: Bool { !(Store.shared.token ?? "").isEmpty }
+    /// The day at a glance (GET /watch/today), cached so it still shows away or offline.
+    var today: WatchToday? = WatchModel.cachedToday()
+    var place: Place = .unknown
+    private var todayAt: Date?
 
     private let api = APIClient.shared
     private var poll: Task<Void, Never>?
@@ -36,12 +40,31 @@ final class WatchModel: NSObject, WCSessionDelegate {
 
     func refresh() async {
         guard configured else { askPhoneForConfig(); return }
+        if todayAt == nil || Date().timeIntervalSince(todayAt!) > 600 {
+            todayAt = Date()
+            place = await api.probePlace()
+            if let t = try? await api.watchToday() {
+                today = t
+                if let d = try? JSON.encoder.encode(t) {
+                    UserDefaults.standard.set(d, forKey: "watch.today")
+                }
+            }
+        }
         do {
             status = try await api.status()
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            // away with no remote access is normal: say so once, quietly
+            self.error = place == .away ? nil : error.localizedDescription
         }
+    }
+
+    /// Re-read the day on the next refresh (after logging something).
+    func invalidateToday() { todayAt = nil }
+
+    private static func cachedToday() -> WatchToday? {
+        guard let d = UserDefaults.standard.data(forKey: "watch.today") else { return nil }
+        return try? JSON.decoder.decode(WatchToday.self, from: d)
     }
 
     func act(_ action: @escaping () async throws -> Void) async {

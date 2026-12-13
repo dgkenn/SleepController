@@ -37,9 +37,7 @@ struct WatchHomeView: View {
                     if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {
                         WatchSnooze(alert: a)
                     }
-                    WatchCheckin()
-                    WatchDial()
-                    WatchSleepControls()
+                    WatchContextView()
                     if let e = model.error ?? heart.error {
                         Text(e).font(.caption2).foregroundStyle(.orange)
                     }

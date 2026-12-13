@@ -588,6 +588,18 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
                                 latency_fallback_min=_plan_onset_latency(repo))
 
 
+@app.get("/watch/today")
+def watch_today(repo=Depends(repo_dep), user: str = AuthDep):
+    """The day at a glance for the Watch (and the phone's Home): tonight's bed/caffeine times,
+    last night, today's caffeine/daylight/drinks, the body clock, a travel plan's day. The Watch
+    chooses its screen from this, the clock, and whether it can reach the box at home."""
+    try:
+        audit = sleep_audit(repo=repo, user=user)
+    except Exception:
+        audit = None
+    return services.watch_today(repo, audit)
+
+
 def _plan_onset_latency(repo):
     """The time to fall asleep the controller's plan uses, so the card and the plan agree."""
     try:

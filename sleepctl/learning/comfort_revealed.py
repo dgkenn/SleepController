@@ -134,6 +134,8 @@ def _samples(conn, since: datetime) -> Dict[str, Dict[str, List[Tuple[float, flo
         if e.get("power_on") is False:
             continue
         if str(mode or "") == "manual":
+            if e.get("manual_by_limit"):
+                continue          # the night cold limit's setting, not yours
             try:
                 f = float(e.get("manual_target_f"))
             except (TypeError, ValueError):

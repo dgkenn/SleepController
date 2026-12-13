@@ -64,6 +64,7 @@ ios/
     APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
     Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
     Wellness.swift            nights, disruptors, body clock, travel plan: models + endpoints
+    DayContext.swift          which part of the day it is (pure, tested), GET /watch/today, home-vs-away probe
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
@@ -98,9 +99,11 @@ ios/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?" + mood (State of Mind); launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
+    WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     Assets.xcassets           Watch icon
   Tests/
     DialTests.swift           dial/level/°F agreement with the box; JSON decoding with missing fields
     ActigraphyTests.swift     Watch movement counts equal the box's (scripts/polar_pmd.py)
+    DayContextTests.swift     the day's phases, bedtimes after midnight, the /watch/today payload
 ```

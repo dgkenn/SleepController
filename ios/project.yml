@@ -145,7 +145,7 @@ targets:
           you fall asleep and steer the bed.
         NSHealthUpdateUsageDescription: >-
           SleepCtl records an overnight session so the Watch keeps measuring your heart rate,
-          and saves the mood you log to Health.
+          and saves the mood, caffeine and drinks you log to Health.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     entitlements:

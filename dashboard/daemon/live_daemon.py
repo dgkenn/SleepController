@@ -1154,7 +1154,8 @@ class LiveDashboardDaemon:
             if prev and prev.get("level") == observed and now < prev.get("until", now):
                 return                      # already holding this one
             cold_edge = self._night_cold_threshold_f()
-            if cold_edge is not None and not side_off and self._session_running():
+            if (cold_edge is not None and not side_off and self._session_running()
+                    and not self._cold_choice_waived(now)):
                 try:
                     from sleepctl.controller.calibration import level_to_fahrenheit
                     if float(level_to_fahrenheit(int(observed))) < cold_edge[0]:
@@ -3103,7 +3104,10 @@ class LiveDashboardDaemon:
             # DEVICE-REPORTED truth read back from the bed (vs the commanded target_level above):
             # device_level = what the Pod says it's actually doing, device_target_level = the level
             # the Pod accepted. Round-trip verification compares these against the command.
-            "extra": {"manual_target_f": self.manual_target_f, "power_on": self.power_on,
+            "extra": {"manual_target_f": self.manual_target_f,
+                      "manual_by_limit": (self.manual_target_f is not None and self.manual_target_f
+                                          == getattr(self, "_manual_limit_f", None)),
+                      "power_on": self.power_on,
                       "away": self.away, "wake": self.wake, "live": True,
                       "device_level": frame.device_level if frame else None,
                       "device_target_level": frame.target_level if frame else None,
@@ -3787,6 +3791,13 @@ class LiveDashboardDaemon:
         edge = float(edge)
         return edge - float(getattr(t, "night_cold_margin_f", 4.0) or 0.0), edge
 
+    def _cold_choice_waived(self, now) -> bool:
+        """True once you chose cold again tonight after the limit eased it back."""
+        try:
+            return getattr(self, "_cold_waived_night", None) == (now - timedelta(hours=12)).date()
+        except Exception:
+            return False
+
     def _limit_night_cold_manual(self, now) -> None:
         """Manual holds its temperature for the night -- including one set on the Pod or in
         the Eight Sleep app, which Manual adopts. A cold extreme is honoured for
@@ -3806,6 +3817,22 @@ class LiveDashboardDaemon:
             if cur >= threshold:
                 self._manual_cold_since = None
                 return
+            if self._cold_choice_waived(now):
+                self._manual_cold_since = None
+                return
+            night = (now - timedelta(hours=12)).date()
+            if getattr(self, "_cold_restored_night", None) == night:
+                # The limit already eased one cold setting back tonight and you chose cold
+                # AGAIN: that is your decision, not a stray tap or the Pod. 2026-12-11 the limit
+                # warmed three deliberate cold settings back, each after 45 min.
+                self._cold_waived_night = night
+                self._manual_cold_since = None
+                self._log(f"night cold limit: you set it cold again ({cur:.1f}F) after it was "
+                          f"eased back -- your choice stands for the rest of the night")
+                self._emit_event("thermal", "info", "night_cold_limit_waived",
+                                 f"cold setting {cur:.1f}F chosen again; limit off tonight",
+                                 {"f": cur})
+                return
             since = getattr(self, "_manual_cold_since", None)
             if since is None or since > now:
                 self._manual_cold_since = since = now
@@ -3815,6 +3842,9 @@ class LiveDashboardDaemon:
             self._manual_cold_since = None
             self._user_override = None          # not re-adopted from the Pod next tick
             self.manual_target_f = round(edge, 1)
+            # the limit's own setting: not a comfort choice (learning.comfort_revealed skips it)
+            self._manual_limit_f = self.manual_target_f
+            self._cold_restored_night = (now - timedelta(hours=12)).date()
             self._persist_power_state()
             self._log(f"night cold limit: {cur:.1f}F held {hold:.0f} min -- back to "
                       f"{edge:.1f}F, the cool edge of your range")
