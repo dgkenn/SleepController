@@ -41,7 +41,7 @@ struct HomeAndBedroomSection: View {
         } header: {
             Text("Home and bedroom")
         } footer: {
-            Text("Arriving home in the evening dims the lights for bed when it's time; a night away turns the bed's away mode on. Only \\"home\\" or \\"away\\" is sent, never where you are. The bedroom sensor becomes the bed's room temperature, and its humidity is compared with your nights.")
+            Text("Arriving home in the evening dims the lights for bed when it's time; a night away turns the bed's away mode on. Only “home” or “away” is sent, never where you are. The bedroom sensor becomes the bed's room temperature, and its humidity is compared with your nights.")
         }
         .task { rooms = await RoomSensors.shared.rooms() }
     }
