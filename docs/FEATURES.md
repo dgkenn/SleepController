@@ -116,3 +116,15 @@ width. Findings and fixes are listed in the commit that updates this section.
   level the device accepted is steady, not frozen.
 - The app and web dashboard show temperatures on the Eight Sleep dial (−10…+10, one decimal),
   °F water small; +/- move one dial step.
+
+## Added 2026-12-13
+
+| Feature | Where | Doc | Verified by |
+|---|---|---|---|
+| Watch heart rate + 50 Hz movement every night; nightstand iPhone (snore/cough/talk, noise, pickups), wired into steering and learning | Watch, iPhone, box | `NIGHT_SENSORS.md` | `tests/test_night_events.py`, `dashboard/api/tests/test_night_sensors_api.py`, `ios/Tests/ActigraphyTests.swift` |
+| "Going to sleep" anywhere: Home, Watch, Siri, Ultra Action button, NFC, Back Tap, Control Center; lights fade off | iPhone, Watch, box | `ios/BEDTIME.md` | `test_evening_lights.py` |
+| Alerts on the iPhone (Apple push): night failures, no heart-rate source, Pod schedule blocked, remote access down, report ready | box → iPhone | `ios/PUSH.md` | `dashboard/api/tests/test_apns_push.py` |
+| The night on the lock screen / Dynamic Island / StandBy, updated by the box overnight | iPhone | `ios/LIVE_ACTIVITY.md` | `test_apns_push.py` (box side); CI build |
+| Real alarms (iOS 26 AlarmKit); Control Center controls (iOS 18) | iPhone | `ios/LIVE_ACTIVITY.md` | CI build (Xcode 26) |
+| SleepECG second live vote + morning rater; Hannay body-clock model → natural wake; DFA α1 | box | `OPEN_SOURCE_MODELS.md` | `tests/test_oss_models.py` (incl. the real worker) |
+| Wellness hub: caffeine/drinks/mood to Health, workouts, Reports (Swift Charts), travel plan with light timing, phone snoring in the airway report | iPhone, Watch, box | `WELLNESS.md` | `tests/test_shift_plan.py`, `test_night_sensors_api.py`, `test_night_events.py` |
