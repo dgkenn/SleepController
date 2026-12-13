@@ -48,9 +48,27 @@ def get(tok: str, path: str):
         return e.code, {}
 
 
+def fingerprints(path: str, kid: str, iss: str) -> None:
+    """Short hashes and shapes only (never the values), so the owner's copy of the key can be
+    compared with the secrets without anyone seeing them."""
+    import hashlib
+    h = lambda v: hashlib.sha256(v.encode() if isinstance(v, str) else v).hexdigest()[:12]
+    pub = subprocess.run(["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"],
+                         capture_output=True).stdout
+    team = os.environ.get("APPLE_TEAM_ID", "")
+    print(f"key id: {len(kid)} chars, sha256 {h(kid)}")
+    print(f"issuer id: {len(iss)} chars, {iss.count('-')} dashes, "
+          f"{'uuid-shaped' if re.fullmatch(r'[0-9a-f-]{36}', iss) else 'NOT uuid-shaped'}, "
+          f"sha256 {h(iss)}; same as team id: {iss.upper() == team}; same as key id: "
+          f"{iss.upper() == kid}")
+    print(f"team id: {len(team)} chars, sha256 {h(team)}")
+    print(f"private key: {'parsed' if pub else 'DID NOT PARSE'}, public key sha256 {h(pub) if pub else '-'}")
+
+
 def main() -> int:
     path = sys.argv[1]
     kid, iss = os.environ.get("ASC_KEY_ID", "").strip(), os.environ.get("ASC_ISSUER_ID", "").strip()
+    fingerprints(path, kid, iss)
     probs = []
     if not re.fullmatch(r"[A-Z0-9]{10}", kid):
         probs.append("ASC_KEY_ID should be the 10-character Key ID (capital letters and digits), "

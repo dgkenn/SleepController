@@ -28,9 +28,19 @@ XC=$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -vi beta | sort -V | tail
 if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
 xcodebuild -version
 
+# Pasted secrets often carry a trailing newline, spaces or Windows line ends; Apple then refuses
+# the key (401). Normalise the IDs, and rebuild the .p8 from its base64 body.
+ASC_KEY_ID=$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+ASC_ISSUER_ID=$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+APPLE_TEAM_ID=$(printf '%s' "$APPLE_TEAM_ID" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+export ASC_KEY_ID ASC_ISSUER_ID APPLE_TEAM_ID
+
 # The API key, for this job only (deleted at the end, and the runner is discarded anyway).
 KEY="${RUNNER_TEMP:-/tmp}/AuthKey_${ASC_KEY_ID}.p8"
-printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY"; chmod 600 "$KEY"
+BODY=$(printf '%s' "$ASC_PRIVATE_KEY" | sed 's/\\n//g' | tr -d '\r' \
+       | sed -e 's/-----BEGIN PRIVATE KEY-----//' -e 's/-----END PRIVATE KEY-----//' | tr -d '[:space:]')
+{ echo "-----BEGIN PRIVATE KEY-----"; printf '%s' "$BODY" | fold -w 64; echo; echo "-----END PRIVATE KEY-----"; } > "$KEY"
+chmod 600 "$KEY"
 trap 'rm -f "$KEY"' EXIT
 grep -q "BEGIN PRIVATE KEY" "$KEY" || fail "ASC_PRIVATE_KEY is not the .p8 text (it must include the BEGIN/END PRIVATE KEY lines)"
 # the key against App Store Connect first: a wrong ID fails here in seconds, not after the build
