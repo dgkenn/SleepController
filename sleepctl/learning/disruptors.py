@@ -35,7 +35,16 @@ LABELS = {
     "stress": "Stress", "illness": "Illness", "travel": "Travel",
     "late_onset": "Asleep an hour later than usual", "short_before": "Short night before",
     "warm_room": "Warmer room", "weekend": "Weekend night", "work_night": "Work night",
+    "snoring": "Snoring (heard by the phone)", "noisy": "Noisy night (sudden sounds)",
+    "low_daylight": "Little daylight that day",
 }
+#: A night the nightstand phone heard at least this many snores counts as a snoring night.
+SNORE_NIGHT_MIN = 20
+#: ...and at least this many sudden loud sounds as a noisy one.
+NOISY_NIGHT_MIN = 3
+#: Caffeine from this local hour on counts as late (Health's logged caffeine, mg).
+LATE_CAFFEINE_HOUR = 14
+LATE_CAFFEINE_MG = 40.0
 
 
 def _rows(conn) -> List[dict]:
@@ -106,6 +115,54 @@ def _measured(conn, rows: List[dict]) -> None:
         prev = by.get((datetime.fromisoformat(r["date"]) - timedelta(days=1)).date().isoformat())
         r["short_before"] = (None if not prev or prev.get("tst") is None
                              else int(prev["tst"] < 390))
+    _sensed(conn, rows)
+
+
+def _health_by_day(conn, metric: str, from_hour: int = 0) -> Dict[str, float]:
+    """Sum of a Health metric per local day, counting samples from ``from_hour`` on."""
+    out: Dict[str, float] = {}
+    try:
+        for ts, v in conn.execute("SELECT ts, value FROM apple_health WHERE metric = ?",
+                                  (metric,)).fetchall():
+            try:
+                d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                d = d.astimezone() if d.tzinfo is not None else d
+            except Exception:
+                continue
+            if d.hour >= from_hour and v is not None:
+                k = d.date().isoformat()
+                out[k] = out.get(k, 0.0) + float(v)
+    except Exception:
+        pass
+    return out
+
+
+def _sensed(conn, rows: List[dict]) -> None:
+    """Factors the phone and the Watch measure (docs/NIGHT_SENSORS.md): snoring and noisy nights
+    from the nightstand phone; little daylight that day; and, where the morning check-in left the
+    chip blank, late caffeine and alcohol logged in Health."""
+    try:
+        from sleepctl.learning import night_events
+        heard = night_events.night_summary(conn)
+    except Exception:
+        heard = {}
+    daylight = _health_by_day(conn, "time_in_daylight")
+    caffeine_late = _health_by_day(conn, "dietary_caffeine", from_hour=LATE_CAFFEINE_HOUR)
+    alcohol = _health_by_day(conn, "alcoholic_beverages", from_hour=12)
+    any_caffeine = _health_by_day(conn, "dietary_caffeine")
+    dl_mid = statistics.median(daylight.values()) if len(daylight) >= 5 else None
+    for r in rows:
+        h = heard.get(r["date"])
+        r["snoring"] = None if h is None else int(h.get("snore", 0) >= SNORE_NIGHT_MIN)
+        r["noisy"] = None if h is None else int(h.get("noise_spike", 0) >= NOISY_NIGHT_MIN)
+        dl = daylight.get(r["date"])
+        r["low_daylight"] = (None if dl_mid is None or dl is None
+                             else int(dl < 0.5 * dl_mid))
+        # Health logs fill a blank chip; a tapped chip always wins.
+        if r.get("caffeine") is None and r["date"] in any_caffeine:
+            r["caffeine"] = int(caffeine_late.get(r["date"], 0.0) >= LATE_CAFFEINE_MG)
+        if r.get("alcohol") is None and r["date"] in alcohol:
+            r["alcohol"] = int(alcohol[r["date"]] > 0)
 
 
 def permutation_p(a: List[float], b: List[float], n: int = PERMUTATIONS,

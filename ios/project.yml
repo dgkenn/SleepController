@@ -46,14 +46,21 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSHealthShareUsageDescription: >-
-          SleepCtl sends your sleep stages, heart rate, HRV, breathing rate, blood oxygen and
-          wrist temperature to your own bed controller at home, so it can learn how you sleep.
+          SleepCtl sends your sleep stages, heart rate, HRV, breathing rate, blood oxygen, wrist
+          temperature and breathing disturbances, and your daylight, steps, caffeine, alcohol and
+          noise exposure, to your own bed controller at home, so it can learn how you sleep.
         NSHealthUpdateUsageDescription: SleepCtl does not write to Health.
         NSLocalNetworkUsageDescription: >-
           SleepCtl talks to your bed controller on your home network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-        UIBackgroundModes: [fetch, processing]
+        NSMicrophoneUsageDescription: >-
+          At night, on the nightstand, SleepCtl listens for snoring, coughing and sudden noises
+          with Apple's on-device sound classifier, so your bed is not blamed for a noise that
+          woke you. Nothing is recorded or sent but the labels.
+        NSMotionUsageDescription: >-
+          SleepCtl notices when you pick the phone up at night, so the bed knows you are awake.
+        UIBackgroundModes: [fetch, processing, audio]
         BGTaskSchedulerPermittedIdentifiers:
           - com.dgkenn.sleepctl.refresh
         SleepCtlAppGroup: group.com.dgkenn.sleepctl
@@ -119,6 +126,9 @@ targets:
         WKCompanionAppBundleIdentifier: com.dgkenn.sleepctl
         ITSAppUsesNonExemptEncryption: false
         WKBackgroundModes: [workout-processing]
+        NSMotionUsageDescription: >-
+          SleepCtl measures your movement overnight so the bed can tell when you fall asleep
+          and when you wake.
         NSHealthShareUsageDescription: >-
           SleepCtl streams your heart rate to your bed controller overnight so it can see when
           you fall asleep and steer the bed.

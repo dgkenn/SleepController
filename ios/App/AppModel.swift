@@ -105,9 +105,16 @@ final class AppModel {
     func wakeUp() async {
         await run("wake") { try await self.api.wakeUp() }
         AlarmNotifications.shared.cancelAll()
+        await NightstandMonitor.shared.stop()
     }
 
     func induce() async { await run("induce") { try await self.api.induce() } }
+
+    /// Going to sleep: nightstand sensors, the Watch's overnight stream, the bed's program.
+    func bedtime() async {
+        let running = status?.isSessionRunning ?? false
+        await run("bedtime") { try await Bedtime.start(sessionRunning: running) }
+    }
     func endSession() async { await run("end") { try await self.api.endSession() } }
 
     func setWake(time: String, windowMin: Int?, vibrationPower: Int?) async {

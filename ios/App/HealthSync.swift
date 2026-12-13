@@ -25,9 +25,19 @@ final class HealthSync: @unchecked Sendable {
             (.oxygenSaturation, "blood_oxygen", .percent()),
             (.restingHeartRate, "resting_heart_rate", bpm),
             (.appleSleepingWristTemperature, "wrist_temperature", .degreeCelsius()),
+            // daytime inputs for the box's disruptor analysis (docs/NIGHT_SENSORS.md)
+            (.timeInDaylight, "daylight", .minute()),
+            (.dietaryCaffeine, "caffeine", .gramUnit(with: .milli)),
+            (.numberOfAlcoholicBeverages, "alcohol", .count()),
+            (.stepCount, "steps", .count()),
+            (.environmentalAudioExposure, "noise", .decibelAWeightedSoundPressureLevel()),
         ]
         for (id, kind, unit) in q {
             if let t = HKObjectType.quantityType(forIdentifier: id) { out.append((t, kind, unit)) }
+        }
+        if #available(iOS 18.0, *),
+           let t = HKObjectType.quantityType(forIdentifier: .appleSleepingBreathingDisturbances) {
+            out.append((t, "breathing_disturbances", .count()))
         }
         return out
     }

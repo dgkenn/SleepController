@@ -77,6 +77,18 @@ class _DecisionTargets:
         return min(seg), max(seg), b - a
 
 
+def _without_noise_wakes(conn, wakes: list) -> list:
+    """Wake ticks a sound on the nightstand explains (sleepctl/learning/night_events.py) are not
+    outcomes of a thermal maneuver: a pre-cool or a deepen did not "fail" because of a car alarm."""
+    if not wakes:
+        return wakes
+    try:
+        from sleepctl.learning import night_events
+        return night_events.drop_explained(conn, wakes)
+    except Exception:
+        return wakes
+
+
 def _sorted_ts(conn: sqlite3.Connection, where: str, windows, lo_inclusive: bool = False) -> list:
     """Sorted ``raw_samples.ts`` matching ``where`` across the span of every ``(id, lo, hi, ...)``
     window: one scan for a whole batch of per-event windows, then a bisect per window. ``where``
@@ -595,7 +607,8 @@ class Repository:
         # transaction: a COUNT per event over the unindexed raw_samples.ts is a full scan each,
         # and running them between UPDATEs held the write lock for the whole backlog -- long
         # enough for another process's write to time out on "database is locked".
-        wakes = _sorted_ts(self.conn, "wake_event = 1", due, lo_inclusive=True)
+        wakes = _without_noise_wakes(self.conn,
+                                     _sorted_ts(self.conn, "wake_event = 1", due, lo_inclusive=True))
         resolved = 0
         for rid, lo, hi in due:
             hit = bisect.bisect_right(wakes, hi) - bisect.bisect_left(wakes, lo)
@@ -647,7 +660,7 @@ class Repository:
         by_stage = {"deep": _sorted_ts(self.conn, "stage = 'deep'", due)}
         if any(d[3] == "rem" for d in due):
             by_stage["rem"] = _sorted_ts(self.conn, "stage = 'rem'", due)
-        wakes = _sorted_ts(self.conn, "wake_event = 1", due)
+        wakes = _without_noise_wakes(self.conn, _sorted_ts(self.conn, "wake_event = 1", due))
 
         def _count(keys, lo, hi):
             return bisect.bisect_right(keys, hi) - bisect.bisect_right(keys, lo)

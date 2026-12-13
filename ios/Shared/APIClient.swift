@@ -161,4 +161,22 @@ public final class APIClient: @unchecked Sendable {
     public func sendHeartRate(_ bpm: Double) async throws {
         try await request("PUT", "/hds", json: ["data": "heartRate:\(Int(bpm.rounded()))"])
     }
+
+    /// The Watch's overnight stream (`POST /watch/ingest`): one entry per ~2 s window,
+    /// `["hr": bpm?, "acc": Actigraphy.Counts.json]`. docs/NIGHT_SENSORS.md.
+    public func sendWatchBatch(_ samples: [[String: Any]], batteryPct: Double?) async throws {
+        var body: [String: Any] = ["samples": samples]
+        if let b = batteryPct, b >= 0 { body["battery_pct"] = (b * 100).rounded() / 100 }
+        try await request("POST", "/watch/ingest", json: body)
+    }
+
+    /// The nightstand phone's events (`POST /nightstand/ingest`): labels, never audio.
+    public func sendNightstand(_ events: [[String: Any]]) async throws {
+        try await request("POST", "/nightstand/ingest", json: ["events": events])
+    }
+
+    /// The morning check-in (`POST /checkin`), rested on the box's 0-10 scale.
+    public func checkin(rested: Double) async throws {
+        try await request("POST", "/checkin", json: ["rested": max(0, min(10, rested))])
+    }
 }

@@ -611,6 +611,14 @@ def score_night(conn, night_date: str, plan_rec: dict,
     # more than a turn-over he never remembers (what leaves him unrefreshed is time awake).
     starts = [(a, awakening_weight((b - a).total_seconds() / 60.0)) for a, b in merged
               if (b - a).total_seconds() / 60.0 >= MIN_AWAKE_MIN]
+    # An awakening a sound explains (the nightstand phone heard a noise spike, a snore, a cough
+    # or talking just before it) says nothing about the temperature that was running.
+    try:
+        from sleepctl.learning import night_events
+        keep = set(night_events.drop_explained(conn, [a for a, _ in starts]))
+        starts = [(a, w) for a, w in starts if a in keep]
+    except Exception:
+        pass
     manual = _manual_changes(conn, onset, final)
     # After a manual change the bed runs the sleeper's own temperature (held ~an hour), not the
     # phase's offset: that stretch is neither exposure nor outcome for the offset.

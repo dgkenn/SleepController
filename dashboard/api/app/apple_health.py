@@ -39,6 +39,9 @@ KEPT = {
     "heart_rate", "resting_heart_rate", "heart_rate_variability", "respiratory_rate",
     "blood_oxygen_saturation", "apple_sleeping_wrist_temperature", "sleeping_wrist_temperature",
     "walking_heart_rate_average", "breathing_disturbances",
+    # daytime inputs for the disruptor analysis (docs/NIGHT_SENSORS.md)
+    "time_in_daylight", "dietary_caffeine", "alcoholic_beverages", "step_count",
+    "environmental_audio_exposure",
 }
 #: Other spellings of a kept metric (export apps and watchOS versions differ).
 _METRIC_ALIASES = {
@@ -101,6 +104,11 @@ RANGES = {
     "blood_oxygen_saturation": (50.0, 100.0),
     "apple_sleeping_wrist_temperature": (25.0, 45.0), "sleeping_wrist_temperature": (25.0, 45.0),
     "breathing_disturbances": (0.0, 200.0),
+    "time_in_daylight": (0.0, 1440.0),          # minutes
+    "dietary_caffeine": (0.0, 2000.0),          # mg
+    "alcoholic_beverages": (0.0, 40.0),         # standard drinks
+    "step_count": (0.0, 200000.0),
+    "environmental_audio_exposure": (0.0, 140.0),   # dBA
 }
 #: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
 WRIST_DEVIATION_RANGE = (-5.0, 5.0)
@@ -644,6 +652,12 @@ _NUMERIC_KINDS = {
     "wrist_temperature": "apple_sleeping_wrist_temperature",
     "sleeping_wrist_temperature": "apple_sleeping_wrist_temperature",
     "breathing_disturbances": "breathing_disturbances",
+    "daylight": "time_in_daylight", "time_in_daylight": "time_in_daylight",
+    "caffeine": "dietary_caffeine", "dietary_caffeine": "dietary_caffeine",
+    "alcohol": "alcoholic_beverages", "alcoholic_beverages": "alcoholic_beverages",
+    "steps": "step_count", "step_count": "step_count",
+    "noise": "environmental_audio_exposure",
+    "environmental_audio_exposure": "environmental_audio_exposure",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.
@@ -748,7 +762,7 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         else:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
                     "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature, "
-                    "breathing_disturbances",
+                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise",
                     "got": kind[:30]}
     if kind in ("sleep", "sleep_analysis"):
         # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the

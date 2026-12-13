@@ -1056,6 +1056,13 @@ class SleepController:
             self.last_arousal = arousal
             wake_detected = arousal.is_awakening
             wake_event = arousal.wake_event
+            # THE PHONE IN HAND. The nightstand phone reports being picked up: whoever lifted it
+            # is awake, whatever the wearable (or its absence) says -- seen at once, not after
+            # the HR/motion voters build up a run.
+            if (not wake_detected and self.sm.state is ControllerState.MAINTENANCE
+                    and self._night_event_within(now, ("pickup",), self.PICKUP_AWAKE_S)):
+                wake_detected = True
+                self._pickup_wake = True
             # Proactive prevention: in maintenance, watch for wake PRECURSORS and pre-empt
             # with a gentle cooling assist before a disturbance becomes an awakening.
             if self.sm.state is ControllerState.MAINTENANCE and not wake_detected:
@@ -1198,6 +1205,23 @@ class SleepController:
         else:
             wake_event = None
         self.last_wake_event = wake_event
+
+        # WHY did they wake? A sound on the nightstand just before (noise spike, snore, cough,
+        # talking) makes it a NOISE awakening: the warm rescue still runs, but it is not read as a
+        # cold one (tonight's floor stays), and the learners drop it (night_events.drop_explained).
+        if wake_detected and self._arousal_started is None:
+            from sleepctl.learning.night_events import SOUND_KINDS, CAUSE_LOOKBACK_S
+            if self._night_event_within(now, SOUND_KINDS, CAUSE_LOOKBACK_S):
+                cause = "noise"
+            elif getattr(self, "_pickup_wake", False):
+                cause = "phone"
+            else:
+                cause = "unexplained"
+            self.last_wake_cause = cause
+            self.wake_causes = (getattr(self, "wake_causes", []) + [
+                {"ts": now.isoformat(timespec="seconds"), "cause": cause}])[-50:]
+        if not wake_detected:
+            self._pickup_wake = False
 
         # Re-settling latency: time from an awakening to physiology re-stabilising.
         if wake_detected and self._arousal_started is None:
@@ -1382,7 +1406,9 @@ class SleepController:
                 # bed at or below neutral is read as a cold one (this user's are), and cold
                 # mostly breaks the REM-rich back of the night, when thermoregulation is weak
                 # (Okamoto-Mizuno 2012; Raymann 2008). docs/THERMAL_SCHEDULE.md.
-                self._note_cold_awakening()
+                # ...unless a sound woke them: then the bed was not the cause.
+                if getattr(self, "last_wake_cause", None) != "noise":
+                    self._note_cold_awakening()
         elif state is ControllerState.WAKE_WINDOW:
             # Multi-signal orchestrator: fuse the calibrated P(wake) with stage to catch a real
             # light-sleep moment early, run the thermal dawn, escalate vibration silently, and
@@ -1738,6 +1764,9 @@ class SleepController:
         self._preempt_episode = None
         self._away_since = None
         self._sleep_onset_time = None
+        self.wake_causes = []
+        self.last_wake_cause = None
+        self._curve_awake_until = None
         self.onset_assumed = False
         self.curve_active = False
         self.curve_events = []
@@ -1779,6 +1808,28 @@ class SleepController:
     #: a light-sleep moment in a 90-minute cycle; applied to a 20-minute power nap it opened
     #: twelve minutes in -- before the sleeper had even reached onset -- and woke them there.
     NAP_WAKE_WINDOW_MAX_MIN = 5.0
+
+    #: A phone pickup this recent means awake now.
+    PICKUP_AWAKE_S = 90.0
+
+    def note_night_events(self, events) -> None:
+        """The nightstand phone's recent events (``night_events.recent``: dicts with a naive
+        local ``ts`` and a ``kind``), set by the daemon every tick."""
+        self._night_events = list(events or [])
+
+    def _night_event_within(self, now, kinds, seconds: float) -> bool:
+        """Did one of ``kinds`` happen in the last ``seconds`` (or up to 30 s "after" now,
+        for clock skew between the phone and this box)?"""
+        for e in getattr(self, "_night_events", None) or []:
+            try:
+                if e.get("kind") not in kinds:
+                    continue
+                dt = (now - e["ts"]).total_seconds()
+            except Exception:
+                continue
+            if -30.0 <= dt <= float(seconds):
+                return True
+        return False
 
     def _blind_night_keeps_session(self, now, cfg) -> bool:
         """Does the no-signal curve keep this heart-rate-less session alive? Only at night
@@ -1962,6 +2013,26 @@ class SleepController:
         else:
             intent = ThermalIntent.NEUTRAL
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
+            # The phone picked up with no heart rate to see it: an awakening all the same. Same
+            # answer as a detected one (COLD RESCUE warmth for WAKE_RECOVERY's 20 min), and the
+            # same cause bookkeeping.
+            if self._night_event_within(now, ("pickup",), self.PICKUP_AWAKE_S):
+                until = getattr(self, "_curve_awake_until", None)
+                if until is None or now > until:
+                    from sleepctl.learning.night_events import SOUND_KINDS, CAUSE_LOOKBACK_S
+                    cause = ("noise" if self._night_event_within(now, SOUND_KINDS,
+                                                                CAUSE_LOOKBACK_S) else "phone")
+                    self.last_wake_cause = cause
+                    self.wake_causes = (getattr(self, "wake_causes", []) + [
+                        {"ts": now.isoformat(timespec="seconds"), "cause": cause}])[-50:]
+                self._curve_awake_until = now + timedelta(
+                    minutes=float(getattr(t, "wake_recovery_minutes", 20) or 20))
+            until = getattr(self, "_curve_awake_until", None)
+            if (until is not None and now <= until
+                    and not bool(getattr(t, "settle_cooling_allowed", True))):
+                self.thermal.phase_offset_f = max(
+                    self.thermal.phase_offset_f,
+                    float(getattr(t, "wake_recovery_warm_f", 0.0) or 0.0))
             off = self.thermal.phase_offset_f
             phase = ""
             if self.autopilot_offsets and self._sleep_onset_time is not None:

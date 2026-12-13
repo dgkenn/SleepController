@@ -12,7 +12,7 @@ def _payload():
             {"date": "2026-11-21 03:19:00 -0500", "qty": 54}]},
         {"name": "heart_rate_variability", "units": "ms", "data": [
             {"date": "2026-11-21 03:20:00 -0500", "qty": 61.5}]},
-        {"name": "step_count", "data": [{"date": "2026-11-21 03:20:00 -0500", "qty": 3}]},
+        {"name": "active_energy", "data": [{"date": "2026-11-21 03:20:00 -0500", "qty": 3}]},
         {"name": "sleep_analysis", "data": [
             {"startDate": "2026-11-21 00:10:00 -0500", "endDate": "2026-11-21 00:40:00 -0500",
              "value": "Core", "source": "Watch"},
@@ -30,7 +30,7 @@ def test_metrics_and_sleep_are_stored(auth_client):
     out = r.json()
     assert out["stored"]["heart_rate"] == 2 and out["stored"]["heart_rate_variability"] == 1
     assert out["sleep_segments"] == 2 and out["stored"]["sleep_totals"] == 5
-    assert "step_count" in out["ignored_metrics"]
+    assert "active_energy" in out["ignored_metrics"]   # steps are kept since 2026-12-13
 
 
 def test_a_resent_window_does_not_duplicate(auth_client):

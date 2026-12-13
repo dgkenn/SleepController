@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import secrets
@@ -832,6 +833,70 @@ def hds_ingest(request: Request, payload: dict = Body(...), token: str | None = 
         hds_port._note(request.client.host if request.client else "?", "PUT", "/ (:3000)",
                        f"rejected {exc.status_code}: {exc.detail}")
         raise
+
+
+class WatchBatchBody(BaseModel):
+    """The Watch's overnight stream, sent every ~30 s: one entry per ~2 s window with the
+    latest heart rate and the accelerometer's actigraphy counts over that window (the
+    ``scripts/polar_pmd.actigraphy_counts`` definitions, in g, so the controller's thresholds
+    apply unchanged)."""
+    samples: list[dict] = Field(default_factory=list, max_length=120)
+    battery_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+
+
+@app.post("/watch/ingest")
+def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = None,
+                 repo=Depends(repo_dep)):
+    """Apple Watch overnight heart rate + motion (ios/Watch/HeartStreamer.swift). Each window
+    goes through the same ingest as the Verity's (``services.ingest_hr``, source
+    ``apple_watch``): data-quality guards, actigraphy counts for the wake detector, the stager,
+    sleep-onset signals. Docs: docs/NIGHT_SENSORS.md."""
+    _bcg_auth(request, token)
+    global _hds_last_link
+    import time as _time
+    now = _time.monotonic()
+    if now - _hds_last_link >= _HDS_LINK_EVERY_S:
+        services.ingest_hr(repo, {"link": "connected", "source": "apple_watch",
+                                  "streams": ["HR + motion (Apple Watch app)"]})
+        _hds_last_link = now
+    if body.battery_pct is not None:
+        services.ingest_hr(repo, {"battery_pct": body.battery_pct, "source": "apple_watch"})
+    ok = bad = 0
+    for smp in body.samples:
+        if not isinstance(smp, dict):
+            bad += 1
+            continue
+        payload = {"source": "apple_watch"}
+        hr = smp.get("hr")
+        if isinstance(hr, (int, float)) and math.isfinite(float(hr)):
+            payload["hr"] = float(hr)
+        if isinstance(smp.get("acc"), dict):
+            payload["acc"] = smp["acc"]
+        if len(payload) == 1:
+            bad += 1
+            continue
+        out = services.ingest_hr(repo, payload)
+        if out.get("ok"):
+            ok += 1
+        else:
+            bad += 1
+    return {"ok": True, "ingested": ok, "skipped": bad}
+
+
+class NightstandBody(BaseModel):
+    """The iPhone on the nightstand (ios/App/NightstandMonitor.swift): labels from Apple's sound
+    classifier and the motion sensors, never audio."""
+    events: list[dict] = Field(default_factory=list, max_length=2000)
+
+
+@app.post("/nightstand/ingest")
+def nightstand_ingest(body: NightstandBody, request: Request, token: str | None = None,
+                      repo=Depends(repo_dep)):
+    """Snore / cough / talking / noise spikes / noise level / phone pickups, each
+    ``{"t": unix s, "kind", "value"?, "conf"?}``. sleepctl/learning/night_events.py."""
+    _bcg_auth(request, token)
+    from sleepctl.learning import night_events
+    return night_events.record(repo.conn, body.events, source="iphone")
 
 
 @app.post("/automation/sleep")

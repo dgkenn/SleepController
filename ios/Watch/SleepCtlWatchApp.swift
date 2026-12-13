@@ -1,9 +1,12 @@
+import HealthKit
 import SwiftUI
+import WatchKit
 
 @main
 struct SleepCtlWatchApp: App {
+    @WKApplicationDelegateAdaptor(WatchAppDelegate.self) private var delegate
     @State private var model = WatchModel()
-    @State private var heart = HeartStreamer()
+    @State private var heart = HeartStreamer.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -34,6 +37,7 @@ struct WatchHomeView: View {
                     if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {
                         WatchSnooze(alert: a)
                     }
+                    WatchCheckin()
                     WatchDial()
                     WatchSleepControls()
                     if let e = model.error ?? heart.error {
@@ -143,5 +147,66 @@ struct WatchSleepControls: View {
             }
         }
         .disabled(model.busy)
+    }
+}
+
+/// The iPhone's bedtime action launches this app with a workout configuration
+/// (`HKHealthStore.startWatchApp`): start the overnight heart rate + movement stream.
+final class WatchAppDelegate: NSObject, WKApplicationDelegate {
+    func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
+        Task { @MainActor in await HeartStreamer.shared.start() }
+    }
+}
+
+/// Morning: "How rested?" in one tap. Goes to the box's check-in (0-10 scale), which the
+/// learners judge nights against (felt vs measured, disruptor analysis). Once a day, 5-14 h.
+struct WatchCheckin: View {
+    @Environment(WatchModel.self) private var model
+    @AppStorage("checkin.lastDate") private var lastDate = ""
+    @State private var sending = false
+    @State private var failed = false
+
+    private var today: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    private var due: Bool {
+        let h = Calendar.current.component(.hour, from: Date())
+        return model.configured && lastDate != today && (5..<14).contains(h)
+            && !(model.status?.isSessionRunning ?? false)
+    }
+
+    var body: some View {
+        if due {
+            VStack(spacing: 4) {
+                Text("How rested?").font(.footnote)
+                HStack(spacing: 3) {
+                    ForEach(1...5, id: \.self) { n in
+                        Button("\(n)") { Task { await send(n) } }
+                            .font(.footnote.bold())
+                            .buttonStyle(.bordered)
+                    }
+                }
+                Text("1 exhausted · 5 great").font(.system(size: 10)).foregroundStyle(.secondary)
+                if failed {
+                    Text("Couldn't reach the bed; try again.").font(.caption2).foregroundStyle(.orange)
+                }
+            }
+            .disabled(sending)
+        }
+    }
+
+    private func send(_ n: Int) async {
+        sending = true
+        defer { sending = false }
+        do {
+            try await APIClient.shared.checkin(rested: Double(n) * 2)
+            lastDate = today
+            failed = false
+        } catch {
+            failed = true
+        }
     }
 }

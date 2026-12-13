@@ -221,16 +221,33 @@ struct SessionCard: View {
                 .buttonStyle(.bordered)
             } else {
                 Button {
-                    Task { await model.induce() }
+                    Task { await model.bedtime() }
                 } label: {
-                    Label("Help me fall asleep", systemImage: "moon.zzz.fill")
+                    Label("Going to sleep", systemImage: "moon.zzz.fill")
                         .frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.borderedProminent)
-                Text("A warm start, then cool to settle; normal night control once you're asleep.")
+                Text("Starts your bedtime curve, the Watch's heart rate and the nightstand sensors. "
+                     + "Leave the phone on its charger by the bed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            NightstandLine()
         }
         .disabled(model.busy != nil)
+    }
+}
+
+/// What the nightstand phone has heard tonight (labels only; nothing is recorded).
+struct NightstandLine: View {
+    private var mon: NightstandMonitor { NightstandMonitor.shared }
+    var body: some View {
+        if mon.running {
+            let c = mon.counts
+            Text("Nightstand sensors on · snores \(c["snore"] ?? 0) · sounds \(c["noise_spike"] ?? 0)"
+                 + " · pickups \(c["pickup"] ?? 0)")
+                .font(.caption2).foregroundStyle(.secondary)
+        } else if let e = mon.error {
+            Text(e).font(.caption2).foregroundStyle(.orange)
+        }
     }
 }

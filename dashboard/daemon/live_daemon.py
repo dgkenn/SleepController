@@ -3095,6 +3095,9 @@ class LiveDashboardDaemon:
                       "simple_control": self._simple(),
                       # No live heart rate: the night follows the learned curve.
                       "curve": self._curve_status(),
+                      # Why tonight's awakenings happened (noise / phone / unexplained).
+                      "wake_causes": (getattr(self.cycle.controller, "wake_causes", None)
+                                      or [])[-8:],
                       # The wake light: configured, and whether a dose is running.
                       "wake_light": self._wake_light_status(),
                       # The phone alarm: ringing or not, backend, sends. No topic, keys or
@@ -5099,6 +5102,13 @@ class LiveDashboardDaemon:
             self.cycle.controller.actuation_suspended = ((self.mode != "auto")
                                                          or bool(self.dry_run) or self._simple())
             self._bedtime_settings()
+            try:
+                # The nightstand phone's last few minutes (pickups, sounds): docs/NIGHT_SENSORS.md
+                from sleepctl.learning import night_events
+                self.cycle.controller.note_night_events(
+                    night_events.recent(self.repo.conn, minutes=10))
+            except Exception as exc:
+                self._skip("night events", exc)
             decision = self.cycle.decide(frame, self.context, now)
             if self._session_running():
                 self._last_session_seen_at = now

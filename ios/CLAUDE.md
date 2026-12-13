@@ -59,6 +59,7 @@ ios/
     Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case)
     Store.swift               box addresses, token (Keychain + App Group copy), last status cache
     APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
+    Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
@@ -66,6 +67,8 @@ ios/
     HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery)
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
+    NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only)
+    Bedtime.swift             one bedtime routine (Home button, Siri, Shortcuts/NFC, Action button): nightstand + Watch + bed; App Intents
     Assets.xcassets           app icon (PNG generated in CI from dashboard/web/public/icon-512.png)
     Views/RootView.swift      sign-in gate + tab bar; LoginView
     Views/HomeView.swift      dial card (+/-, bed now, heading to, room), snooze card, alarm, session buttons
@@ -77,10 +80,11 @@ ios/
   Widgets/
     SleepCtlWidgets.swift     lock screen + home screen widget: dial, room, alarm (fetches /status itself)
   Watch/
-    SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep"
+    SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?"; launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
-    HeartStreamer.swift       overnight workout session -> heart rate -> PUT /hds (replaces the HDS app)
+    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
     Assets.xcassets           Watch icon
   Tests/
     DialTests.swift           dial/level/°F agreement with the box; JSON decoding with missing fields
+    ActigraphyTests.swift     Watch movement counts equal the box's (scripts/polar_pmd.py)
 ```

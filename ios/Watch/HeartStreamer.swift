@@ -1,27 +1,49 @@
+import CoreMotion
 import Foundation
 import HealthKit
 import Observation
+import WatchKit
 
-/// Overnight heart rate from the Watch to the bed, replacing the HDS app.
+/// Overnight heart rate AND movement from the Watch to the bed (docs/NIGHT_SENSORS.md).
 ///
 /// A workout session keeps the Watch measuring heart rate continuously with the screen off and
-/// lets this app run all night; each reading goes to the box's `PUT /hds` (the same protocol
-/// HDS spoke), which feeds the controller's live sleep staging. Stopped by hand, or by
-/// "I'm awake" on the Watch.
+/// lets this app run all night. The accelerometer runs at 50 Hz alongside it; every 2 s the
+/// window becomes actigraphy counts (`Actigraphy`, the same units as the Verity's, so the
+/// controller's wake thresholds apply), paired with the latest heart rate. Every 30 s the batch
+/// goes to the box's `POST /watch/ingest`, which feeds the same pipeline as the Verity: the
+/// stager, the movement wake detector, sleep-onset signals, data-quality guards.
+///
+/// Started by "Going to sleep" on the Watch, or from the iPhone's bedtime action
+/// (`HKHealthStore.startWatchApp` -> `WatchAppDelegate.handle(_:)`); stopped by "I'm awake".
 @MainActor
 @Observable
 final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
+    static let shared = HeartStreamer()
+
     var running = false
     var lastBPM: Double?
     var lastSent: Date?
+    var lastPIM: Double?
     var sent = 0
     var failures = 0
     var error: String?
 
+    static let sampleHz = 50.0
+    static let windowSeconds = 2.0
+    static let uploadEverySeconds = 30.0
+    /// Kept while the box is unreachable (about 2 hours of windows), oldest dropped first.
+    static let maxPending = 3600
+
     private let store = HKHealthStore()
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
-    private var lastPost = Date.distantPast
+    private let motion = CMMotionManager()
+    private let motionQueue = OperationQueue()
+    private let buffer = MotionBuffer()
+    private var pending: [[String: Any]] = []
+    private var windowTask: Task<Void, Never>?
+    private var uploadTask: Task<Void, Never>?
+    private var uploading = false
 
     func authorize() async throws {
         let hr = HKQuantityType(.heartRate)
@@ -47,6 +69,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             try await b.beginCollection(at: now)
             running = true
             error = nil
+            startMotion()
         } catch {
             self.error = error.localizedDescription
         }
@@ -54,6 +77,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
 
     /// Ends the session and throws the workout away: it is a measurement, not exercise.
     func stop() async {
+        stopMotion()
+        await upload()
         guard let s = session else { running = false; return }
         s.end()
         if let b = builder {
@@ -65,20 +90,72 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         running = false
     }
 
-    private func post(_ bpm: Double) {
-        // At most one reading every 5 s: the box's staging works on 30-60 s epochs.
-        guard Date().timeIntervalSince(lastPost) >= 5 else { return }
-        lastPost = Date()
-        Task {
-            do {
-                try await APIClient.shared.sendHeartRate(bpm)
-                sent += 1
-                lastSent = Date()
-                error = nil
-            } catch {
-                failures += 1
-                self.error = error.localizedDescription
+    // MARK: motion -> windows -> batches
+
+    private func startMotion() {
+        WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
+        _ = buffer.drain()
+        if motion.isAccelerometerAvailable {
+            motion.accelerometerUpdateInterval = 1.0 / Self.sampleHz
+            motionQueue.maxConcurrentOperationCount = 1
+            let buf = buffer
+            motion.startAccelerometerUpdates(to: motionQueue) { data, _ in
+                guard let a = data?.acceleration else { return }
+                buf.append((a.x * a.x + a.y * a.y + a.z * a.z).squareRoot())
             }
+        }
+        windowTask?.cancel()
+        windowTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.windowSeconds * 1_000_000_000))
+                self?.closeWindow()
+            }
+        }
+        uploadTask?.cancel()
+        uploadTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.uploadEverySeconds * 1_000_000_000))
+                await self?.upload()
+            }
+        }
+    }
+
+    private func stopMotion() {
+        motion.stopAccelerometerUpdates()
+        windowTask?.cancel(); windowTask = nil
+        uploadTask?.cancel(); uploadTask = nil
+        closeWindow()
+    }
+
+    private func closeWindow() {
+        let mags = buffer.drain()
+        var sample: [String: Any] = [:]
+        if mags.count >= 10 {
+            let c = Actigraphy.counts(magnitudes: mags)
+            lastPIM = c.pim
+            sample["acc"] = c.json(fs: Self.sampleHz)
+        }
+        if let bpm = lastBPM { sample["hr"] = (bpm * 10).rounded() / 10 }
+        guard !sample.isEmpty else { return }
+        pending.append(sample)
+        if pending.count > Self.maxPending { pending.removeFirst(pending.count - Self.maxPending) }
+    }
+
+    private func upload() async {
+        guard !uploading, !pending.isEmpty else { return }
+        uploading = true
+        defer { uploading = false }
+        let batch = Array(pending.prefix(120))
+        let level = Double(WKInterfaceDevice.current().batteryLevel)
+        do {
+            try await APIClient.shared.sendWatchBatch(batch, batteryPct: level >= 0 ? level * 100 : nil)
+            pending.removeFirst(min(batch.count, pending.count))
+            sent += batch.count
+            lastSent = Date()
+            error = nil
+        } catch {
+            failures += 1
+            self.error = error.localizedDescription
         }
     }
 
@@ -106,9 +183,23 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         guard collectedTypes.contains(hr),
               let q = workoutBuilder.statistics(for: hr)?.mostRecentQuantity() else { return }
         let bpm = q.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-        Task { @MainActor in
-            self.lastBPM = bpm
-            self.post(bpm)
-        }
+        Task { @MainActor in self.lastBPM = bpm }
+    }
+}
+
+/// Accelerometer magnitudes from CoreMotion's queue, read by the main actor every window.
+final class MotionBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var mags: [Double] = []
+
+    func append(_ m: Double) {
+        lock.lock(); mags.append(m); lock.unlock()
+    }
+
+    func drain() -> [Double] {
+        lock.lock(); defer { lock.unlock() }
+        let out = mags
+        mags.removeAll(keepingCapacity: true)
+        return out
     }
 }
