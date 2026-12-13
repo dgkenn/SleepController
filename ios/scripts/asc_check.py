@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Check the App Store Connect API key BEFORE the long build (ios/scripts/testflight.sh).
+
+Signs a short-lived token with the key (openssl, no extra packages) and asks App Store Connect
+for the account's apps and certificates. Prints one plain line per check and never the key, the
+key ID, the issuer ID or the token. Exit 1 with the likely fix when Apple refuses.
+
+usage: asc_check.py <key.p8> ; env ASC_KEY_ID, ASC_ISSUER_ID
+"""
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def b64(x: bytes) -> bytes:
+    return base64.urlsafe_b64encode(x).rstrip(b"=")
+
+
+def token(path: str, kid: str, iss: str) -> str:
+    now = int(time.time())
+    msg = (b64(json.dumps({"alg": "ES256", "kid": kid, "typ": "JWT"}).encode()) + b"." +
+           b64(json.dumps({"iss": iss, "iat": now, "exp": now + 600,
+                           "aud": "appstoreconnect-v1"}).encode()))
+    der = subprocess.run(["openssl", "dgst", "-sha256", "-sign", path], input=msg,
+                         capture_output=True, check=True).stdout
+
+    def rd(i):
+        n = der[i + 1]
+        return int.from_bytes(der[i + 2:i + 2 + n], "big"), i + 2 + n
+    r, i = rd(2)
+    s, _ = rd(i)
+    return (msg + b"." + b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))).decode()
+
+
+def get(tok: str, path: str):
+    req = urllib.request.Request("https://api.appstoreconnect.apple.com" + path,
+                                 headers={"Authorization": "Bearer " + tok})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+def main() -> int:
+    path = sys.argv[1]
+    kid, iss = os.environ.get("ASC_KEY_ID", "").strip(), os.environ.get("ASC_ISSUER_ID", "").strip()
+    probs = []
+    if not re.fullmatch(r"[A-Z0-9]{10}", kid):
+        probs.append("ASC_KEY_ID should be the 10-character Key ID (capital letters and digits), "
+                     "the part after AuthKey_ in the .p8 file name")
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", iss):
+        probs.append("ASC_ISSUER_ID should be the Issuer ID, a UUID like 57246542-96fe-1a63-e053-"
+                     "0824d011072a, shown above the key list on App Store Connect > Users and "
+                     "Access > Integrations > Team Keys (not the Key ID or the Team ID)")
+    for p in probs:
+        print("::error::" + p)
+    try:
+        tok = token(path, kid, iss)
+    except Exception:
+        print("::error::ASC_PRIVATE_KEY could not sign: paste the whole .p8 text, BEGIN to END lines")
+        return 1
+    code, body = get(tok, "/v1/apps?limit=200&fields[apps]=bundleId")
+    if code == 401:
+        print("::error::App Store Connect refused the key (401): the Key ID, Issuer ID and .p8 do "
+              "not belong together, or the key was revoked. Check that ASC_KEY_ID matches the .p8 "
+              "file name and ASC_ISSUER_ID is the Team Keys page's Issuer ID.")
+        return 1
+    if code != 200:
+        print(f"::error::App Store Connect answered {code} to a list of apps")
+        return 1
+    ids = [a.get("attributes", {}).get("bundleId") for a in body.get("data", [])]
+    print(f"API key accepted; {len(ids)} app record(s); "
+          f"com.dgkenn.sleepctl {'registered' if 'com.dgkenn.sleepctl' in ids else 'NOT registered yet'}")
+    code, _ = get(tok, "/v1/certificates?limit=1")
+    if code == 403:
+        print("::error::The key can't manage certificates (403): cloud signing needs a Team Key "
+              "with Admin access. Make a new Admin key and update the secrets.")
+        return 1
+    print("certificate access: " + ("ok" if code == 200 else f"answered {code}"))
+    return 0 if not probs else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
