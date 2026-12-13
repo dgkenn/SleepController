@@ -56,13 +56,13 @@ def fingerprints(path: str, kid: str, iss: str) -> None:
     pub = subprocess.run(["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"],
                          capture_output=True).stdout
     team = os.environ.get("APPLE_TEAM_ID", "")
-    print(f"key id: {len(kid)} chars, sha256 {h(kid)}")
-    print(f"issuer id: {len(iss)} chars, {iss.count('-')} dashes, "
+    print(f"::notice::key id: {len(kid)} chars, sha256 {h(kid)}")
+    print(f"::notice::issuer id: {len(iss)} chars, {iss.count('-')} dashes, "
           f"{'uuid-shaped' if re.fullmatch(r'[0-9a-f-]{36}', iss) else 'NOT uuid-shaped'}, "
           f"sha256 {h(iss)}; same as team id: {iss.upper() == team}; same as key id: "
           f"{iss.upper() == kid}")
-    print(f"team id: {len(team)} chars, sha256 {h(team)}")
-    print(f"private key: {'parsed' if pub else 'DID NOT PARSE'}, public key sha256 {h(pub) if pub else '-'}")
+    print(f"::notice::team id: {len(team)} chars, sha256 {h(team)}")
+    print(f"::notice::private key: {'parsed' if pub else 'DID NOT PARSE'}, public key sha256 {h(pub) if pub else '-'}")
 
 
 def main() -> int:
@@ -94,14 +94,14 @@ def main() -> int:
         print(f"::error::App Store Connect answered {code} to a list of apps")
         return 1
     ids = [a.get("attributes", {}).get("bundleId") for a in body.get("data", [])]
-    print(f"API key accepted; {len(ids)} app record(s); "
+    print(f"::notice::API key accepted; {len(ids)} app record(s); "
           f"com.dgkenn.sleepctl {'registered' if 'com.dgkenn.sleepctl' in ids else 'NOT registered yet'}")
     code, _ = get(tok, "/v1/certificates?limit=1")
     if code == 403:
         print("::error::The key can't manage certificates (403): cloud signing needs a Team Key "
               "with Admin access. Make a new Admin key and update the secrets.")
         return 1
-    print("certificate access: " + ("ok" if code == 200 else f"answered {code}"))
+    print("::notice::certificate access: " + ("ok" if code == 200 else f"answered {code}"))
     return 0 if not probs else 1
 
 
