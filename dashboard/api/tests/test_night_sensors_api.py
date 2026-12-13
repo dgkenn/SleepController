@@ -81,3 +81,33 @@ def test_sensed_factors_reach_the_disruptor_analysis():
     assert rows[0]["caffeine"] == 1                 # from Health, the chip was blank
     assert rows[1]["snoring"] is None               # the phone heard nothing that night
     assert rows[1]["caffeine"] == 1                 # a tapped chip wins
+
+
+def test_mood_and_evening_workouts_reach_the_disruptor_analysis():
+    import sqlite3
+    from sleepctl.learning import disruptors
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE apple_health (ts TEXT, metric TEXT, value REAL, extra TEXT, "
+              "received TEXT, PRIMARY KEY (ts, metric))")
+
+    def put(dt, metric, v):
+        c.execute("INSERT INTO apple_health VALUES (?, ?, ?, '{}', '')",
+                  (dt.astimezone().astimezone(timezone.utc).isoformat(), metric, v))
+    put(datetime(2026, 12, 10, 20, 0), "workout_minutes", 45)      # evening run
+    put(datetime(2026, 12, 9, 7, 0), "workout_minutes", 30)        # morning: not late
+    put(datetime(2026, 12, 10, 9, 0), "state_of_mind", -0.6)
+    put(datetime(2026, 12, 10, 18, 0), "state_of_mind", -0.2)
+    put(datetime(2026, 12, 9, 12, 0), "state_of_mind", 0.5)
+    rows = [{"date": "2026-12-10"}, {"date": "2026-12-09"}, {"date": "2026-12-08"}]
+    disruptors._sensed(c, rows)
+    assert [r["late_workout"] for r in rows] == [1, 0, 0]
+    assert [r["low_mood"] for r in rows] == [1, 0, None]
+
+
+def test_mood_and_workout_kinds_are_accepted(auth_client):
+    r = auth_client.post("/apple/shortcut", json={
+        "kind": "mood", "starts": ["2026-12-10T09:00:00-05:00"], "values": ["-0.4"]})
+    assert r.status_code == 200, r.text
+    r = auth_client.post("/apple/shortcut", json={
+        "kind": "workout", "starts": ["2026-12-10T19:30:00-05:00"], "values": ["50"]})
+    assert r.status_code == 200, r.text

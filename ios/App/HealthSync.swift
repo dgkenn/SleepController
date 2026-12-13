@@ -39,6 +39,12 @@ final class HealthSync: @unchecked Sendable {
            let t = HKObjectType.quantityType(forIdentifier: .appleSleepingBreathingDisturbances) {
             out.append((t, "breathing_disturbances", .count()))
         }
+        // workouts (minutes, stamped at their start: evening exercise is a disruptor factor)
+        out.append((HKObjectType.workoutType(), "workout", nil))
+        // mood logged in Today or the Watch, or in Apple's own State of Mind logging
+        if #available(iOS 18.0, *) {
+            out.append((HKSampleType.stateOfMindType(), "mood", nil))
+        }
         return out
     }
 
@@ -139,6 +145,10 @@ final class HealthSync: @unchecked Sendable {
             ends.append(Self.iso.string(from: s.endDate))
             if let c = s as? HKCategorySample {
                 values.append(String(c.value))          // HKCategoryValueSleepAnalysis raw value
+            } else if let w = s as? HKWorkout {
+                values.append(String(format: "%.1f", w.duration / 60.0))
+            } else if #available(iOS 18.0, *), let m = s as? HKStateOfMind {
+                values.append(String(format: "%.3f", m.valence))
             } else if let q = s as? HKQuantitySample, let unit {
                 var v = q.quantity.doubleValue(for: unit)
                 if kind == "blood_oxygen" { v *= 100 }  // 0.97 -> 97 %

@@ -50,7 +50,9 @@ targets:
           SleepCtl sends your sleep stages, heart rate, HRV, breathing rate, blood oxygen, wrist
           temperature and breathing disturbances, and your daylight, steps, caffeine, alcohol and
           noise exposure, to your own bed controller at home, so it can learn how you sleep.
-        NSHealthUpdateUsageDescription: SleepCtl does not write to Health.
+        NSHealthUpdateUsageDescription: >-
+          SleepCtl saves the caffeine, drinks and mood you log in the app to Health, so they
+          stay in your own health record.
         NSLocalNetworkUsageDescription: >-
           SleepCtl talks to your bed controller on your home network.
         NSAppTransportSecurity:
@@ -142,7 +144,8 @@ targets:
           SleepCtl streams your heart rate to your bed controller overnight so it can see when
           you fall asleep and steer the bed.
         NSHealthUpdateUsageDescription: >-
-          SleepCtl records an overnight session so the Watch keeps measuring your heart rate.
+          SleepCtl records an overnight session so the Watch keeps measuring your heart rate,
+          and saves the mood you log to Health.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     entitlements:

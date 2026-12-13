@@ -37,6 +37,7 @@ LABELS = {
     "warm_room": "Warmer room", "weekend": "Weekend night", "work_night": "Work night",
     "snoring": "Snoring (heard by the phone)", "noisy": "Noisy night (sudden sounds)",
     "low_daylight": "Little daylight that day",
+    "late_workout": "Workout in the evening", "low_mood": "Low mood that day",
 }
 #: A night the nightstand phone heard at least this many snores counts as a snoring night.
 SNORE_NIGHT_MIN = 20
@@ -45,6 +46,10 @@ NOISY_NIGHT_MIN = 3
 #: Caffeine from this local hour on counts as late (Health's logged caffeine, mg).
 LATE_CAFFEINE_HOUR = 14
 LATE_CAFFEINE_MG = 40.0
+#: A workout starting from this local hour on counts as an evening workout.
+LATE_WORKOUT_HOUR = 19
+#: A day whose logged moods average at or below this valence (-1..1) is a low-mood day.
+LOW_MOOD_VALENCE = -0.3
 
 
 def _rows(conn) -> List[dict]:
@@ -137,6 +142,24 @@ def _health_by_day(conn, metric: str, from_hour: int = 0) -> Dict[str, float]:
     return out
 
 
+def _health_mean_by_day(conn, metric: str) -> Dict[str, float]:
+    """Mean of a Health metric per local day."""
+    sums: Dict[str, List[float]] = {}
+    try:
+        for ts, v in conn.execute("SELECT ts, value FROM apple_health WHERE metric = ?",
+                                  (metric,)).fetchall():
+            try:
+                d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                d = d.astimezone() if d.tzinfo is not None else d
+            except Exception:
+                continue
+            if v is not None:
+                sums.setdefault(d.date().isoformat(), []).append(float(v))
+    except Exception:
+        pass
+    return {k: statistics.fmean(v) for k, v in sums.items() if v}
+
+
 def _sensed(conn, rows: List[dict]) -> None:
     """Factors the phone and the Watch measure (docs/NIGHT_SENSORS.md): snoring and noisy nights
     from the nightstand phone; little daylight that day; and, where the morning check-in left the
@@ -151,6 +174,9 @@ def _sensed(conn, rows: List[dict]) -> None:
     alcohol = _health_by_day(conn, "alcoholic_beverages", from_hour=12)
     any_caffeine = _health_by_day(conn, "dietary_caffeine")
     dl_mid = statistics.median(daylight.values()) if len(daylight) >= 5 else None
+    workouts = _health_by_day(conn, "workout_minutes")
+    late_workouts = _health_by_day(conn, "workout_minutes", from_hour=LATE_WORKOUT_HOUR)
+    mood = _health_mean_by_day(conn, "state_of_mind")
     for r in rows:
         h = heard.get(r["date"])
         r["snoring"] = None if h is None else int(h.get("snore", 0) >= SNORE_NIGHT_MIN)
@@ -163,6 +189,11 @@ def _sensed(conn, rows: List[dict]) -> None:
             r["caffeine"] = int(caffeine_late.get(r["date"], 0.0) >= LATE_CAFFEINE_MG)
         if r.get("alcohol") is None and r["date"] in alcohol:
             r["alcohol"] = int(alcohol[r["date"]] > 0)
+        # Evening workouts: only judged once workouts are being logged at all.
+        r["late_workout"] = (None if not workouts
+                             else int(late_workouts.get(r["date"], 0.0) >= 10.0))
+        m = mood.get(r["date"])
+        r["low_mood"] = None if m is None else int(m <= LOW_MOOD_VALENCE)
 
 
 def permutation_p(a: List[float], b: List[float], n: int = PERMUTATIONS,

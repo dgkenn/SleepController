@@ -2040,6 +2040,39 @@ def push_apns_status(repo=Depends(repo_dep), user: str = AuthDep):
     """Presence only: key configured, registered device count, HTTP/2 available."""
     from app import apns
     return apns.status(repo.conn)
+class ShiftPlanBody(BaseModel):
+    shift_h: float = Field(..., ge=-14, le=14, allow_inf_nan=False)  # + = destination ahead (east)
+    depart: str                                                        # YYYY-MM-DD
+    sleep_h: float = Field(default=8.0, ge=4, le=11, allow_inf_nan=False)
+    save: bool = True
+
+
+@app.post("/circadian/shift-plan")
+def circadian_shift_plan(body: ShiftPlanBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """Travel / schedule-shift plan with light timing (sleepctl.learning.shift_plan), anchored on
+    the body-clock model's CBTmin when it has run. ``save`` makes it the active plan: on the
+    days before you leave, the bed's no-alarm wake follows it."""
+    from datetime import date as _date
+    try:
+        depart = _date.fromisoformat(body.depart[:10])
+    except ValueError:
+        raise HTTPException(status_code=422, detail="depart must be YYYY-MM-DD")
+    return services.shift_plan_build(repo, body.shift_h, depart, body.sleep_h, body.save)
+
+
+@app.get("/circadian/shift-plan")
+def circadian_shift_plan_get(repo=Depends(repo_dep), user: str = AuthDep):
+    from sleepctl.learning import shift_plan
+    return {"plan": shift_plan.active(repo.conn)}
+
+
+@app.delete("/circadian/shift-plan")
+def circadian_shift_plan_clear(repo=Depends(repo_dep), user: str = AuthDep):
+    from sleepctl.learning import shift_plan
+    shift_plan.clear(repo.conn)
+    return {"ok": True}
+
+
 # ---- Circadian phase model + OAuth-free calendar ingest (#10) ----
 @app.get("/circadian")
 def circadian(repo=Depends(repo_dep), user: str = AuthDep):

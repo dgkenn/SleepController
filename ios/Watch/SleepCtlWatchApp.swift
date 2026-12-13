@@ -163,6 +163,7 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
 struct WatchCheckin: View {
     @Environment(WatchModel.self) private var model
     @AppStorage("checkin.lastDate") private var lastDate = ""
+    @AppStorage("mood.lastDate") private var moodDate = ""
     @State private var sending = false
     @State private var failed = false
 
@@ -195,7 +196,26 @@ struct WatchCheckin: View {
                 }
             }
             .disabled(sending)
+        } else if moodDue, #available(watchOS 11.0, *) {
+            // Right after the check-in: today's mood, saved to Health as a State of Mind
+            // (the phone sends it on to the box's disruptor analysis).
+            VStack(spacing: 4) {
+                Text("Mood today?").font(.footnote)
+                HStack(spacing: 6) {
+                    ForEach([("🙁", -0.6), ("😐", 0.0), ("🙂", 0.6)], id: \.0) { m in
+                        Button(m.0) { Task { await WatchMood.save(valence: m.1); moodDate = today } }
+                            .buttonStyle(.bordered)
+                    }
+                }
+                Button("Skip") { moodDate = today }.font(.caption2).buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
         }
+    }
+
+    private var moodDue: Bool {
+        lastDate == today && moodDate != today
+            && (5..<22).contains(Calendar.current.component(.hour, from: Date()))
     }
 
     private func send(_ n: Int) async {
@@ -207,6 +227,24 @@ struct WatchCheckin: View {
             failed = false
         } catch {
             failed = true
+        }
+    }
+}
+
+
+/// Mood on the Watch, as Apple Health's State of Mind (watchOS 11+).
+@available(watchOS 11.0, *)
+enum WatchMood {
+    static func save(valence: Double) async {
+        let store = HKHealthStore()
+        let type = HKSampleType.stateOfMindType()
+        do {
+            try await store.requestAuthorization(toShare: [type], read: [])
+            let mood = HKStateOfMind(date: Date(), kind: .dailyMood,
+                                     valence: max(-1, min(1, valence)), labels: [], associations: [])
+            try await store.save(mood)
+        } catch {
+            // not allowed or not available: the phone's Today tab can log it instead
         }
     }
 }

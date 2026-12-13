@@ -671,6 +671,16 @@ class LiveDashboardDaemon:
                                   f"{'none' if prev is None else f'{int(prev // 60):02d}:{int(prev % 60):02d}'})")
             except Exception as exc:
                 self._skip("circadian model", exc)
+            # A travel plan's days at home move the wake by its schedule (learning.shift_plan).
+            try:
+                from sleepctl.learning import shift_plan as _sp
+                planned = _sp.tonight_wake_min(self.repo.conn)
+                if planned is not None:
+                    controller.habitual_wake_min_of_day = planned
+                    self._log(f"travel plan: tonight's natural wake {int(planned // 60):02d}:"
+                              f"{int(planned % 60):02d} (shifting your clock before the trip)")
+            except Exception as exc:
+                self._skip("travel plan", exc)
             from sleepctl.benchmarks import sleep_debt_min
             from sleepctl.learning.recovery import watch_measured_nights
             controller.wake_debt_min = sleep_debt_min(

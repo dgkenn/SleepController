@@ -8,44 +8,42 @@ struct HealthView: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text("Your Watch's sleep stages, heart rate, HRV, breathing rate, blood oxygen and wrist temperature go to your bed's computer on their own: when Health gets new data, when you open the app, and in the background.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Status") {
-                    if !HealthSync.shared.available {
-                        Text("Health isn't available on this device.")
-                    }
-                    LabeledContent("Last sync") {
-                        if let d = lastSync { Text(d, style: .relative) } else { Text("never") }
-                    }
-                    if let r = result { Text(r).font(.footnote) }
-                    if let e = error { ErrorBanner(text: e) }
-                }
-                Section {
-                    Button("Allow Health access") {
-                        Task {
-                            do {
-                                try await HealthSync.shared.requestAuthorization()
-                                HealthSync.shared.enableBackgroundDelivery()
-                                error = nil
-                            } catch { self.error = error.localizedDescription }
-                        }
-                    }
-                    Button(working ? "Syncing…" : "Sync now") {
-                        working = true
-                        Task {
-                            result = await HealthSync.shared.sync()
-                            lastSync = HealthSync.shared.lastSync
-                            working = false
-                        }
-                    }
-                    .disabled(working)
-                }
+        Form {
+            Section {
+                Text("Your Watch's sleep stages, heart rate, HRV, breathing rate, blood oxygen and wrist temperature go to your bed's computer on their own: when Health gets new data, when you open the app, and in the background.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-            .navigationTitle("Health")
+            Section("Status") {
+                if !HealthSync.shared.available {
+                    Text("Health isn't available on this device.")
+                }
+                LabeledContent("Last sync") {
+                    if let d = lastSync { Text(d, style: .relative) } else { Text("never") }
+                }
+                if let r = result { Text(r).font(.footnote) }
+                if let e = error { ErrorBanner(text: e) }
+            }
+            Section {
+                Button("Allow Health access") {
+                    Task {
+                        do {
+                            try await HealthSync.shared.requestAuthorization()
+                            HealthSync.shared.enableBackgroundDelivery()
+                            error = nil
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                Button(working ? "Syncing…" : "Sync now") {
+                    working = true
+                    Task {
+                        result = await HealthSync.shared.sync()
+                        lastSync = HealthSync.shared.lastSync
+                        working = false
+                    }
+                }
+                .disabled(working)
+            }
         }
+        .navigationTitle("Health")
     }
 }

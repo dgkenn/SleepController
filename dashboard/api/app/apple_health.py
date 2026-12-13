@@ -42,6 +42,8 @@ KEPT = {
     # daytime inputs for the disruptor analysis (docs/NIGHT_SENSORS.md)
     "time_in_daylight", "dietary_caffeine", "alcoholic_beverages", "step_count",
     "environmental_audio_exposure",
+    # the app's mood log (Health "State of Mind" valence, -1..1) and workouts (minutes)
+    "state_of_mind", "workout_minutes",
 }
 #: Other spellings of a kept metric (export apps and watchOS versions differ).
 _METRIC_ALIASES = {
@@ -109,6 +111,8 @@ RANGES = {
     "alcoholic_beverages": (0.0, 40.0),         # standard drinks
     "step_count": (0.0, 200000.0),
     "environmental_audio_exposure": (0.0, 140.0),   # dBA
+    "state_of_mind": (-1.0, 1.0),               # valence: very unpleasant .. very pleasant
+    "workout_minutes": (0.0, 1440.0),           # one workout's duration, stamped at its start
 }
 #: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
 WRIST_DEVIATION_RANGE = (-5.0, 5.0)
@@ -658,6 +662,8 @@ _NUMERIC_KINDS = {
     "steps": "step_count", "step_count": "step_count",
     "noise": "environmental_audio_exposure",
     "environmental_audio_exposure": "environmental_audio_exposure",
+    "mood": "state_of_mind", "state_of_mind": "state_of_mind",
+    "workout": "workout_minutes", "workout_minutes": "workout_minutes",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.
@@ -762,7 +768,7 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         else:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
                     "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature, "
-                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise",
+                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout",
                     "got": kind[:30]}
     if kind in ("sleep", "sleep_analysis"):
         # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the

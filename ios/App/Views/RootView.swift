@@ -8,8 +8,9 @@ struct RootView: View {
             TabView {
                 HomeView().tabItem { Label("Home", systemImage: "bed.double.fill") }
                 TonightView().tabItem { Label("Tonight", systemImage: "moon.fill") }
+                TodayView().tabItem { Label("Today", systemImage: "sun.horizon.fill") }
+                ReportsView().tabItem { Label("Reports", systemImage: "chart.bar.fill") }
                 DashboardView().tabItem { Label("Dashboard", systemImage: "chart.xyaxis.line") }
-                HealthView().tabItem { Label("Health", systemImage: "heart.fill") }
                 SettingsView().tabItem { Label("Settings", systemImage: "gearshape.fill") }
             }
             .task { await model.refresh() }

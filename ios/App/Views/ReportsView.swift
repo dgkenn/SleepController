@@ -1,0 +1,94 @@
+import Charts
+import SwiftUI
+
+/// Native reports: the last three weeks of nights (sleep, deep + REM, wake-ups) and what the
+/// disruptor analysis found. The full reports (doctor, airway) stay in the Dashboard tab.
+struct ReportsView: View {
+    @State private var nights: [NightBrief] = []
+    @State private var report: DisruptorReport?
+    @State private var error: String?
+
+    private struct Bar: Identifiable {
+        let id = UUID()
+        let day: String
+        let kind: String
+        let hours: Double
+    }
+
+    private var stageBars: [Bar] {
+        nights.flatMap { n -> [Bar] in
+            guard let d = n.date?.suffix(5) else { return [] }
+            let total = (n.totalSleepMin ?? 0) / 60
+            let deep = (n.deepMin ?? 0) / 60
+            let rem = (n.remMin ?? 0) / 60
+            return [Bar(day: String(d), kind: "Deep", hours: deep),
+                    Bar(day: String(d), kind: "REM", hours: rem),
+                    Bar(day: String(d), kind: "Light", hours: max(0, total - deep - rem))]
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let e = error { ErrorBanner(text: e) }
+                    Card {
+                        SectionLabel(text: "Sleep, last \(nights.count) nights")
+                        Chart(stageBars) { b in
+                            BarMark(x: .value("Night", b.day), y: .value("Hours", b.hours))
+                                .foregroundStyle(by: .value("Stage", b.kind))
+                        }
+                        .chartForegroundStyleScale(["Deep": Color.indigo, "REM": Color.teal,
+                                                    "Light": Color(white: 0.45)])
+                        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
+                        .frame(height: 200)
+                        if let avg = average(\.totalSleepMin) {
+                            Text(String(format: "Average %.1f h asleep", avg / 60))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Card {
+                        SectionLabel(text: "Wake-ups")
+                        Chart(nights) { n in
+                            if let d = n.date?.suffix(5), let w = n.wakeEvents {
+                                LineMark(x: .value("Night", String(d)), y: .value("Wake-ups", w))
+                                PointMark(x: .value("Night", String(d)), y: .value("Wake-ups", w))
+                            }
+                        }
+                        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
+                        .frame(height: 140)
+                    }
+                    Card {
+                        SectionLabel(text: "What changes your nights")
+                        let found = (report?.factors ?? []).compactMap(\.headline)
+                        if found.isEmpty {
+                            Text("Nothing stands out yet. Each factor needs several nights with and without it; log caffeine, drinks and mood in Today to help.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(found, id: \.self) { Text($0).font(.footnote) }
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("Reports")
+            .refreshable { await load() }
+            .task { await load() }
+        }
+    }
+
+    private func average(_ key: KeyPath<NightBrief, Double?>) -> Double? {
+        let v = nights.compactMap { $0[keyPath: key] }
+        return v.isEmpty ? nil : v.reduce(0, +) / Double(v.count)
+    }
+
+    private func load() async {
+        do {
+            nights = try await APIClient.shared.nights(limit: 21).sorted { ($0.date ?? "") < ($1.date ?? "") }
+            report = try? await APIClient.shared.disruptors()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

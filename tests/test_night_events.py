@@ -166,3 +166,25 @@ def test_with_no_heart_rate_a_pickup_still_brings_the_warm_rescue():
           for m in range(4)]
     assert c.last_wake_cause == "phone"
     assert ds[-1].target_temp_f > base
+
+
+def test_airway_report_uses_the_phone_for_snoring(tmp_path):
+    import sqlite3
+    from datetime import datetime, timedelta
+    from sleepctl.learning import airway, night_events
+    conn = sqlite3.connect(":memory:")
+    onset = datetime(2026, 12, 14, 0, 0)
+    evs = [{"t": (onset + timedelta(minutes=m)).timestamp(), "kind": "noise_level", "value": -60}
+           for m in range(0, 300, 1)]
+    evs += [{"t": (onset + timedelta(minutes=60, seconds=8 * k)).timestamp(), "kind": "snore",
+             "conf": 0.8} for k in range(150)]                       # 20 min of snoring
+    evs += [{"t": (onset + timedelta(minutes=120 + k)).timestamp(), "kind": "cough", "conf": 0.9}
+            for k in range(3)]
+    night_events.record(conn, evs, source="iphone", now=(onset + timedelta(hours=6)).astimezone())
+    got = airway._phone_sounds(conn, onset.timestamp(), (onset + timedelta(hours=5)).timestamp())
+    assert got == {"snores": 150, "coughs": 3, "spikes": 0}
+    assert airway._snore_source(None, 150) == "phone"
+    assert airway._snore_source(1200, 150) == "pod"
+    quiet = airway._phone_sounds(conn, (onset - timedelta(days=1)).timestamp(),
+                                 (onset - timedelta(hours=20)).timestamp())
+    assert quiet == {"snores": None, "coughs": None, "spikes": None}

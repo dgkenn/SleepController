@@ -3314,6 +3314,29 @@ def list_push_subscriptions(repo) -> list[dict]:
 def vapid_public_key() -> dict:
     return {"public_key": settings.vapid_public_key or None,
             "configured": push_sender.vapid_configured()}
+def shift_plan_build(repo, shift_h: float, depart, sleep_h: float = 8.0, save: bool = True) -> dict:
+    """The travel plan from the body clock: CBTmin and the natural wake from the model when it
+    has run, else the median wake of recent nights (07:00 with no history)."""
+    import statistics as _st
+    from sleepctl.learning import shift_plan
+    from sleepctl.learning.circadian_model import latest
+    m = None
+    try:
+        m = latest(repo.conn, fresh_h=72.0)
+    except Exception:
+        m = None
+    wake = (m or {}).get("natural_wake_clock")
+    if not wake:
+        mins = [n.wake_time.hour * 60 + n.wake_time.minute for n in repo.recent_nights(14)
+                if getattr(n, "wake_time", None) is not None and 3 <= n.wake_time.hour < 13]
+        med = _st.median(mins) if len(mins) >= 3 else 7 * 60
+        wake = f"{int(med // 60):02d}:{int(med % 60):02d}"
+    p = shift_plan.plan(shift_h, depart, wake, sleep_h, cbtmin_clock=(m or {}).get("cbtmin_clock"))
+    if save and p.get("days"):
+        shift_plan.save(repo.conn, p)
+    return p
+
+
 # ------------------------------------------------------------------ circadian phase (#10)
 def circadian_view(repo) -> dict:
     """The circadian phase estimate + wake-maintenance zone, from recent sleep history.

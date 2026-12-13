@@ -157,6 +157,12 @@ def night_airway(conn, lo: float, hi: float) -> Optional[dict]:
     eight = _eight_day(conn, onset, final) or {}
     snore = eight.get("snoreDuration")
     heavy = eight.get("heavySnoreDuration")
+    phone = _phone_sounds(conn, onset, final)
+    # The Pod 3 reports no snoring; the nightstand phone's classifier does (one "snore" event
+    # per 8 s of snoring, so the count times 8 s is the snoring time it heard).
+    if phone["snores"] is not None and not (isinstance(snore, (int, float)) and snore > 0):
+        snore = phone["snores"] * PHONE_SNORE_EVENT_S
+        heavy = None
     out = {
         "onset": datetime.fromtimestamp(onset).isoformat(timespec="minutes"),
         "final": datetime.fromtimestamp(final).isoformat(timespec="minutes"),
@@ -178,9 +184,46 @@ def night_airway(conn, lo: float, hi: float) -> Optional[dict]:
         "hr_jumps_per_h": round(jumps / hr_h, 1) if jumps is not None and hr_h >= 2.0 else None,
         "snore_min": round(float(snore) / 60.0) if isinstance(snore, (int, float)) else None,
         "heavy_snore_min": round(float(heavy) / 60.0) if isinstance(heavy, (int, float)) else None,
+        "snore_source": _snore_source(eight.get("snoreDuration"), phone["snores"]),
+        "phone_snores": phone["snores"], "phone_coughs": phone["coughs"],
+        "phone_noise_spikes": phone["spikes"],
         "eight_short_awakes": _count_series(eight, "shortAwakes"),
         "eight_toss_turns": eight.get("tnt") if isinstance(eight.get("tnt"), (int, float)) else None,
     }
+    return out
+
+
+#: Seconds of snoring each nightstand "snore" event stands for (its refractory period).
+PHONE_SNORE_EVENT_S = 8.0
+#: Coughs a night (heard by the phone) worth a line in the report.
+COUGH_NOTE_PER_NIGHT = 10
+
+
+def _snore_source(pod_s, phone_n) -> Optional[str]:
+    if isinstance(pod_s, (int, float)) and pod_s > 0:
+        return "pod"
+    if phone_n is not None:
+        return "phone"
+    return "pod" if isinstance(pod_s, (int, float)) else None
+
+
+def _phone_sounds(conn, onset: float, final: float) -> dict:
+    """What the nightstand iPhone heard between sleep onset and final wake (learning.night_events):
+    counts of snores, coughs and sudden noises, all None when the phone was not listening."""
+    out = {"snores": None, "coughs": None, "spikes": None}
+    try:
+        from sleepctl.learning import night_events
+        # noise_level arrives every minute the phone listens: none at all = not listening
+        evs = night_events.events_between(conn, onset, final,
+                                          kinds=("snore", "cough", "noise_spike", "noise_level"))
+    except Exception:
+        return out
+    if not evs:
+        return out
+    kinds = [e[1] for e in evs]
+    out["snores"] = sum(1 for k in kinds if k == "snore")
+    out["coughs"] = sum(1 for k in kinds if k == "cough")
+    out["spikes"] = sum(1 for k in kinds if k == "noise_spike")
     return out
 
 
@@ -297,7 +340,13 @@ def report(conn, nights: int = 14) -> dict:
     if summary["breathing_disturbances"] is None:
         missing.append("Apple's breathing disturbances (watchOS 11+: add it to the export)")
     if not snore_measured:
-        missing.append("snoring (the Pod 3 reports none; a phone snore recorder would cover it)")
+        missing.append("snoring (the Pod 3 reports none: put the iPhone on the nightstand with "
+                       "\"Going to sleep\" so its sound classifier can listen)")
+    coughs = [r["phone_coughs"] for r in rows if r.get("phone_coughs") is not None]
+    if coughs and statistics.fmean(coughs) >= COUGH_NOTE_PER_NIGHT:
+        notes.append(f"The nightstand phone heard about {statistics.fmean(coughs):.0f} coughs "
+                     "a night.")
+    summary["phone_coughs"] = round(statistics.fmean(coughs), 1) if coughs else None
     return {
         "generated": datetime.now().isoformat(timespec="minutes"),
         "summary": summary, "nights": rows, "stands_out": notes, "not_measured": missing,

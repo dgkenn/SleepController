@@ -63,12 +63,14 @@ ios/
     Store.swift               box addresses, token (Keychain + App Group copy), last status cache
     APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
     Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
+    Wellness.swift            nights, disruptors, body clock, travel plan: models + endpoints
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
-    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery)
+    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too
+    HealthLog.swift           the app's own Health entries: caffeine, drinks, mood (State of Mind, iOS 18)
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
     NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only)
@@ -80,7 +82,9 @@ ios/
     Views/HomeView.swift      dial card (+/-, bed now, heading to, room), snooze card, alarm, session buttons
     Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
-    Views/HealthView.swift    Health permission, sync now, last result
+    Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
+    Views/TodayView.swift     Today tab: caffeine / drink / mood taps, body clock, TravelView (jet-lag plan)
+    Views/ReportsView.swift   Reports tab: Swift Charts of recent nights + what the disruptor analysis found
     Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
     Views/Components.swift    Card, labels, error banner, formatting helpers
   LiveShared/                 compiled into the app AND the widget extension (not the Watch)
@@ -91,7 +95,7 @@ ios/
     NightLiveActivity.swift   the night on the lock screen, Dynamic Island and StandBy
     Controls.swift            iOS 18 Control Center / Lock Screen / Action button controls
   Watch/
-    SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?"; launch-from-phone delegate
+    SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?" + mood (State of Mind); launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
