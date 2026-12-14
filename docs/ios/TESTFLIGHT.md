@@ -51,7 +51,8 @@ logs and feedback screenshots on a `ci-reports` branch. This repository is **pub
 
 TestFlight builds expire after 90 days; internal testers need no review.
 
-Status 2026-12-13: secrets set and the app registered by the owner; first upload started.
+Status 2026-12-13: secrets set and the app registered by the owner. The first key was a
+developer-portal key (APNs etc.), which App Store Connect refuses; replaced by a Team Key (Admin).
 
 ## Day to day
 
