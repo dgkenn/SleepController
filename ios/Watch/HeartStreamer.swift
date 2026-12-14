@@ -79,9 +79,15 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         try await store.requestAuthorization(toShare: [HKQuantityType.workoutType()], read: [hr])
     }
 
+    /// Set while start() awaits Health: a second start in that moment (the phone's launch and a
+    /// tap, or two taps) made a second workout session the first never ended.
+    private var starting = false
+
     func start() async {
         stopTask?.cancel(); stopTask = nil; endingAt = nil
-        guard !running else { return }
+        guard !running, !starting else { return }
+        starting = true
+        defer { starting = false }
         do {
             try await authorize()
             let cfg = HKWorkoutConfiguration()
