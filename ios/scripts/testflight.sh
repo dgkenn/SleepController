@@ -113,13 +113,13 @@ ents() { codesign -d --entitlements :- "$1" 2>/dev/null | plutil -convert json -
 echo "::notice::inside: widgets=[$(ls "$APP/PlugIns" 2>/dev/null | tr '\n' ' ')] watch=[$(ls "$APP/Watch" 2>/dev/null | tr '\n' ' ')] | app entitlements: $(ents "$APP")"
 [ -n "$(ls "$APP/Watch" 2>/dev/null)" ] || echo "::warning::no Watch app embedded"
 
-# 3. Export for App Store Connect and upload in one step (re-signed for distribution).
+# 3. Export: re-sign for App Store distribution (cloud signing), into an .ipa here.
 cat > "$OUT/export.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>method</key><string>app-store-connect</string>
-  <key>destination</key><string>upload</string>
+  <key>destination</key><string>export</string>
   <key>signingStyle</key><string>automatic</string>
   <key>teamID</key><string>${APPLE_TEAM_ID}</string>
   <key>uploadSymbols</key><true/>
@@ -131,11 +131,35 @@ xcodebuild -exportArchive -archivePath "$OUT/SleepCtl.xcarchive" \
   > "$OUT/export.log" 2>&1
 status=$?
 rm -f "$OUT/export.plist"
-tail -30 "$OUT/export.log"
+tail -40 "$OUT/export.log"
 if [ $status -ne 0 ]; then
-  if grep -qiE "no suitable application records|app record|ITMS-90..? .*bundle|Could not find.*app" "$OUT/export.log"; then
-    fail "signed OK, but App Store Connect has no app for com.dgkenn.homebase yet: create it (docs/ios/TESTFLIGHT.md, step 4), then run this again"
+  # Xcode's own distribution log says what Apple answered (secrets are masked by GitHub)
+  DL=$(grep -oE '/[^ ]*\.xcdistributionlogs' "$OUT/export.log" | head -1)
+  if [ -n "$DL" ] && [ -d "$DL" ]; then
+    detail=$(grep -hiE 'error|status code|401|403|forbidden|not authori|denied|certificate|profile' \
+             "$DL"/IDEDistribution*.log 2>/dev/null | grep -viE 'bearer|authorization:' \
+             | sed -E 's/^[0-9: .-]+//' | awk '!seen[$0]++' | head -16 | cut -c1-300 \
+             | awk '{printf "%s%%0A", $0}')
+    echo "::error::distribution log:%0A$detail"
   fi
-  fail "export/upload failed:%0A$(errors "$OUT/export.log")"
+  fail "export (distribution signing) failed:%0A$(errors "$OUT/export.log")"
+fi
+IPA=$(ls "$OUT"/export/*.ipa 2>/dev/null | head -1)
+[ -n "$IPA" ] || fail "export made no .ipa"
+echo "::notice::signed for distribution: $(basename "$IPA")"
+
+# 4. Upload. altool finds the key by ID in ~/.appstoreconnect/private_keys.
+mkdir -p ~/.appstoreconnect/private_keys
+cp "$KEY" ~/.appstoreconnect/private_keys/"AuthKey_${ASC_KEY_ID}.p8"
+trap 'rm -f "$KEY" ~/.appstoreconnect/private_keys/AuthKey_*.p8' EXIT
+xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" \
+  > "$OUT/upload.log" 2>&1
+status=$?
+tail -30 "$OUT/upload.log"
+if [ $status -ne 0 ]; then
+  if grep -qiE "no suitable application records|Could not find.*app" "$OUT/upload.log"; then
+    fail "signed OK, but App Store Connect has no app for com.dgkenn.homebase yet: create it (docs/ios/TESTFLIGHT.md, step 5), then run this again"
+  fi
+  fail "upload failed:%0A$(errors "$OUT/upload.log")"
 fi
 echo "::notice::build $BUILD_NUMBER uploaded to App Store Connect. TestFlight shows it after processing (about 5-30 min)."
