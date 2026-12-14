@@ -647,3 +647,44 @@ class TestBackoffDelay:
         # same attempt index -> same delay, every time (no `random` involved)
         assert _backoff_delay(1) == _backoff_delay(1)
         assert _backoff_delay(0) < _backoff_delay(1) < _backoff_delay(2)
+
+
+# --------------------------------------------------------------------------------------
+# read-only backstop (2026-12-13: a home PC and a cloud server may both run the controller
+# during a hand-over; the read-only one must not be able to write to the Pod at all)
+# --------------------------------------------------------------------------------------
+
+
+class TestReadOnly:
+    def _client(self, queue):
+        from sleepctl.adapters.eightsleep_direct import _TokenState
+
+        client = _make_client(max_retries=0)
+        client._session = _FakeSession(queue)
+        client._token = _TokenState("tok", "ref", time.time() + 9999, "u1")
+        return client
+
+    def test_read_only_refuses_every_write_without_sending_it(self):
+        from sleepctl.adapters.eightsleep_direct import EightSleepReadOnlyError
+
+        client = self._client([])
+        client._user_id = "u1"
+        client.read_only = True
+        for coro in (client.set_heating_level(-20), client.turn_off_side(), client.turn_on_side(),
+                     client.set_away_mode(True)):
+            with pytest.raises(EightSleepReadOnlyError) as e:
+                _run(coro)
+            assert "u1" not in str(e.value)          # no account id in the log line
+        assert client._session.calls == 0
+
+    def test_read_only_still_reads_and_signs_in(self):
+        client = self._client([_FakeResponse(200, {"ok": 1}), _FakeResponse(200, {"access_token": "a"})])
+        client.read_only = True
+        assert _run(client._request("GET", f"{APP_API_URL}/users/u1/temperature")) == {"ok": 1}
+        assert _run(client._request("POST", AUTH_URL, json_body={}, auth=False)) == {"access_token": "a"}
+
+    def test_off_by_default(self):
+        client = self._client([_FakeResponse(200, {})])
+        assert client.read_only is False
+        _run(client._request("PUT", f"{APP_API_URL}/users/u1/temperature", json_body={}))
+        assert client._session.calls == 1

@@ -110,12 +110,29 @@ def _parse_wake_dt(wake_time):
 
 
 class LiveDashboardDaemon:
+    @property
+    def dry_run(self) -> bool:
+        return self._dry_run
+
+    @dry_run.setter
+    def dry_run(self, value) -> None:
+        """Dry-run is enforced twice: by every write call site here, and by the client itself,
+        which refuses any write while ``read_only`` is set. The second makes a hand-over between
+        two controllers (home PC and cloud) safe even if one write path forgets the first."""
+        self._dry_run = bool(value)
+        client = getattr(self, "client", None)
+        if client is not None and hasattr(client, "read_only"):
+            try:
+                client.read_only = self._dry_run
+            except Exception:
+                pass
+
     def __init__(self, cfg: AppConfig, client, repo, dry_run: bool = False,
                  verbose: bool = True, weather=None, wearable=None) -> None:
         self.cfg = cfg
         self.client = client
         self.repo = repo
-        self.dry_run = dry_run
+        self.dry_run = dry_run          # also makes the client read-only (see the property)
         self.verbose = verbose
         # Optional separate fast sensor (BLE strap / bedside radar). When present, its sub-minute
         # HR/movement is fused onto every Pod frame (zero device risk; controller unchanged).

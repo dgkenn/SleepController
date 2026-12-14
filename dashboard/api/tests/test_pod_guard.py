@@ -567,3 +567,19 @@ def test_an_app_tap_onto_a_level_we_wrote_earlier_is_still_held():
     # a second "+" builds on the held 80.7, not the controller's 78.5 again
     _run(d._app_override({"delta_f": 2.2}, "nudge_temp"))
     assert abs(d._user_override["target_f"] - 82.9) < 0.01
+
+
+def test_dry_run_makes_the_client_itself_read_only():
+    """The daemon's dry-run reaches the client, so a write path that forgets its own dry-run
+    check still cannot touch the Pod (the PC / cloud hand-over relies on it)."""
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+
+    class _C:
+        read_only = False
+
+    c = _C()
+    d.client = c
+    d.dry_run = True
+    assert c.read_only is True and d.dry_run is True
+    d.dry_run = False
+    assert c.read_only is False

@@ -221,6 +221,15 @@ class EightSleepRequestError(Exception):
     """A request failed after exhausting retries (429/5xx/timeout/connection error)."""
 
 
+class EightSleepReadOnlyError(Exception):
+    """A write was refused because the client is read-only (the daemon's dry-run).
+
+    The backstop behind the daemon's per-call-site ``dry_run`` checks: with two controllers
+    possible (the home PC and a cloud server during a hand-over), "read-only" has to hold even
+    for a write path that forgot to check. Not an ``EightSleepRequestError``: nothing was sent,
+    so nothing should be retried or reported as a cloud failure."""
+
+
 class EightSleepPermanentError(EightSleepRequestError):
     """A request was DEFINITIVELY refused and must not be retried -- a non-429 4xx.
 
@@ -369,6 +378,8 @@ class EightSleepDirectClient:
 
         self._session = session
         self._owns_session = False
+        # True: every request but a GET (and the sign-in) is refused (EightSleepReadOnlyError).
+        self.read_only = False
         self._last_request_mono: float = 0.0
 
         self._token: Optional[_TokenState] = None
@@ -579,6 +590,10 @@ class EightSleepDirectClient:
         error typing. Raises ``EightSleepRequestError`` after exhausting retries -- callers
         on the read path (``update_device``/``update_physiology``) catch this and keep
         stale data rather than propagating into the control loop."""
+        if self.read_only and method.upper() != "GET" and url != AUTH_URL:
+            # the path's last part only: the URL carries the account's user id
+            raise EightSleepReadOnlyError(f"read-only: {method} .../{url.rstrip('/').rsplit('/', 1)[-1]} "
+                                          "not sent")
         headers = {"content-type": "application/json", "accept": "application/json"}
         last_exc: Optional[BaseException] = None
 
