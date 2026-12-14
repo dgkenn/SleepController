@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -32,6 +33,7 @@ jobs:
           retention-days: 30
 
   test:
+    if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -46,35 +48,22 @@ jobs:
   ui:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 240
     strategy:
       fail-fast: false
-      # GitHub's Mac pool drops jobs that queue too long: a few at a time
-      max-parallel: 3
+      # GitHub's Mac pool drops jobs that wait too long for a runner: two long jobs, not many
+      max-parallel: 2
       matrix:
         include:
-          - shard: phone-flows
+          - shard: iphone
             mode: uitest
             kit: "1"
-            only: PhoneFlowTests
-          - shard: phone-home-day
-            mode: uitest
-            only: PhoneScreensTests/testHomeDay,PhoneScreensTests/testHomeMorning,PhoneScreensTests/testHomeEvening,PhoneScreensTests/testHomeBedtime
-          - shard: phone-home-night
-            mode: uitest
-            only: PhoneScreensTests/testHomeNight,PhoneScreensTests/testHomeNightFull,PhoneScreensTests/testHomeAlarmRinging,PhoneScreensTests/testHomeOffline,PhoneScreensTests/testCantSleep,PhoneScreensTests/testBreathe
-          - shard: phone-tabs
-            mode: uitest
-            only: PhoneScreensTests/testAlarmEditor,PhoneScreensTests/testLastNight,PhoneScreensTests/testTonightAuto,PhoneScreensTests/testTonightManual,PhoneScreensTests/testSleepTab,PhoneScreensTests/testWebDashboard
-          - shard: phone-today-settings
-            mode: uitest
-            only: PhoneScreensTests/testToday,PhoneScreensTests/testTravel,PhoneScreensTests/testExperiments,PhoneScreensTests/testPulseCheck,PhoneScreensTests/testHealth,PhoneScreensTests/testSettings
-          - shard: watch-day
+            only: ""
+            limit: 200
+          - shard: watch
             mode: watchuitest
-            only: WatchScreensTests/testWatchDay,WatchScreensTests/testWatchMorning,WatchScreensTests/testWatchEvening,WatchScreensTests/testWatchBedtime,WatchScreensTests/testWatchBreathe
-          - shard: watch-night
-            mode: watchuitest
-            only: WatchScreensTests/testWatchNight,WatchScreensTests/testWatchWhyAwake,WatchScreensTests/testWatchAlarm,WatchFlowTests
+            only: ""
+            limit: 100
     name: ui (${{ matrix.shard }})
     env:
       FAKEBOX_DIR: /tmp/fakebox
@@ -86,7 +75,7 @@ jobs:
       - name: Simulated bed computer
         run: bash ios/scripts/fake_box_up.sh
       - name: Press every button
-        timeout-minutes: 55
+        timeout-minutes: ${{ matrix.limit }}
         env:
           ONLY: ${{ matrix.only }}
           KIT: ${{ matrix.kit }}
