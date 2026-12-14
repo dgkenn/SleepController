@@ -103,6 +103,11 @@ if [ -n "$WATCH" ]; then
 fi
 for x in "$A"/PlugIns/*.appex; do [ -d "$x" ] && stamp "$x" Widgets/SleepCtlWidgets.entitlements; done
 stamp "$A" "$ENT"
+# An unsigned archive carries no team, and the export then fails to sign in ("team: (null)",
+# "Authentication failed"): record the team in the archive's metadata as a signed one would.
+AI="$OUT/SleepCtl.xcarchive/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :ApplicationProperties:Team string $APPLE_TEAM_ID" "$AI" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :ApplicationProperties:Team $APPLE_TEAM_ID" "$AI"
 echo "::notice::archived build $BUILD_NUMBER"
 
 # 2. What is inside (no team ID in the output: entitlement KEYS only).
@@ -136,8 +141,8 @@ if [ $status -ne 0 ]; then
   # Xcode's own distribution log says what Apple answered (secrets are masked by GitHub)
   DL=$(grep -oE '/[^ ]*\.xcdistributionlogs' "$OUT/export.log" | head -1)
   if [ -n "$DL" ] && [ -d "$DL" ]; then
-    detail=$(grep -hiE 'error|status code|401|403|forbidden|not authori|denied|certificate|profile' \
-             "$DL"/IDEDistribution*.log 2>/dev/null | grep -viE 'bearer|authorization:' \
+    detail=$(grep -hiE -B2 -A4 'authenticat|status code|401|403|forbidden|not authori|denied' \
+             "$DL"/IDEDistribution*.log 2>/dev/null | grep -viE 'bearer|authorization:|DVTFilePath' \
              | sed -E 's/^[0-9: .-]+//' | awk '!seen[$0]++' | head -16 | cut -c1-300 \
              | awk '{printf "%s%%0A", $0}')
     echo "::error::distribution log:%0A$detail"
