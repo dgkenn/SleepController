@@ -49,6 +49,8 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
+      # GitHub's Mac pool drops jobs that queue too long: a few at a time
+      max-parallel: 3
       matrix:
         include:
           - shard: phone-flows
