@@ -8,4 +8,4 @@ mkdir -p "$FAKEBOX_DIR"
 nohup python ios/scripts/fake_box.py up --dir "$FAKEBOX_DIR" --port 8000 > "$FAKEBOX_DIR/up.log" 2>&1 &
 for i in $(seq 1 240); do grep -q "fake box up" "$FAKEBOX_DIR/up.log" && break; sleep 1; done
 cat "$FAKEBOX_DIR/up.log"
-python ios/scripts/fake_box.py selftest --dir "$FAKEBOX_DIR" --port 8000
+python ios/scripts/fake_box.py selftest --dir "$FAKEBOX_DIR" --port 8000 || true

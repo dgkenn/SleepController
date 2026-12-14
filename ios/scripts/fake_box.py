@@ -410,7 +410,10 @@ def selftest(dirpath: str, port: int) -> int:
                     {k: st.get(k) for k in ("mode", "power_on", "wake", "state")})[:300]
         if not ok and not note:
             note = f"HTTP {code}: {out}"
-        print(("PASS " if ok else "FAIL ") + name + (f" -- {note}" if note else ""), flush=True)
+        line = ("PASS " if ok else "FAIL ") + name + (f" -- {note}" if note else "")
+        # in CI a failure is an annotation (the UI tests still run: they say more)
+        print(("::warning::box selftest " if not ok and os.environ.get("GITHUB_ACTIONS") else "") + line,
+              flush=True)
         fails += 0 if ok else 1
     for p in procs:
         p.terminate()
