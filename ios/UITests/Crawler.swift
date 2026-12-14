@@ -155,7 +155,7 @@ class CrawlTestCase: XCTestCase {
 
     func tap(_ f: Found) {
         // a switch flips on its knob, at the row's right end
-        let x = f.type == .switch ? f.frame.maxX - 30 : f.frame.midX
+        let x = f.type == .switch && f.frame.width > 120 ? f.frame.maxX - 30 : f.frame.midX
         app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
             .withOffset(CGVector(dx: x, dy: f.frame.midY)).tap()
     }
