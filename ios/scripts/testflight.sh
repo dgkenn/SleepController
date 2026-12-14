@@ -69,6 +69,21 @@ ENT=App/SleepCtl.entitlements
 /usr/libexec/PlistBuddy -c "Add :com.apple.developer.homekit bool true" "$ENT" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :com.apple.developer.homekit true" "$ENT"
 
+# App Groups can't be registered with an API key (only on developer.apple.com), so unless the
+# owner has created group.com.dgkenn.homebase there and ticked it on all four identifiers
+# (then set APP_GROUP_READY=1 in the workflow), the build goes without it: Store falls back to
+# the app's own defaults, and the widgets fetch from the box themselves.
+if [ "${APP_GROUP_READY:-0}" != "1" ]; then
+  for e in App/SleepCtl.entitlements Widgets/SleepCtlWidgets.entitlements \
+           Watch/SleepCtlWatch.entitlements WatchWidgets/SleepCtlWatchWidgets.entitlements; do
+    [ -f "$e" ] && /usr/libexec/PlistBuddy -c "Delete :com.apple.security.application-groups" "$e" 2>/dev/null
+  done
+  for i in App/Info.plist Widgets/Info.plist Watch/Info.plist WatchWidgets/Info.plist; do
+    [ -f "$i" ] && /usr/libexec/PlistBuddy -c "Delete :SleepCtlAppGroup" "$i" 2>/dev/null
+  done
+  echo "::notice::built without the App Group (not set up on developer.apple.com yet)"
+fi
+
 errors() {   # $1 = log: the lines that explain a failed archive/export/upload, as one annotation
   grep -E ': (fatal )?error: |^error: |^xcodebuild: error|No profiles|[Pp]rovisioning profile|requires a provisioning|[Ss]igning for|entitlement|ITMS-[0-9]+|Error Domain|not (be )?found|is not available|No Accounts|Cloud signing|App Store Connect' "$1" \
     | sed -e "s|$ROOT/||g" | awk '!seen[$0]++' | head -14 | awk '{printf "%s%%0A", $0}'
