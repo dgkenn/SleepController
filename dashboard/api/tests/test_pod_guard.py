@@ -545,3 +545,25 @@ def test_an_outside_cold_change_by_day_is_honoured():
     _schedule(d, -99)
     assert _run(d._guard_pod(_frame(-99), datetime.now())) is False
     assert d._user_override["level"] == -99
+
+
+# ------------------------------------------- 2026-12-13 21:5x: the app's +/- did nothing
+def test_an_app_tap_onto_a_level_we_wrote_earlier_is_still_held():
+    """Two "+" taps both logged "80.7F held 60 min", yet nothing was held: the level had been
+    written by the controller in the last 2 h, so the adoption took the app's own instruction
+    for the bed echoing us, never set the hold, and the next tick wrote the bed back."""
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 80.0, "warm_edge_f": 86.0}
+    d.last_target_f = 78.5
+    d._app_nudge_log = []
+    now = d.client.now()
+    lv = int(d.cycle.controller.thermal.to_level(80.7))
+    d._our_levels = [(lv, now - timedelta(minutes=30))]
+    _run(d._app_override({"delta_f": 2.2}, "nudge_temp"))
+    assert d._user_override_active(now)
+    assert d._user_override["level"] == lv
+    assert abs(d._user_override["target_f"] - 80.7) < 0.01
+    # a second "+" builds on the held 80.7, not the controller's 78.5 again
+    _run(d._app_override({"delta_f": 2.2}, "nudge_temp"))
+    assert abs(d._user_override["target_f"] - 82.9) < 0.01

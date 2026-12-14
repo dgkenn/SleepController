@@ -1150,7 +1150,8 @@ class LiveDashboardDaemon:
         return enabled
 
     def _adopt_user_override(self, observed: int, ours: int, now, bounds: bool = True,
-                             first_look: bool = False, side_off: bool = False) -> None:
+                             first_look: bool = False, side_off: bool = False,
+                             explicit: bool = False) -> None:
         """A manual temperature change is an instruction: hold it, and learn from it.
 
         ``bounds`` is False outside a session: a hand on the bed by day is honoured (held, not
@@ -1177,8 +1178,12 @@ class LiveDashboardDaemon:
                                                        "night_cold_hold_min", 45.0)))
                 except Exception:
                     pass
-            if self._ours_recently(observed, now):
-                return                      # the device echoing our own write
+            if not explicit and self._ours_recently(observed, now):
+                # the device echoing our own write. Not for ``explicit`` (a change sent from
+                # the app): 2026-12-13 two "+" taps landed on a level the controller had
+                # written an hour earlier, were taken for that echo, never held, and the next
+                # tick wrote the bed straight back.
+                return
             prior_f = None
             try:
                 prior_f = float(self.cycle.controller.thermal.default_level_to_f(ours)) \
@@ -1402,7 +1407,7 @@ class LiveDashboardDaemon:
         if ours is None:
             ours = ctl.thermal.to_level(base_f)
         # Adopt first (it ignores a level that is our own recent write), then write it.
-        self._adopt_user_override(level, int(ours), now, bounds=True)
+        self._adopt_user_override(level, int(ours), now, bounds=True, explicit=True)
         if getattr(self, "_user_override", None):
             self._user_override["target_f"] = target
             self._save_user_override()
