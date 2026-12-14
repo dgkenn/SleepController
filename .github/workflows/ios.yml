@@ -38,3 +38,40 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unit tests (simulator)
         run: bash ios/scripts/ci_build.sh test
+
+  # Presses every button of the iPhone and Watch apps against a simulated bed computer (the real
+  # API and daemon, a simulated Pod): no crash, every request accepted, each button's job done.
+  # Runs on a commit with [ui] in its message, or by hand. Results: check-run annotations.
+  ui:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      FAKEBOX_DIR: /tmp/fakebox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Simulated bed computer
+        run: |
+          python -m pip install -q -e ".[eightsleep]" -r dashboard/api/requirements.txt \
+            numpy scikit-learn "httpx[http2]"
+          nohup python ios/scripts/fake_box.py up --dir "$FAKEBOX_DIR" --port 8000 \
+            > "$RUNNER_TEMP/fakebox.log" 2>&1 &
+          for i in $(seq 1 240); do grep -q "fake box up" "$RUNNER_TEMP/fakebox.log" && break; sleep 1; done
+          cat "$RUNNER_TEMP/fakebox.log"
+          python ios/scripts/fake_box.py selftest --dir "$FAKEBOX_DIR" --port 8000
+      - name: Press every button (iPhone)
+        run: bash ios/scripts/ci_build.sh uitest
+      - name: Press every button (Apple Watch)
+        if: always()
+        run: bash ios/scripts/ci_build.sh watchuitest
+      - name: Results
+        if: always()
+        run: |
+          python3 ios/scripts/ui_report.py "$FAKEBOX_DIR/results.jsonl"
+          echo "--- box logs (tail) ---"
+          tail -40 "$FAKEBOX_DIR/api.log" || true
+          grep -iE "traceback|error" "$FAKEBOX_DIR/daemon.log" | sort | uniq -c | sort -rn | head -20 || true
+

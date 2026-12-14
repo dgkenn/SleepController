@@ -12,7 +12,8 @@ public struct NightBrief: Codable, Equatable, Sendable, Identifiable {
     public var sleepEfficiency: Double?
     public var avgHrv: Double?
     public var outcomeScore: Double?
-    public var id: String { date ?? UUID().uuidString }
+    /// Stable: a random fallback made every row new on every redraw (lists jumped).
+    public var id: String { date ?? "night" }
 }
 
 public struct DisruptorEffect: Codable, Equatable, Sendable {
@@ -32,7 +33,7 @@ public struct DisruptorFactor: Codable, Equatable, Sendable, Identifiable {
     public var without: Int?
     public var headline: String?
     public var effects: [DisruptorEffect]?
-    public var id: String { factor ?? label ?? UUID().uuidString }
+    public var id: String { factor ?? label ?? headline ?? "factor" }
 }
 
 public struct DisruptorReport: Codable, Equatable, Sendable {
@@ -54,7 +55,7 @@ public struct ShiftDay: Codable, Equatable, Sendable, Identifiable {
     public var shiftedH: Double?
     public var home: ShiftTimes?
     public var destination: ShiftTimes?
-    public var id: String { date ?? UUID().uuidString }
+    public var id: String { (date ?? "") + (phase ?? "") }
 }
 
 public struct ShiftPlan: Codable, Equatable, Sendable {

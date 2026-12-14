@@ -1,0 +1,277 @@
+import Foundation
+
+/// What every button is for: the request(s) it must send to the bed's computer, the command
+/// the daemon must apply, or the screen it must open. The crawler presses every button it can
+/// see and checks it against this table; a button that isn't here is still pressed (it must
+/// not crash, and nothing it sends may be refused) and is listed as "not in the catalog".
+/// docs/ios/BUTTONS.md is the readable version of this table.
+struct Call {
+    let method: String
+    let path: String
+    var command: String? = nil
+    /// Keys that must be in the JSON body, with their value ("*": any value).
+    var body: [String: String] = [:]
+}
+
+struct Intent {
+    let does: String
+    var calls: [Call] = []
+    /// A navigation title or element identifier that must appear.
+    var opens: String? = nil
+    /// Opens another app (Settings, Safari, the share sheet): fine to leave.
+    var leavesApp = false
+    /// Asks first (a confirmation dialog): its buttons are pressed too.
+    var dialog = false
+    /// Changes the screen for good (ends the night, ...): pressed after the others, each on a
+    /// fresh screen.
+    var last = false
+    /// Never pressed, and why (it needs a real account or hardware).
+    var skip: String? = nil
+    /// A picker: opens a menu, and one of its options is chosen.
+    var menu = false
+}
+
+enum Catalog {
+    static let nudge = Call(method: "POST", path: "/tonight/temp/nudge", command: "nudge_temp",
+                            body: ["delta_f": "*"])
+
+    /// Phone. Keys: the accessibility identifier, else the label; a trailing * matches a prefix.
+    static let phone: [String: Intent] = [
+        // Home: the dial
+        "dial.plus": Intent(does: "One dial step warmer: shown at once, sent 0.7 s after the last tap, held 60 min in Auto",
+                            calls: [nudge]),
+        "dial.minus": Intent(does: "One dial step cooler: shown at once, sent 0.7 s after the last tap, held 60 min in Auto",
+                             calls: [nudge]),
+        "home.alarmCard": Intent(does: "Opens the alarm editor", opens: "Alarm"),
+        "home.lastNight": Intent(does: "Opens last night's stages, heart rate and temperatures",
+                                 opens: "screen.nightDetail"),
+        "session.sleep": Intent(does: "Going to sleep: bedtime curve, Watch stream, nightstand sensors",
+                                calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
+                                last: true),
+        "day.sleep": Intent(does: "Going to sleep (bedtime card)",
+                            calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
+                            last: true),
+        "session.awake": Intent(does: "I'm awake: ends the night, starts the morning light",
+                                calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")],
+                                last: true),
+        "session.end": Intent(does: "Ends the night without the morning light",
+                              calls: [Call(method: "POST", path: "/tonight/session/end", command: "end_session")],
+                              last: true),
+        "Back to night mode": Intent(does: "Back to the dim night screen", last: true),
+        // Home: the alarm while it rings or the lights come up
+        "alarm.snooze": Intent(does: "Snooze: bed, lights and phone quiet, then again",
+                               calls: [Call(method: "POST", path: "/tonight/snooze", command: "snooze")]),
+        "alarm.lightsOff": Intent(does: "Wake lights and lamp off for this wake-up",
+                                  calls: [Call(method: "POST", path: "/wake/light", command: "light_off",
+                                               body: ["on": "false"])]),
+        "alarm.off": Intent(does: "Alarm off, keep sleeping (night goes on)",
+                            calls: [Call(method: "POST", path: "/tonight/alarm-off", command: "alarm_off")]),
+        "alarm.awake": Intent(does: "I'm awake: ends the night, starts the morning light",
+                              calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")],
+                              last: true),
+        "morning.lightsOff": Intent(does: "Morning light off",
+                                    calls: [Call(method: "POST", path: "/wake/light", command: "light_off")]),
+        // Home: setup, check-in, wind-down
+        "setup.turnon.health": Intent(does: "Asks for Apple Health access and syncs"),
+        "setup.turnon.notify": Intent(does: "Asks to allow alarm notifications"),
+        "setup.turnon.watch": Intent(does: "Sends the box address to the Watch"),
+        "Hide": Intent(does: "Hides the setup checklist", last: true),
+        "checkin.rested.*": Intent(does: "Check-in: how rested (1-5)"),
+        "checkin.groggy.*": Intent(does: "Check-in: grogginess"),
+        "checkin.wakes.*": Intent(does: "Check-in: wake-ups remembered"),
+        "checkin.onset.*": Intent(does: "Check-in: how fast you fell asleep"),
+        "checkin.factor.*": Intent(does: "Check-in: what was unusual yesterday"),
+        "checkin.save": Intent(does: "Saves the check-in for the learners",
+                               calls: [Call(method: "POST", path: "/checkin", body: ["rested": "*"])]),
+        "winddown.*": Intent(does: "Ticks a wind-down step (kept on the phone)"),
+        "Breathe for 5 minutes": Intent(does: "Opens the breathing coach", opens: "screen.breathe"),
+        "Alarm *": Intent(does: "Sets the alarm for tomorrow's early meeting",
+                          calls: [Call(method: "POST", path: "/tonight/wake", command: "set_wake")]),
+        // Home: offline
+        "Check Local Network access for SleepCtl": Intent(does: "Opens Settings for Local Network access",
+                                                          leavesApp: true),
+        "Open the Eight Sleep app": Intent(does: "Opens the Eight Sleep app (or its website)", leavesApp: true),
+        // Night screen
+        "Full app": Intent(does: "Shows the full Home at night", last: true),
+        "night.plus": Intent(does: "Night: one step warmer", calls: [nudge]),
+        "night.minus": Intent(does: "Night: one step cooler", calls: [nudge]),
+        "Can't sleep?": Intent(does: "Opens what helps when lying awake", opens: "screen.cantSleep"),
+        "night.awake": Intent(does: "Asks to end the night", dialog: true, last: true),
+        "dialog:I'm awake": Intent(does: "Ends the night",
+                                   calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")]),
+        "dialog:Cancel": Intent(does: "Keeps the night going"),
+        "Start breathing": Intent(does: "Opens the night breathing coach", opens: "screen.breathe"),
+        "Cool one step": Intent(does: "One step cooler for an hour", calls: [nudge]),
+        "Begin": Intent(does: "Starts paced breathing (4 s in, 6 s out)"),
+        "Stop": Intent(does: "Stops breathing; logs it when 30 s or more"),
+        "*:Increment": Intent(does: "One more"),
+        "*:Decrement": Intent(does: "One less"),
+        // Alarm editor (sheet)
+        "Set": Intent(does: "Saves the alarm",
+                      calls: [Call(method: "POST", path: "/tonight/wake", command: "set_wake",
+                                   body: ["wake_time": "*"])], last: true),
+        "Cancel": Intent(does: "Closes without saving", last: true),
+        "Clear alarm": Intent(does: "Removes the alarm",
+                              calls: [Call(method: "DELETE", path: "/tonight/wake", command: "clear_wake")],
+                              last: true),
+        "Smart window*": Intent(does: "Picks the smart wake window", menu: true),
+        "Vibration*": Intent(does: "Picks the vibration strength", menu: true),
+        // Tonight
+        "Set alarm": Intent(does: "Saves the alarm",
+                            calls: [Call(method: "POST", path: "/tonight/wake", command: "set_wake")]),
+        "Auto": Intent(does: "Autopilot steers the bed",
+                       calls: [Call(method: "POST", path: "/tonight/mode", command: "set_mode", body: ["mode": "auto"])]),
+        "Manual": Intent(does: "You set the temperature",
+                         calls: [Call(method: "POST", path: "/tonight/mode", command: "set_mode", body: ["mode": "manual"])]),
+        "View": Intent(does: "Nothing is sent to the bed",
+                       calls: [Call(method: "POST", path: "/tonight/mode", command: "set_mode", body: ["mode": "view"])]),
+        "Apply": Intent(does: "Sets the manual temperature",
+                        calls: [Call(method: "POST", path: "/tonight/temp", command: "set_temp", body: ["target_f": "*"])]),
+        "Bed on": Intent(does: "Turns the bed off / on",
+                         calls: [Call(method: "POST", path: "/control/power-*")]),
+        // Sleep
+        "sleep.dashboard": Intent(does: "Opens the full web dashboard", opens: "Dashboard"),
+        "night.row.*": Intent(does: "Opens that night", opens: "screen.nightDetail"),
+        "Try it as an experiment": Intent(does: "Starts the week's suggested experiment",
+                                          calls: [Call(method: "POST", path: "/experiments/from-template")]),
+        "Started: two weeks, alternating": Intent(does: "Already started (disabled)"),
+        "Tips for tonight": Intent(does: "Shows the sleep-window tips"),
+        // Today
+        "Coffee · 95 mg": Intent(does: "Logs 95 mg caffeine to Apple Health (the box reads Health)"),
+        "Espresso · 63 mg": Intent(does: "Logs 63 mg caffeine to Apple Health"),
+        "Tea · 47 mg": Intent(does: "Logs 47 mg caffeine to Apple Health"),
+        "Cola · 34 mg": Intent(does: "Logs 34 mg caffeine to Apple Health"),
+        "Energy drink · 80 mg": Intent(does: "Logs 80 mg caffeine to Apple Health"),
+        "One drink": Intent(does: "Logs 1 alcoholic drink to Apple Health"),
+        "Two drinks": Intent(does: "Logs 2 alcoholic drinks to Apple Health"),
+        "I just ate": Intent(does: "Logs a meal (late meals count against the night)",
+                             calls: [Call(method: "POST", path: "/meal", body: ["kind": "meal"])]),
+        "Snack": Intent(does: "Logs a snack", calls: [Call(method: "POST", path: "/meal", body: ["kind": "snack"])]),
+        "😣": Intent(does: "Saves a low mood to Health (State of Mind)"),
+        "🙁": Intent(does: "Saves a lowish mood to Health"),
+        "😐": Intent(does: "Saves a neutral mood to Health"),
+        "🙂": Intent(does: "Saves a good mood to Health"),
+        "😄": Intent(does: "Saves a great mood to Health"),
+        "Plan a trip or a schedule change": Intent(does: "Opens the jet-lag planner", opens: "Travel"),
+        "Your experiments": Intent(does: "Opens your experiments", opens: "Experiments"),
+        "Pulse check (60 s, fingertip)": Intent(does: "Opens the camera pulse check", opens: "Pulse check"),
+        "Apple Health sync": Intent(does: "Opens Health sync", opens: "Health"),
+        "Make my plan": Intent(does: "Makes and saves the light/sleep plan",
+                               calls: [Call(method: "POST", path: "/circadian/shift-plan", body: ["shift_h": "*"])]),
+        "Planning…": Intent(does: "Busy (disabled)"),
+        "Clear plan": Intent(does: "Removes the travel plan",
+                             calls: [Call(method: "DELETE", path: "/circadian/shift-plan")], last: true),
+        "experiment.start.*": Intent(does: "Starts that experiment",
+                                     calls: [Call(method: "POST", path: "/experiments/from-template", body: ["key": "*"])],
+                                     last: true),
+        "Stop and keep the result": Intent(does: "Stops the running experiment",
+                                           calls: [Call(method: "POST", path: "/experiments/*")], last: true),
+        "Start": Intent(does: "Starts the 60 s camera pulse reading (the simulator has no camera)"),
+        "Allow Health access": Intent(does: "Asks for Apple Health access"),
+        "Sync now": Intent(does: "Sends new Health data to the box"),
+        "Syncing…": Intent(does: "Busy (disabled)"),
+        // Settings
+        "Save addresses": Intent(does: "Saves the box addresses, tells the Watch, refreshes",
+                                 calls: [Call(method: "GET", path: "/status")]),
+        "Allow notifications": Intent(does: "Asks to allow alarm notifications"),
+        "Send settings to the Watch": Intent(does: "Sends the box address to the Watch"),
+        "Sonar breathing on nights without the Watch": Intent(does: "Allows the 19 kHz sonar (kept on the phone)"),
+        "Stale bedroom air (evening)": Intent(does: "Air nudge on/off",
+                                              calls: [Call(method: "PUT", path: "/nudges/config")]),
+        "No daylight by late morning": Intent(does: "Daylight nudge on/off",
+                                              calls: [Call(method: "PUT", path: "/nudges/config")]),
+        "Sunday: your week of sleep": Intent(does: "Weekly nudge on/off",
+                                             calls: [Call(method: "PUT", path: "/nudges/config")]),
+        "This is home": Intent(does: "Marks home for arrive/leave (asks for location)"),
+        "Clear home": Intent(does: "Forgets home", last: true),
+        "Bedroom sensor*": Intent(does: "Picks the HomeKit bedroom sensor", menu: true),
+        "Full dashboard (web)": Intent(does: "Opens the web dashboard", opens: "Dashboard"),
+        "Show the setup checklist again": Intent(does: "Shows the setup checklist on Home again"),
+        "Share diagnostics": Intent(does: "Shares a diagnostics report (no tokens)", leavesApp: true),
+        "Sign in": Intent(does: "Signs in to Eight Sleep for backup control",
+                          skip: "needs your Eight Sleep account (never typed by a test)"),
+        "Sign out of Eight Sleep": Intent(does: "Signs out of Eight Sleep", skip: "needs an Eight Sleep sign-in"),
+        "Sign out": Intent(does: "Signs out of the box", skip: "only with the box login on"),
+        // Dashboard (web)
+        "Refresh": Intent(does: "Reloads the web dashboard"),
+        "arrow.clockwise": Intent(does: "Reloads the web dashboard"),
+        "Done": Intent(does: "Closes", last: true),
+    ]
+
+    /// Apple Watch.
+    static let watch: [String: Intent] = [
+        "watch.dial.plus": Intent(does: "One dial step warmer (also the Digital Crown)", calls: [nudge]),
+        "watch.dial.minus": Intent(does: "One dial step cooler (also the Digital Crown)", calls: [nudge]),
+        "watch.sleep": Intent(does: "Going to sleep: overnight heart rate + movement stream, bedtime curve",
+                              calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
+                              last: true),
+        "watch.heart.stop": Intent(does: "Stops the overnight heart-rate stream", last: true),
+        "watch.awake": Intent(does: "I'm awake: ends the night",
+                              calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")],
+                              last: true),
+        "watch.morning.lightsOff": Intent(does: "Morning light off",
+                                          calls: [Call(method: "POST", path: "/wake/light", command: "light_off")]),
+        "watch.rested.*": Intent(does: "Check-in: how rested (then grogginess)"),
+        "watch.groggy.*": Intent(does: "Check-in: grogginess, sends the check-in",
+                                 calls: [Call(method: "POST", path: "/checkin", body: ["rested": "*", "grogginess": "*"])]),
+        "watch.checkin.skip": Intent(does: "Sends the check-in without grogginess",
+                                     calls: [Call(method: "POST", path: "/checkin", body: ["rested": "*"])]),
+        "watch.mood.*": Intent(does: "Saves today's mood to Health (State of Mind)"),
+        "watch.mood.skip": Intent(does: "Skips the mood"),
+        "watch.alarm.snooze": Intent(does: "Snooze: bed, lights, phone and wrist quiet, then again",
+                                     calls: [Call(method: "POST", path: "/tonight/snooze", command: "snooze")]),
+        "watch.alarm.off": Intent(does: "Alarm off, keep sleeping",
+                                  calls: [Call(method: "POST", path: "/tonight/alarm-off", command: "alarm_off")]),
+        "watch.alarm.up": Intent(does: "I'm up: ends the night, morning light on",
+                                 calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")], last: true),
+        "watch.alarm.lightsOff": Intent(does: "Wake lights and lamp off",
+                                        calls: [Call(method: "POST", path: "/wake/light", command: "light_off")]),
+        "watch.night.hot": Intent(does: "Too hot: one step cooler, held an hour, counted as a too-warm awakening",
+                                  calls: [nudge]),
+        "watch.night.cold": Intent(does: "Too cold: one step warmer, held an hour, counted as a too-cold awakening",
+                                   calls: [nudge]),
+        "watch.night.awake": Intent(does: "Asks why you're awake (the night goes on)", opens: "watch.why.noise"),
+        "watch.night.breathe": Intent(does: "Opens slow breathing", opens: "Breathe"),
+        "watch.why.noise": Intent(does: "Awake because of a noise: counted, night goes on",
+                                  calls: [Call(method: "POST", path: "/night/awake", command: "declared_awake",
+                                               body: ["reason": "noise"])]),
+        "watch.why.bathroom": Intent(does: "Awake for the bathroom: counted, not blamed on the bed",
+                                     calls: [Call(method: "POST", path: "/night/awake", command: "declared_awake",
+                                                  body: ["reason": "bathroom"])]),
+        "watch.why.mind": Intent(does: "Mind racing: counted, then slow breathing",
+                                 calls: [Call(method: "POST", path: "/night/awake", command: "declared_awake",
+                                              body: ["reason": "mind"])]),
+        "watch.why.unexplained": Intent(does: "Not sure why: counted",
+                                        calls: [Call(method: "POST", path: "/night/awake", command: "declared_awake",
+                                                     body: ["reason": "unexplained"])]),
+        "watch.caffeine.coffee": Intent(does: "Logs a coffee to Health"),
+        "watch.caffeine.espresso": Intent(does: "Logs an espresso to Health"),
+        "watch.caffeine.tea": Intent(does: "Logs a tea to Health"),
+        "watch.drink": Intent(does: "Logs a drink to Health"),
+        "watch.track.start": Intent(does: "Away: tracks the night without the bed", last: true),
+        "watch.track.stop": Intent(does: "Stops tracking", last: true),
+        "Bed at home": Intent(does: "Away: the bed's dial and night buttons", opens: "watch.dial.plus"),
+        "Breathe": Intent(does: "Opens or starts slow breathing (6 a minute, haptics)"),
+        "Stop": Intent(does: "Stops breathing; logs it when 30 s or more"),
+        "Warm the bed": Intent(does: "Breathing also starts the bed's fall-asleep warmth"),
+        "Increment": Intent(does: "One more minute"),
+        "Decrement": Intent(does: "One less minute"),
+        "*:Increment": Intent(does: "One more minute"),
+        "*:Decrement": Intent(does: "One less minute"),
+    ]
+
+    static func intent(_ key: String, in table: [String: Intent]) -> Intent? {
+        if let i = table[key] { return i }
+        // "Label:Increment" inside a stepper
+        if let r = key.range(of: ":") {
+            let tail = String(key[r.upperBound...])
+            if let i = table["*:" + tail] { return i }
+        }
+        var best: (Int, Intent)?
+        for (k, v) in table where k.hasSuffix("*") {
+            let p = String(k.dropLast())
+            if key.hasPrefix(p), p.count > (best?.0 ?? -1) { best = (p.count, v) }
+        }
+        return best?.1
+    }
+}

@@ -20,6 +20,10 @@ settings:
     DEVELOPMENT_TEAM: ""
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     GENERATE_INFOPLIST_FILE: NO
+  configs:
+    # Store.testBox (the UI tests' simulated box) exists in Debug builds only.
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
 
 targets:
   SleepCtl:
@@ -208,10 +212,46 @@ targets:
     sources:
       - path: Tests
       - path: Shared
+      # the Control Center / Live Activity intents, run against the simulated box
+      - path: LiveShared
+      - path: UITests/FakeBox.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.homebase.tests
         GENERATE_INFOPLIST_FILE: YES
+
+  # Presses every button of the iPhone app against a simulated box (CI's UI lane, `[ui]`).
+  SleepCtlUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: SleepCtl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.homebase.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: SleepCtl
+        TARGETED_DEVICE_FAMILY: "1"
+
+  # The same for the Apple Watch app.
+  SleepCtlWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - path: WatchUITests
+      - path: UITests/FakeBox.swift
+      - path: UITests/Catalog.swift
+      - path: UITests/Crawler.swift
+    dependencies:
+      - target: SleepCtlWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dgkenn.homebase.watchkitapp.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: SleepCtlWatch
+        TARGETED_DEVICE_FAMILY: "4"
 
 schemes:
   SleepCtl:
@@ -224,3 +264,17 @@ schemes:
         SleepCtlKitTests: all
     test:
       targets: [SleepCtlKitTests]
+  SleepCtlUITests:
+    build:
+      targets:
+        SleepCtl: all
+        SleepCtlUITests: [test]
+    test:
+      targets: [SleepCtlUITests]
+  SleepCtlWatchUITests:
+    build:
+      targets:
+        SleepCtlWatch: all
+        SleepCtlWatchUITests: [test]
+    test:
+      targets: [SleepCtlWatchUITests]

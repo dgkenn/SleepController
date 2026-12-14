@@ -19,7 +19,7 @@ struct NightHomeView: View {
     var body: some View {
         let s = model.status
         let shown = model.shownLevel
-        let canChange = (s?.powerOn ?? true) && (s?.mode ?? "auto") != "view"
+        let canChange = model.shownPower && model.shownMode != "view"
         VStack(spacing: 22) {
             HStack {
                 Text(Fmt.stateText(s)).font(.footnote).foregroundStyle(NightInk.dim)
@@ -57,6 +57,7 @@ struct NightHomeView: View {
             }
             Button("I'm awake") { confirmAwake = true }
                 .font(.subheadline).foregroundStyle(NightInk.dim)
+                .accessibilityIdentifier("night.awake")
         }
         .padding(24)
         .background(Color.black.ignoresSafeArea())
@@ -76,6 +77,7 @@ struct NightHomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(symbol == "plus" ? "Warmer" : "Cooler")
+        .accessibilityIdentifier("night.\(symbol)")
     }
 }
 
@@ -106,6 +108,7 @@ struct CantSleepView: View {
             .padding(24)
         }
         .background(Color.black.ignoresSafeArea())
+        .accessibilityIdentifier("screen.cantSleep")
         .navigationTitle("Can't sleep")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
@@ -181,6 +184,8 @@ struct BreatheView: View {
         }
         .padding(24)
         .background((night ? Color.black : Theme.night).ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.breathe")
         .navigationTitle("Breathe")
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.impact(weight: .light), trigger: turns)

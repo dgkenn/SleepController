@@ -1,0 +1,463 @@
+import XCTest
+
+/// Presses every button, switch and link a screen shows, one at a time, and checks each press:
+/// the app is still running, every request it sent was accepted by the box, and what the
+/// catalog says it is for happened (the request arrived, the daemon applied the command, the
+/// screen opened). One result row per button goes to the box (`results.jsonl`), which CI turns
+/// into the pass/fail list.
+class CrawlTestCase: XCTestCase {
+    let box = FakeBox.shared
+    var app: XCUIApplication!
+    var rows: [[String: Any]] = []
+    var platform: String { "iPhone" }
+    var table: [String: Intent] { Catalog.phone }
+    private var testMark = 0
+
+    override func setUpWithError() throws {
+        continueAfterFailure = true
+        try XCTSkipUnless(box.reachable, "the simulated box isn't running (ios/scripts/fake_box.py)")
+        app = XCUIApplication()
+        addUIInterruptionMonitor(withDescription: "permissions") { alert in
+            for b in ["Allow", "Allow While Using App", "Allow Once", "OK", "Continue",
+                      "Don’t Allow", "Don't Allow"] where alert.buttons[b].exists {
+                alert.buttons[b].tap()
+                return true
+            }
+            return false
+        }
+        box.scenario("clear")
+        box.scenario("idle")
+        box.settle()
+        testMark = box.requestMark
+    }
+
+    override func tearDownWithError() throws {
+        // everything the app asked for during this test, the polling included
+        var bad: [String: Int] = [:]
+        for r in box.requests(since: testMark) where r.status >= 400 { bad[r.line, default: 0] += 1 }
+        for (line, n) in bad.sorted(by: { $0.key < $1.key }) {
+            record("(background)", line, nil, "FAIL", "refused \(n)× during this test")
+        }
+        box.report(rows)
+        let fails = rows.filter { ($0["result"] as? String) == "FAIL" }
+        if !fails.isEmpty {
+            XCTFail("\(fails.count) failed: " + fails.map {
+                "\($0["screen"] ?? "")/\($0["button"] ?? ""): \($0["detail"] ?? "")"
+            }.joined(separator: " | "))
+        }
+        if app?.state != .notRunning { app?.terminate() }
+    }
+
+    // MARK: launching
+
+    func launch(localHour: Double? = nil, boxURL: String? = nil) {
+        if app.state != .notRunning { app.terminate() }
+        var env = ["SLEEPCTL_UITEST_BOX": boxURL ?? box.base]
+        if let h = localHour { env["TZ"] = Self.zone(localHour: h) }
+        app.launchEnvironment = env
+        app.launch()
+        _ = app.wait(for: .runningForeground, timeout: 20)
+    }
+
+    /// A fixed-offset time zone where it is about `h` o'clock now (morning, bedtime, ...).
+    static func zone(localHour h: Double) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date()
+        let utc = Double(cal.component(.hour, from: now)) + Double(cal.component(.minute, from: now)) / 60
+        var off = Int((h - utc).rounded())
+        off = ((off + 12) % 24 + 24) % 24 - 12
+        if off == 0 { return "UTC" }
+        return off > 0 ? "Etc/GMT-\(off)" : "Etc/GMT+\(-off)"   // the Etc/ sign is reversed
+    }
+
+    func tab(_ name: String) {
+        let b = app.tabBars.buttons[name]
+        if b.waitForExistence(timeout: 15) { b.tap() }
+    }
+
+    func waitUntil(_ seconds: TimeInterval, _ cond: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if cond() { return true }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return cond()
+    }
+
+    func exists(_ idOrTitle: String) -> Bool {
+        #if os(watchOS)
+        if app.staticTexts[idOrTitle].exists { return true }   // a title on the Watch
+        #endif
+        return app.navigationBars[idOrTitle].exists
+            || app.descendants(matching: .any).matching(identifier: idOrTitle).firstMatch.exists
+    }
+
+    // MARK: what is on screen (one snapshot: fast)
+
+    struct Found {
+        let key: String
+        let label: String
+        let type: XCUIElement.ElementType
+        let frame: CGRect
+        let enabled: Bool
+        let inBar: Bool
+        var selected = false
+        var element: XCUIElement? = nil
+    }
+
+    #if os(iOS)
+    func found() -> [Found] {
+        guard let snap = try? app.snapshot() else { return [] }
+        let screen = snap.frame
+        var tabTop = screen.maxY
+        func findTab(_ s: XCUIElementSnapshot) {
+            if s.elementType == .tabBar { tabTop = min(tabTop, s.frame.minY) }
+            for c in s.children { findTab(c) }
+        }
+        findTab(snap)
+        var out: [Found] = []
+        var seen = Set<String>()
+        func walk(_ s: XCUIElementSnapshot, bar: Bool, stepper: Bool) {
+            let t = s.elementType
+            if t == .tabBar || t == .keyboard || t == .statusBar { return }
+            let inBar = bar || t == .navigationBar || t == .toolbar
+            let inStepper = stepper || t == .stepper
+            if t == .button || t == .switch || t == .link {
+                var key = s.identifier.isEmpty ? s.label : s.identifier
+                if inStepper && t == .button { key = "Stepper:" + s.label }
+                let f = s.frame
+                let visible = f.width > 1 && f.height > 1 && f.midY > screen.minY + 1
+                    && f.midY < tabTop - 1 && f.midX > 0 && f.midX < screen.maxX
+                if visible && !key.isEmpty && !seen.contains(key) {
+                    seen.insert(key)
+                    out.append(Found(key: key, label: s.label, type: t, frame: f, enabled: s.isEnabled,
+                                     inBar: inBar, selected: s.isSelected))
+                }
+            }
+            for c in s.children { walk(c, bar: inBar, stepper: inStepper) }
+        }
+        walk(snap, bar: false, stepper: false)
+        return out
+    }
+
+    func tap(_ f: Found) {
+        // a switch flips on its knob, at the row's right end
+        let x = f.type == .switch ? f.frame.maxX - 30 : f.frame.midX
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: x, dy: f.frame.midY)).tap()
+    }
+    #else
+    /// watchOS: element queries (a small screen, a few buttons).
+    func found() -> [Found] {
+        var out: [Found] = []
+        var seen = Set<String>()
+        let screen = app.frame
+        let queries: [(XCUIElementQuery, XCUIElement.ElementType)] = [(app.buttons, .button), (app.switches, .switch)]
+        for (q, t) in queries {
+            for e in q.allElementsBoundByIndex where e.exists {
+                let key = e.identifier.isEmpty ? e.label : e.identifier
+                guard !key.isEmpty, !seen.contains(key) else { continue }
+                let f = e.frame
+                guard f.width > 1, f.height > 1, f.midY > screen.minY, f.midY < screen.maxY else { continue }
+                seen.insert(key)
+                out.append(Found(key: key, label: e.label, type: t, frame: f, enabled: e.isEnabled,
+                                 inBar: false, selected: e.isSelected, element: e))
+            }
+        }
+        return out
+    }
+
+    func tap(_ f: Found) { f.element?.tap() }
+    #endif
+
+    /// Not pressed by the crawler (a reason), or nil.
+    func denied(_ f: Found) -> String? {
+        if f.inBar && Catalog.intent(f.key, in: table) == nil { return "nav" }   // back buttons
+        #if os(watchOS)
+        if ["Back", "Close", "Cancel", "Done"].contains(f.label) && Catalog.intent(f.key, in: table) == nil {
+            return "nav"
+        }
+        #endif
+        if f.key.range(of: #"^\d{1,2}:\d{2}"#, options: .regularExpression) != nil
+            || f.key.range(of: #"^[A-Z][a-z]{2} \d{1,2}, \d{4}$"#, options: .regularExpression) != nil {
+            return "date picker (set in the alarm test)"
+        }
+        return nil
+    }
+
+    func scrollTo(_ key: String, swipes: Int = 8) -> Found? {
+        for n in 0...swipes {
+            if let f = found().first(where: { $0.key == key }) { return f }
+            if n < swipes { app.swipeUp(); Thread.sleep(forTimeInterval: 0.4) }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func tapScrolling(_ key: String) -> Bool {
+        guard let f = scrollTo(key) else { return false }
+        tap(f)
+        return true
+    }
+
+    // MARK: results
+
+    func record(_ screen: String, _ key: String, _ intent: Intent?, _ result: String, _ detail: String,
+                requests: [FakeBox.Request] = []) {
+        let sent = requests.filter { !($0.method == "GET" && $0.path == "/status") }
+            .map(\.line)
+        rows.append(["platform": platform, "screen": screen, "button": key,
+                     "does": intent?.does ?? "(not in the catalog)", "result": result,
+                     "detail": detail, "requests": Array(sent.prefix(6)),
+                     "test": name])
+    }
+
+    // MARK: checking one press
+
+    func matches(_ r: FakeBox.Request, _ c: Call) -> Bool {
+        guard r.method == c.method else { return false }
+        if c.path.hasSuffix("*") {
+            guard r.path.hasPrefix(String(c.path.dropLast())) else { return false }
+        } else if r.path != c.path { return false }
+        let body = r.body as? [String: Any] ?? [:]
+        for (k, v) in c.body {
+            guard let got = body[k] else { return false }
+            let g = "\(got)"
+            if v == "*" || g == v || (v == "false" && g == "0") || (v == "true" && g == "1") { continue }
+            return false
+        }
+        return true
+    }
+
+    /// nil when the call arrived, was accepted and (if it queues one) its command was applied.
+    func waitCall(_ c: Call, since: Int, cmdSince: Int) -> String? {
+        var hit: FakeBox.Request?
+        _ = waitUntil(8) {
+            hit = box.requests(since: since).first { matches($0, c) }
+            return hit != nil
+        }
+        guard let h = hit else {
+            return "no \(c.method) \(c.path)\(c.body.isEmpty ? "" : " \(c.body)") arrived"
+        }
+        if h.status >= 400 { return "refused: \(h.line)" }
+        guard let cmd = c.command else { return nil }
+        var outcome: String?
+        _ = waitUntil(15) {
+            let cs = box.commands(since: cmdSince).filter { ($0["type"] as? String) == cmd }
+            if let x = cs.first(where: { ($0["status"] as? String) != "pending" }) {
+                outcome = x["status"] as? String ?? "?"
+            }
+            return outcome != nil
+        }
+        guard let o = outcome else { return "the bed's daemon never applied \(cmd)" }
+        return o == "applied" ? nil : "the bed's daemon marked \(cmd) \(o)"
+    }
+
+    /// After a press: alive, accepted, intended job done. Returns false if the app crashed.
+    @discardableResult
+    func verify(_ screen: String, _ key: String, _ intent: Intent?, since req0: Int, cmdSince cmd0: Int,
+                extra: String = "") -> Bool {
+        Thread.sleep(forTimeInterval: 0.8)
+        let state = app.state
+        if state == .notRunning || state == .unknown {
+            record(screen, key, intent, "FAIL", "the app crashed on this tap",
+                   requests: box.requests(since: req0))
+            return false
+        }
+        var notes: [String] = extra.isEmpty ? [] : [extra]
+        var ok = true
+        if let i = intent {
+            for c in i.calls {
+                if let miss = waitCall(c, since: req0, cmdSince: cmd0) { ok = false; notes.append(miss) }
+            }
+            if let o = i.opens, !waitUntil(6, { exists(o) }) { ok = false; notes.append("did not open \(o)") }
+            if i.leavesApp && app.state == .runningForeground { notes.append("stayed in the app") }
+        }
+        let reqs = box.requests(since: req0)
+        let bad = reqs.filter { $0.status >= 400 }
+        if !bad.isEmpty { ok = false; notes.append("refused: " + bad.map(\.line).joined(separator: "; ")) }
+        if intent == nil { notes.append("not in the catalog: pressed, nothing broke") }
+        record(screen, key, intent, ok ? "PASS" : "FAIL", notes.joined(separator: "; "), requests: reqs)
+        return true
+    }
+
+    /// Taps a button and checks it; a confirmation it raises has its buttons pressed too.
+    @discardableResult
+    func press(_ f: Found, screen: String) -> Bool {
+        let intent = Catalog.intent(f.key, in: table)
+        let req0 = box.requestMark, cmd0 = box.commandMark
+        tap(f)
+        #if os(iOS)
+        if intent?.dialog == true {
+            let sheet = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
+            guard app.sheets.firstMatch.waitForExistence(timeout: 4) || app.alerts.firstMatch.exists else {
+                record(screen, f.key, intent, "FAIL", "no confirmation appeared")
+                return app.state != .notRunning
+            }
+            let dlg = app.sheets.firstMatch.exists ? app.sheets.firstMatch : sheet
+            let labels = dlg.buttons.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }
+            record(screen, f.key, intent, labels.isEmpty ? "FAIL" : "PASS",
+                   "asks first: " + labels.joined(separator: " / "))
+            // Cancel first, then each action, opening the question again in between
+            for (n, l) in labels.sorted(by: { a, _ in a == "Cancel" }).enumerated() {
+                if n > 0 {
+                    guard let again = found().first(where: { $0.key == f.key }) else { break }
+                    tap(again)
+                    guard app.sheets.firstMatch.waitForExistence(timeout: 4)
+                        || app.alerts.firstMatch.exists else { break }
+                }
+                let d = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
+                let r0 = box.requestMark, c0 = box.commandMark
+                d.buttons[l].firstMatch.tap()
+                let k = "dialog:" + l
+                if !verify(screen, k, Catalog.intent(k, in: table), since: r0, cmdSince: c0) { return false }
+            }
+            return true
+        }
+        #endif
+        if intent?.menu == true {
+            // a picker's menu: choose the last option
+            Thread.sleep(forTimeInterval: 0.8)
+            let before = Set([f.key])
+            let options = found().filter { !before.contains($0.key) && $0.frame.minY > 0 }
+            if let pick = options.last(where: { $0.type == .button }) {
+                tap(pick)
+                return verify(screen, f.key, intent, since: req0, cmdSince: cmd0, extra: "chose \(pick.label)")
+            }
+        }
+        return verify(screen, f.key, intent, since: req0, cmdSince: cmd0)
+    }
+
+    // MARK: getting back to the screen
+
+    func clearSystemAlerts() {
+        #if os(iOS)
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0..<3 where sb.alerts.firstMatch.exists {
+            let a = sb.alerts.firstMatch
+            let pick = ["Allow", "Allow While Using App", "Allow Once", "OK", "Don’t Allow", "Don't Allow"]
+                .first { a.buttons[$0].exists }
+            if let p = pick { a.buttons[p].tap() } else { a.buttons.firstMatch.tap() }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        #endif
+    }
+
+    func backTo(_ here: () -> Bool, reopen: () -> Void) {
+        if here() { return }
+        clearSystemAlerts()
+        if app.state != .runningForeground {
+            app.activate()
+            _ = app.wait(for: .runningForeground, timeout: 10)
+            Thread.sleep(forTimeInterval: 0.8)
+        }
+        if here() { return }
+        if app.alerts.firstMatch.exists { app.alerts.firstMatch.buttons.firstMatch.tap() }
+        for b in ["Close", "Done", "Cancel", "Don’t Allow", "Don't Allow"] {
+            let e = app.buttons[b].firstMatch
+            if e.exists && e.isHittable {
+                e.tap()
+                Thread.sleep(forTimeInterval: 0.6)
+                if here() { return }
+            }
+        }
+        #if os(iOS)
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        if back.exists && back.isHittable {
+            back.tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            if here() { return }
+        }
+        app.swipeDown(velocity: .fast)
+        #else
+        if app.buttons["Back"].exists { app.buttons["Back"].tap() } else { app.swipeRight() }
+        #endif
+        Thread.sleep(forTimeInterval: 0.8)
+        if here() { return }
+        reopen()
+    }
+
+    // MARK: the crawl
+
+    /// Presses everything on one screen. `open` gets there from a fresh launch; `here` says
+    /// whether it is still showing.
+    func crawl(_ screen: String, open: () -> Void, here: @escaping () -> Bool) {
+        open()
+        guard waitUntil(20, here) else {
+            record(screen, "(screen)", nil, "FAIL", "the screen didn't open")
+            return
+        }
+        var done = Set<String>()
+        var disabled: [String: Intent?] = [:]
+        var selectedOnly: [String: Intent?] = [:]
+        var lastOnes: [String] = []
+        var prevKeys: [String] = []
+        var pressed = 0
+        for _ in 0..<160 {
+            if !here() {
+                backTo(here, reopen: open)
+                if !waitUntil(15, here) {
+                    record(screen, "(screen)", nil, "FAIL", "couldn't get back to the screen")
+                    break
+                }
+            }
+            let all = found()
+            for f in all where !done.contains(f.key) {
+                let i = Catalog.intent(f.key, in: table)
+                if let why = denied(f) {
+                    done.insert(f.key)
+                    if why != "nav" { record(screen, f.key, i, "SKIP", why) }
+                } else if let s = i?.skip {
+                    done.insert(f.key)
+                    record(screen, f.key, i, "SKIP", s)
+                } else if i?.last == true {
+                    done.insert(f.key)
+                    lastOnes.append(f.key)
+                } else if !f.enabled {
+                    disabled[f.key] = i
+                } else if f.selected {
+                    // already chosen (a segment): pressing it sends nothing; pressed once another is
+                    selectedOnly[f.key] = i
+                }
+            }
+            guard let next = all.first(where: { !done.contains($0.key) && $0.enabled && !$0.selected }) else {
+                let keys = all.map(\.key)
+                if keys == prevKeys { break }          // scrolled to the bottom
+                prevKeys = keys
+                app.swipeUp()
+                Thread.sleep(forTimeInterval: 0.5)
+                continue
+            }
+            done.insert(next.key)
+            disabled.removeValue(forKey: next.key)
+            selectedOnly.removeValue(forKey: next.key)
+            pressed += 1
+            if !press(next, screen: screen) {
+                open()
+                _ = waitUntil(20, here)
+            }
+        }
+        // the presses that change the screen for good, each on a fresh one
+        for k in lastOnes {
+            open()
+            guard waitUntil(20, here), let f = scrollTo(k) else {
+                record(screen, k, Catalog.intent(k, in: table), "SKIP", "not on the screen after reopening it")
+                continue
+            }
+            if !f.enabled {
+                record(screen, k, Catalog.intent(k, in: table), "SKIP", "disabled here")
+                continue
+            }
+            pressed += 1
+            press(f, screen: screen)
+        }
+        for (k, i) in disabled where !done.contains(k) {
+            record(screen, k, i, "SKIP", "disabled here (needs input first)")
+        }
+        for (k, i) in selectedOnly where !done.contains(k) {
+            record(screen, k, i, "SKIP", "already selected the whole time (nothing to send)")
+        }
+        if pressed == 0 { record(screen, "(screen)", nil, "FAIL", "no buttons found") }
+    }
+}

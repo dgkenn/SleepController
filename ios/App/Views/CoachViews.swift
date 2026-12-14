@@ -125,6 +125,7 @@ struct SetupChecklist: View {
                         Spacer()
                         if !i.done, let a = i.action {
                             Button("Turn on", action: a).font(.caption).buttonStyle(.bordered)
+                                .accessibilityIdentifier("setup.turnon.\(i.id)")
                         }
                     }
                 }
@@ -166,7 +167,8 @@ struct CheckinCard: View {
                     Text("How rested do you feel?").font(.headline)
                     HStack(spacing: 8) {
                         ForEach(1...5, id: \.self) { n in
-                            choice(["😫", "🥱", "😐", "🙂", "😄"][n - 1] + "\n\(n)", selected: rested == n) {
+                            choice(["😫", "🥱", "😐", "🙂", "😄"][n - 1] + "\n\(n)", selected: rested == n,
+                                   id: "checkin.rested.\(n)") {
                                 rested = n
                             }
                         }
@@ -174,26 +176,26 @@ struct CheckinCard: View {
                     question("Groggy on waking?")
                     HStack(spacing: 8) {
                         ForEach([("Clear", 1.0), ("A bit", 4.0), ("Very", 8.0)], id: \.0) { o in
-                            choice(o.0, selected: groggy == o.1) { groggy = o.1 }
+                            choice(o.0, selected: groggy == o.1, id: "checkin.groggy.\(o.0)") { groggy = o.1 }
                         }
                     }
                     question("Wake-ups you remember")
                     HStack(spacing: 8) {
                         ForEach(0...3, id: \.self) { n in
-                            choice(n == 3 ? "3+" : "\(n)", selected: wakes == n) { wakes = n }
+                            choice(n == 3 ? "3+" : "\(n)", selected: wakes == n, id: "checkin.wakes.\(n)") { wakes = n }
                         }
                     }
                     question("Fell asleep")
                     HStack(spacing: 8) {
                         ForEach([("Quickly", "quick"), ("Normally", "normal"), ("Slowly", "slow")], id: \.1) { o in
-                            choice(o.0, selected: onset == o.1) { onset = o.1 }
+                            choice(o.0, selected: onset == o.1, id: "checkin.onset.\(o.1)") { onset = o.1 }
                         }
                     }
                     question("Anything unusual yesterday?")
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                               spacing: 8) {
                         ForEach(chips, id: \.0) { c in
-                            choice(c.1, selected: factors.contains(c.0)) {
+                            choice(c.1, selected: factors.contains(c.0), id: "checkin.factor.\(c.0)") {
                                 if factors.contains(c.0) { factors.remove(c.0) } else { factors.insert(c.0) }
                             }
                         }
@@ -214,6 +216,7 @@ struct CheckinCard: View {
                     }
                     .buttonStyle(.borderedProminent).tint(Theme.mid)
                     .disabled(rested == nil || model.busy != nil)
+                    .accessibilityIdentifier("checkin.save")
                     .sensoryFeedback(.success, trigger: saved)
                     Text("Only \"rested\" is needed. The rest teaches the alarm and the bed what works for you.")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -226,7 +229,8 @@ struct CheckinCard: View {
         Text(t).font(.subheadline.weight(.medium)).padding(.top, 2)
     }
 
-    private func choice(_ label: String, selected: Bool, _ action: @escaping () -> Void) -> some View {
+    private func choice(_ label: String, selected: Bool, id: String,
+                        _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.footnote.weight(selected ? .semibold : .regular))
@@ -238,6 +242,8 @@ struct CheckinCard: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.selection, trigger: selected)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -291,6 +297,7 @@ struct LastNightCard: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("home.lastNight")
         }
     }
 
@@ -361,6 +368,7 @@ struct WindDownCard: View {
                 }
                 .buttonStyle(.plain)
                 .sensoryFeedback(.selection, trigger: isDone)
+                .accessibilityIdentifier("winddown.\(i.id)")
             }
             NavigationLink {
                 BreatheView()
@@ -415,6 +423,7 @@ struct AlarmCard: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("home.alarmCard")
         .sheet(isPresented: $editing) {
             AlarmEditor().presentationDetents([.medium, .large])
         }

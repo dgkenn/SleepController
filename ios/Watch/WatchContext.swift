@@ -153,9 +153,9 @@ private struct CaffeineCard: View {
             if left > 0 {
                 Text("Caffeine until \(cutoff) · \(DayContext.span(left))").font(.caption2)
                 HStack {
-                    Button("☕︎") { log(95, "Coffee") }
-                    Button("Esp") { log(63, "Espresso") }
-                    Button("Tea") { log(47, "Tea") }
+                    Button("☕︎") { log(95, "Coffee") }.accessibilityIdentifier("watch.caffeine.coffee")
+                    Button("Esp") { log(63, "Espresso") }.accessibilityIdentifier("watch.caffeine.espresso")
+                    Button("Tea") { log(47, "Tea") }.accessibilityIdentifier("watch.caffeine.tea")
                 }
                 .font(.footnote)
             } else {
@@ -188,6 +188,7 @@ private struct DrinksCard: View {
                 }
             }
             .font(.footnote)
+            .accessibilityIdentifier("watch.drink")
             if let n = note { Text(n).font(.caption2) }
         }
     }
@@ -260,8 +261,10 @@ private struct TrackSleepButton: View {
     var body: some View {
         if heart.running {
             Button("Stop tracking") { Task { await heart.stop() } }.tint(.gray)
+                .accessibilityIdentifier("watch.track.stop")
         } else {
             Button("Track my sleep") { Task { await heart.start() } }.tint(.indigo)
+                .accessibilityIdentifier("watch.track.start")
         }
     }
 }

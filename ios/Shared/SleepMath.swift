@@ -112,20 +112,48 @@ public struct StageSegment: Equatable, Sendable, Identifiable {
 public enum Hypnogram {
     /// The box's timestamps: naive local ISO, with or without fractional seconds, or with an offset.
     public static func date(_ s: String?) -> Date? {
-        guard let s else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: s) { return d }
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: s) { return d }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
-        for fmt in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss"] {
-            f.dateFormat = fmt
+        guard let s, s.count >= 19 else { return nil }
+        // An offset or Z after the time: ISO 8601. Otherwise the box's naive local time.
+        let tail = s.dropFirst(19)
+        if tail.contains("Z") || tail.contains("+") || tail.contains("-") {
+            if let d = isoFrac.date(from: s) ?? isoPlain.date(from: s) { return d }
+            for f in offset {
+                if let d = f.date(from: s) { return d }
+            }
+            return nil
+        }
+        for f in local {
             if let d = f.date(from: s) { return d }
         }
         return nil
+    }
+
+    // Made once: a night has thousands of samples, and building these per sample (every redraw)
+    // stalled the night screen for seconds. Both kinds are safe to share across threads.
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let offset: [DateFormatter] = ["yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXXXX",
+                                                  "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"].map { fmt in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = fmt
+        return f
+    }
+    private static let local: [DateFormatter] = ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss.SSS",
+                                                 "yyyy-MM-dd'T'HH:mm:ss"].map { fmt in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = fmt
+        return f
     }
 
     /// Consecutive samples of one stage become one segment. A gap longer than `maxGapS` ends a

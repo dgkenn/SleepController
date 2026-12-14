@@ -11,6 +11,16 @@ final class AppModel {
     var status: BedStatus? = Store.shared.lastStatus
     var error: String?
     var busy: String?
+    /// Actions on their way to the box: a second tap on the same button while the first is
+    /// still in flight is dropped (a double-tapped Snooze snoozed twice).
+    private var inFlight: Set<String> = []
+    /// Auto / Manual / View and the power switch as just chosen, until the box confirms: the
+    /// control showed the old value for a second or two after a tap, then jumped.
+    var pendingMode: String?
+    var pendingPower: Bool?
+    private var pendingAt: Date?
+    var shownMode: String { pendingMode ?? status?.mode ?? "auto" }
+    var shownPower: Bool { pendingPower ?? status?.powerOn ?? true }
     /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
     /// the Home screen then shows the offline card with direct Eight Sleep control.
     var boxUnreachable = false
@@ -65,27 +75,59 @@ final class AppModel {
         pollTask = nil
     }
 
+    /// Bumped by every refresh; a reply that comes back after a newer refresh started is dropped
+    /// (an old status overwriting a new one made the dial flick back).
+    private var refreshGen = 0
+    /// Failed polls in a row: one dropped poll is not news (it used to flash a banner and push
+    /// every button down for 5 s).
+    private var pollFailures = 0
+    private var dayTask: Task<Void, Never>?
+
     func refresh() async {
         guard loggedIn else { return }
+        refreshGen &+= 1
+        let gen = refreshGen
         do {
             let s = try await api.status()
+            guard gen == refreshGen else { return }
+            let changed = s != status
             let changedWake = s.wake != status?.wake || s.wakeAlert != status?.wakeAlert
             status = s
             lastUpdated = Date()
-            error = nil
+            pollFailures = 0
+            let pendingOld = Date().timeIntervalSince(pendingAt ?? .distantPast) > 15
+            if let m = pendingMode, s.mode == m || pendingOld { pendingMode = nil }
+            if let p = pendingPower, s.powerOn == p || pendingOld { pendingPower = nil }
+            if error != nil && busy == nil { error = nil }
             boxUnreachable = false
             confirmOptimistic(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
-            LiveNight.sync(with: s)
-            WatchBridge.shared.push(status: s)
-            WidgetCenter.shared.reloadAllTimelines()
-            await refreshDay()
+            if changed {
+                // only when something changed: every 5 s this reloaded every widget, rewrote the
+                // Live Activity and messaged the Watch -- main-thread work that made taps lag
+                LiveNight.sync(with: s)
+                WatchBridge.shared.push(status: s)
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            // the day card, place and room: never in the way of the next status poll
+            if dayTask == nil {
+                dayTask = Task { [weak self] in
+                    await self?.refreshDay()
+                    self?.dayTask = nil
+                }
+            }
         } catch APIError.unauthorized {
+            guard gen == refreshGen else { return }
             logout()
             error = APIError.unauthorized.errorDescription
         } catch {
-            if case APIError.unreachable = error { boxUnreachable = true }
-            self.error = error.localizedDescription
+            guard gen == refreshGen else { return }
+            pollFailures += 1
+            // a dropped poll keeps the last good status; say so only when it persists
+            if pollFailures >= 3 || status == nil {
+                if case APIError.unreachable = error { boxUnreachable = true }
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -142,13 +184,22 @@ final class AppModel {
 
     /// Run an action, show its error, then refresh.
     func run(_ name: String, _ action: @escaping () async throws -> Void) async {
+        guard !inFlight.contains(name) else { return }
+        inFlight.insert(name)
         busy = name
-        defer { busy = nil }
+        defer {
+            inFlight.remove(name)
+            busy = inFlight.first
+        }
         do {
             try await action()
             error = nil
-            try? await Task.sleep(nanoseconds: 1_200_000_000)   // the daemon applies within ~1 s
-            await refresh()
+            // the daemon applies within ~1 s; the refresh after it must not hold every button
+            // disabled (it did, for ~2 s after any tap)
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                await self?.refresh()
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -237,9 +288,19 @@ final class AppModel {
         if error == nil { checkinDue = false }
     }
 
-    func setMode(_ mode: String) async { await run("mode") { try await self.api.setMode(mode) } }
+    func setMode(_ mode: String) async {
+        pendingMode = mode
+        pendingAt = Date()
+        await run("mode") { try await self.api.setMode(mode) }
+        if error != nil { pendingMode = nil }
+    }
 
-    func setPower(_ on: Bool) async { await run("power") { try await self.api.power(on) } }
+    func setPower(_ on: Bool) async {
+        pendingPower = on
+        pendingAt = Date()
+        await run("power") { try await self.api.power(on) }
+        if error != nil { pendingPower = nil }
+    }
 
     func snooze(minutes: Int? = nil) async {
         await run("snooze") { try await self.api.snooze(minutes: minutes) }

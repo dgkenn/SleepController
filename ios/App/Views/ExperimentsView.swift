@@ -34,6 +34,7 @@ struct ExperimentsView: View {
                                 Task { await act { try await APIClient.shared.startExperiment(key: t.key) } }
                             }
                             .buttonStyle(.bordered).disabled(busy)
+                            .accessibilityIdentifier("experiment.start.\(t.key)")
                         }
                         .padding(.vertical, 4)
                     }

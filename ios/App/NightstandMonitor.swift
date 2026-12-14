@@ -63,8 +63,14 @@ final class NightstandMonitor {
     private var chunks: [[String: Any]] = []
     private var lastRoomSync = Date.distantPast
 
+    /// Set while start() awaits permission: a second "Going to sleep" in that moment installed a
+    /// second microphone tap on the same bus, an Objective-C exception (crash).
+    private var starting = false
+
     func start() async {
-        guard !running else { return }
+        guard !running, !starting else { return }
+        starting = true
+        defer { starting = false }
         guard await AVAudioApplication.requestRecordPermission() else {
             error = "Microphone access is off: Settings > SleepCtl > Microphone."
             return
@@ -77,6 +83,13 @@ final class NightstandMonitor {
             try session.setActive(true)
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
+            // No microphone right now (a call holds it, the simulator, a route change): a tap on
+            // a 0 Hz / 0-channel format raises an Objective-C exception and the app crashed.
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                self.error = "The microphone isn't available right now; the nightstand sensors are off tonight."
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                return
+            }
             let analyzer = SNAudioStreamAnalyzer(format: format)
             let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
             observer.sink = sink

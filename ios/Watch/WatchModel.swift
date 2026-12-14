@@ -16,6 +16,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
     /// Set up once the phone has sent its settings (the box needs no login by default).
     var configured: Bool {
         !(Store.shared.token ?? "").isEmpty || UserDefaults.standard.bool(forKey: "gotPhoneConfig")
+            || Store.testBox != nil
     }
     /// The day at a glance (GET /watch/today), cached so it still shows away or offline.
     var today: WatchToday? = WatchModel.cachedToday()
@@ -128,12 +129,17 @@ final class WatchModel: NSObject, WCSessionDelegate {
             status = st
             lastUpdated = Date()
             error = nil
+            pollFailures = 0
             confirmOptimistic(st)
             WristAlarm.shared.update(ringing: st.wakeAlert?.ringing == true,
                                      snoozed: st.wakeAlert?.snoozedUntil != nil)
         } catch {
-            // away with no remote access is normal: say so once, quietly
-            self.error = place == .away ? nil : error.localizedDescription
+            // away with no remote access is normal: say so once, quietly; one dropped poll is
+            // not news (it flashed a banner that moved the buttons)
+            pollFailures += 1
+            if pollFailures >= 2 || status == nil {
+                self.error = place == .away ? nil : error.localizedDescription
+            }
         }
     }
 
@@ -145,14 +151,24 @@ final class WatchModel: NSObject, WCSessionDelegate {
         return try? JSON.decoder.decode(WatchToday.self, from: d)
     }
 
+    private var acting = 0
+    private var pollFailures = 0
+
     func act(_ action: @escaping () async throws -> Void) async {
+        acting += 1
         busy = true
-        defer { busy = false }
+        defer {
+            acting -= 1
+            busy = acting > 0
+        }
         do {
             try await action()
             error = nil
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            await refresh()
+            // the refresh after it no longer holds every button disabled for ~2 s
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                await self?.refresh()
+            }
         } catch {
             self.error = error.localizedDescription
         }

@@ -13,6 +13,17 @@ public final class Store: @unchecked Sendable {
     /// LAN through the web server's /api proxy (works on home Wi-Fi).
     public static let defaultLocalURL = "http://192.168.1.163:3000/api"
 
+    /// The simulated box the UI tests run (ios/scripts/fake_box.py, CI only), from the launch
+    /// environment. Debug builds only: a TestFlight or sideloaded build never reads it.
+    public static let testBox: String? = {
+        #if DEBUG
+        let v = ProcessInfo.processInfo.environment["SLEEPCTL_UITEST_BOX"] ?? ""
+        return v.isEmpty ? nil : v
+        #else
+        return nil
+        #endif
+    }()
+
     public let defaults: UserDefaults
     private let groupID: String?
 
@@ -35,13 +46,13 @@ public final class Store: @unchecked Sendable {
 
     /// Tried in order: home network first, then the remote (Tailscale funnel) address.
     public var localURL: String {
-        get { defaults.string(forKey: "localURL") ?? Store.defaultLocalURL }
+        get { Store.testBox ?? defaults.string(forKey: "localURL") ?? Store.defaultLocalURL }
         set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines),
                            forKey: "localURL") }
     }
 
     public var remoteURL: String {
-        get { defaults.string(forKey: "remoteURL") ?? "" }
+        get { Store.testBox != nil ? "" : defaults.string(forKey: "remoteURL") ?? "" }
         set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines),
                            forKey: "remoteURL") }
     }

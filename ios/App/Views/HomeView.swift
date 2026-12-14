@@ -179,12 +179,14 @@ struct SnoozeCard: View {
                         .frame(maxWidth: .infinity, minHeight: 52)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("alarm.snooze")
                 Button {
                     Task { await model.wakeUp() }
                 } label: {
                     Text("I'm awake").frame(maxWidth: .infinity, minHeight: 52)
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("alarm.awake")
             }
             HStack(spacing: 10) {
                 Button {
@@ -196,6 +198,7 @@ struct SnoozeCard: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.lightsOffAt != nil)
+                .accessibilityIdentifier("alarm.lightsOff")
                 Button {
                     Task { await model.alarmOff() }
                 } label: {
@@ -203,8 +206,9 @@ struct SnoozeCard: View {
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("alarm.off")
             }
-            .disabled(model.busy != nil)
+            .disabled(model.busy == "lights" || model.busy == "alarm-off")
             .sensoryFeedback(.success, trigger: model.lightsOffAt)
             Text("Snooze quiets the bed, the lights and your phone, then wakes you again. Alarm off stops it all and keeps the lights off; you stay in bed. I'm awake ends the night and starts your morning light.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -230,7 +234,8 @@ struct MorningLightCard: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(model.busy != nil)
+                    .disabled(model.busy == "lights")
+                    .accessibilityIdentifier("morning.lightsOff")
                 }
             }
         }
@@ -242,8 +247,8 @@ struct DialCard: View {
 
     var body: some View {
         let s = model.status
-        let on = s?.powerOn ?? true
-        let canChange = on && (s?.mode ?? "auto") != "view"
+        let on = model.shownPower
+        let canChange = on && model.shownMode != "view"
         let shown = model.shownLevel
         let pending = model.batch.pending
         Card {
@@ -408,6 +413,7 @@ struct DialButton: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
         .accessibilityLabel(symbol == "plus" ? "Warmer" : "Cooler")
+        .accessibilityIdentifier("dial.\(symbol)")
     }
 }
 
@@ -441,12 +447,14 @@ struct SessionCard: View {
                         .frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("session.awake")
                 Button(role: .destructive) {
                     Task { await model.endSession() }
                 } label: {
                     Text("End session (no morning light)").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("session.end")
             } else {
                 Button {
                     Task { await model.bedtime() }
@@ -455,13 +463,14 @@ struct SessionCard: View {
                         .frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("session.sleep")
                 Text("Starts your bedtime curve, the Watch's heart rate and the nightstand sensors. "
                      + "Leave the phone on its charger by the bed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             NightstandLine()
         }
-        .disabled(model.busy != nil)
+        .disabled(model.busy == "bedtime" || model.busy == "wake" || model.busy == "end")
     }
 }
 

@@ -48,6 +48,7 @@ struct WatchHomeView: View {
                             }
                             .tint(.orange)
                             .disabled(model.busy)
+                            .accessibilityIdentifier("watch.morning.lightsOff")
                         }
                         WatchContextView()
                     }
@@ -103,6 +104,8 @@ struct WatchDial: View {
                 Button { step(-1) } label: { Image(systemName: "minus") }
                     .tint(.cyan)
                     .disabled(!canChange)
+                    .accessibilityLabel("Cooler")
+                    .accessibilityIdentifier("watch.dial.minus")
                 Text(on ? dialText(model.shownLevel) : "Off")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
@@ -121,6 +124,8 @@ struct WatchDial: View {
                 Button { step(1) } label: { Image(systemName: "plus") }
                     .tint(.orange)
                     .disabled(!canChange)
+                    .accessibilityLabel("Warmer")
+                    .accessibilityIdentifier("watch.dial.plus")
             }
             if let n = model.dialNote {
                 Text(n).font(.caption2).foregroundStyle(.orange)
@@ -175,6 +180,7 @@ struct WatchSleepControls: View {
                 Text("Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? ""))
                     .font(.caption2)
                 Button("Stop heart rate") { Task { await heart.stop() } }.tint(.gray)
+                    .accessibilityIdentifier("watch.heart.stop")
             } else {
                 Button("Going to sleep") {
                     Task {
@@ -183,6 +189,7 @@ struct WatchSleepControls: View {
                     }
                 }
                 .tint(.indigo)
+                .accessibilityIdentifier("watch.sleep")
                 Text("Starts the fall-asleep program and sends your heart rate to the bed all night.")
                     .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -194,6 +201,7 @@ struct WatchSleepControls: View {
                     }
                 }
                 .tint(.orange)
+                .accessibilityIdentifier("watch.awake")
             }
         }
         .disabled(model.busy)
@@ -241,10 +249,12 @@ struct WatchCheckin: View {
                             Button(o.0) { Task { await send(r, grogginess: o.1) } }
                                 .font(.caption2.bold())
                                 .buttonStyle(.bordered)
+                                .accessibilityIdentifier("watch.groggy.\(o.0)")
                         }
                     }
                     Button("Skip") { Task { await send(r, grogginess: nil) } }
                         .font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("watch.checkin.skip")
                 } else {
                     Text("How rested?").font(.footnote)
                     HStack(spacing: 3) {
@@ -252,6 +262,7 @@ struct WatchCheckin: View {
                             Button("\(n)") { rested = n }
                                 .font(.footnote.bold())
                                 .buttonStyle(.bordered)
+                                .accessibilityIdentifier("watch.rested.\(n)")
                         }
                     }
                     Text("1 exhausted · 5 great").font(.system(size: 10)).foregroundStyle(.secondary)
@@ -270,10 +281,12 @@ struct WatchCheckin: View {
                     ForEach([("🙁", -0.6), ("😐", 0.0), ("🙂", 0.6)], id: \.0) { m in
                         Button(m.0) { Task { await WatchMood.save(valence: m.1); moodDate = today } }
                             .buttonStyle(.bordered)
+                            .accessibilityIdentifier("watch.mood.\(m.1)")
                     }
                 }
                 Button("Skip") { moodDate = today }.font(.caption2).buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("watch.mood.skip")
             }
         }
     }

@@ -61,7 +61,10 @@ public final class APIClient: @unchecked Sendable {
             if let token, auth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
             if let json {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = try? JSONSerialization.data(withJSONObject: json)
+                // NaN or infinity anywhere (a silent microphone's level, a sensor glitch) makes
+                // JSONSerialization raise an Objective-C exception that `try?` cannot catch: the
+                // app crashed. Such numbers go as null.
+                req.httpBody = try? JSONSerialization.data(withJSONObject: JSONSafe.clean(json))
             }
             do {
                 let (data, resp) = try await session.data(for: req)
@@ -216,5 +219,31 @@ public final class APIClient: @unchecked Sendable {
     /// The morning check-in (`POST /checkin`), rested on the box's 0-10 scale.
     public func checkin(rested: Double) async throws {
         try await request("POST", "/checkin", json: ["rested": max(0, min(10, rested))])
+    }
+}
+
+
+/// Makes any `[String: Any]` safe for JSONSerialization, which raises an uncatchable exception
+/// on NaN, infinity or a non-JSON type: those become null (numbers) or text (anything else).
+public enum JSONSafe {
+    public static func clean(_ v: Any) -> Any {
+        let m = Mirror(reflecting: v)
+        if m.displayStyle == .optional {
+            guard let inner = m.children.first?.value else { return NSNull() }
+            return clean(inner)
+        }
+        switch v {
+        case let d as [String: Any]: return d.mapValues { clean($0) }
+        case let a as [Any]: return a.map { clean($0) }
+        case let s as String: return s
+        case let b as Bool: return b
+        case let i as Int: return i
+        case let x as Double: return x.isFinite ? x : NSNull()
+        case let x as Float: return x.isFinite ? Double(x) : NSNull()
+        case let n as NSNumber: return n.doubleValue.isFinite ? n : NSNull()
+        case is NSNull: return v
+        case let d as Date: return ISO8601DateFormatter().string(from: d)
+        default: return String(describing: v)
+        }
     }
 }

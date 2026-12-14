@@ -1,0 +1,114 @@
+import Foundation
+
+/// The simulated bed computer the UI tests run against (ios/scripts/fake_box.py, CI only):
+/// the real API and daemon with a simulated Pod. The tests ask it what the app sent.
+final class FakeBox {
+    static let shared = FakeBox()
+
+    /// Where the app and the tests find it (the CI script starts it before the tests).
+    let base: String = {
+        let v = ProcessInfo.processInfo.environment["SLEEPCTL_UITEST_BOX"] ?? ""
+        return v.isEmpty ? "http://localhost:8000" : v
+    }()
+
+    struct Request {
+        let i: Int
+        let method: String
+        let path: String
+        let status: Int
+        let body: Any?
+
+        var line: String { "\(method) \(path) → \(status)" }
+    }
+
+    // MARK: plumbing
+
+    @discardableResult
+    func send(_ method: String, _ path: String, _ body: Any? = nil, timeout: TimeInterval = 10) -> Any? {
+        guard let url = URL(string: base + path) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = method
+        if let body {
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let box = ResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            if let data { box.value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + timeout + 2)
+        return box.value
+    }
+
+    private final class ResultBox: @unchecked Sendable { var value: Any? }
+
+    var reachable: Bool { send("GET", "/__test__/health", timeout: 3) != nil }
+
+    // MARK: what arrived
+
+    /// How many requests the app has made so far (a mark to look after).
+    var requestMark: Int {
+        ((send("GET", "/__test__/requests?since=1000000000") as? [String: Any])?["next"] as? Int) ?? 0
+    }
+
+    func requests(since: Int) -> [Request] {
+        let items = ((send("GET", "/__test__/requests?since=\(since)") as? [String: Any])?["items"]
+            as? [[String: Any]]) ?? []
+        return items.map {
+            Request(i: $0["i"] as? Int ?? 0, method: $0["method"] as? String ?? "",
+                    path: $0["path"] as? String ?? "", status: $0["status"] as? Int ?? 0,
+                    body: $0["body"])
+        }
+    }
+
+    /// The last command id so far (a mark).
+    var commandMark: Int {
+        ((send("GET", "/__test__/commands?since=1000000000") as? [String: Any])?["last"] as? Int) ?? 0
+    }
+
+    func commands(since: Int) -> [[String: Any]] {
+        ((send("GET", "/__test__/commands?since=\(since)") as? [String: Any])?["items"]
+            as? [[String: Any]]) ?? []
+    }
+
+    func status() -> [String: Any] {
+        (send("GET", "/status") as? [String: Any]) ?? [:]
+    }
+
+    // MARK: setting the scene
+
+    /// "idle" | "night" | "ringing" | "checkin_due" | "alert" | "clear" | "manual"
+    func scenario(_ name: String) {
+        send("POST", "/__test__/scenario", ["name": name])
+    }
+
+    /// Waits until every queued command has been applied (the daemon applies within ~1 s).
+    @discardableResult
+    func settle(timeout: TimeInterval = 20) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            let pending = commands(since: 0).filter { ($0["status"] as? String) == "pending" }
+            if pending.isEmpty { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+
+    /// Waits for /status to satisfy `check`.
+    @discardableResult
+    func waitStatus(timeout: TimeInterval = 90, _ check: ([String: Any]) -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if check(status()) { return true }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        return false
+    }
+
+    func report(_ rows: [[String: Any]]) {
+        guard !rows.isEmpty else { return }
+        send("POST", "/__test__/report", rows)
+    }
+}

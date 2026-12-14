@@ -8,16 +8,19 @@ struct NightDetailView: View {
     @State private var samples: [NightSample] = []
     @State private var loading = true
     @State private var error: String?
+    // worked out once when the samples arrive, not on every redraw
+    @State private var segs: [StageSegment] = []
+    @State private var hr: [Point] = []
+    @State private var temps: [Point] = []
 
     private struct Point: Identifiable {
-        let id = UUID()
+        var id: String { series + String(at.timeIntervalSince1970) }
         let at: Date
         let value: Double
         let series: String
     }
 
     var body: some View {
-        let segs = Hypnogram.segments(samples)
         let totals = Hypnogram.totals(segs)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -58,7 +61,6 @@ struct NightDetailView: View {
                             }
                         }
                     }
-                    let hr = points(\.heartRate, "Heart rate")
                     if !hr.isEmpty {
                         Card {
                             SectionLabel(text: "Heart rate")
@@ -80,7 +82,6 @@ struct NightDetailView: View {
                             }
                         }
                     }
-                    let temps = points(\.bedTempF, "Bed") + points(\.roomTempF, "Room")
                     if !temps.isEmpty {
                         Card {
                             SectionLabel(text: "Bed and room")
@@ -105,6 +106,7 @@ struct NightDetailView: View {
             .padding()
         }
         .nightBackground()
+        .accessibilityIdentifier("screen.nightDetail")
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -135,6 +137,18 @@ struct NightDetailView: View {
         }
     }
 
+    /// Samples within 16 hours of the night's middle: one stray timestamp (a clock reset, 1970)
+    /// stretched the hourly axis over decades -- hundreds of thousands of ticks, a hang.
+    private static func oneNight(_ s: [NightSample]) -> [NightSample] {
+        let times = s.compactMap { Hypnogram.date($0.ts) }.sorted()
+        guard !times.isEmpty else { return s }
+        let mid = times[times.count / 2]
+        return s.filter { x in
+            guard let t = Hypnogram.date(x.ts) else { return false }
+            return abs(t.timeIntervalSince(mid)) <= 16 * 3600
+        }
+    }
+
     private func points(_ k: KeyPath<NightSample, Double?>, _ series: String) -> [Point] {
         // one point a minute at most: the charts stay light on long nights
         var out: [Point] = []
@@ -160,7 +174,10 @@ struct NightDetailView: View {
     private func load() async {
         guard let d = night.date else { loading = false; return }
         do {
-            samples = try await APIClient.shared.nightSamples(date: d)
+            samples = Self.oneNight(try await APIClient.shared.nightSamples(date: d))
+            segs = Hypnogram.segments(samples)
+            hr = points(\.heartRate, "Heart rate")
+            temps = points(\.bedTempF, "Bed") + points(\.roomTempF, "Room")
             error = nil
         } catch {
             self.error = error.localizedDescription

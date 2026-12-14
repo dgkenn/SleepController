@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""A bed computer for the app's UI tests (CI only; never the real box).
+
+The REAL API (dashboard/api) and the REAL live control daemon (dashboard/daemon/live_daemon.py)
+run against a simulated Pod (sleepctl.loop.live.SimulatedLiveClient) on the wall clock, in a
+throwaway database. The UI tests press a button in the app, then ask this box what arrived:
+
+  GET  /__test__/requests?since=N   every request the app made (method, path, status, JSON body)
+  GET  /__test__/commands?since=N   the daemon's command queue (type, payload, status)
+  GET  /__test__/events?since=N     the daemon's events (marker_vs_stage, user overrides, ...)
+  POST /__test__/scenario           put the bed in a state: {"name": "ringing" | "night" |
+                                    "checkin_due" | "alert" | "clear" | "idle" | "manual"}
+  POST /__test__/report             the tests' result rows -> <dir>/results.jsonl
+  GET  /__test__/health             ok once the API and the daemon both run
+
+Usage:  fake_box.py up --dir /tmp/fakebox [--port 8000]     (API + daemon, until killed)
+        fake_box.py selftest --dir /tmp/fakebox              (every app endpoint, end to end)
+"""
+import argparse
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from datetime import datetime, timedelta
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+for p in (ROOT, os.path.join(ROOT, "dashboard", "api"), os.path.join(ROOT, "dashboard", "daemon")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+
+def _env(dirpath: str) -> None:
+    os.makedirs(dirpath, exist_ok=True)
+    os.environ["SLEEPCTL_DB"] = os.path.join(dirpath, "box.db")
+    os.environ["SLEEPCTL_NO_LOGIN"] = "1"
+    os.environ.setdefault("SLEEPCTL_VERITY", "0")
+    os.environ.setdefault("SLEEPCTL_HOST", "uitest")
+    # nothing here may reach a real device or service
+    for k in ("EIGHTSLEEP_EMAIL", "EIGHTSLEEP_PASSWORD", "FREESLEEP_URL", "HUE_BRIDGE",
+              "HUE_USERNAME", "SMART_PLUG_HOST"):
+        os.environ.pop(k, None)
+
+
+# --------------------------------------------------------------------------- the daemon
+
+def run_daemon(dirpath: str) -> None:
+    _env(dirpath)
+    from sleepctl.config import AppConfig
+    from sleepctl.loop.live import SimulatedLiveClient
+    from app.db import get_repo, init_schema
+    from live_daemon import LiveDashboardDaemon
+
+    class WallClockPod(SimulatedLiveClient):
+        """The scripted night's physiology, stamped with the real time, so the daemon's alarm,
+        snooze and hold logic run on the same clock as the phone."""
+
+        def now(self) -> datetime:
+            return datetime.now()
+
+        def read_frame(self):
+            f = super().read_frame()
+            try:
+                f.timestamp = datetime.now()
+            except Exception:
+                pass
+            return f
+
+    init_schema()
+    client = WallClockPod(scenario="normal", seed=7, pod_scenario="realistic")
+    d = LiveDashboardDaemon(AppConfig.default(), client, get_repo(), dry_run=False, verbose=True)
+    asyncio.run(d.run(poll_seconds=5.0, command_poll_seconds=0.5, telemetry_seconds=5.0))
+
+
+# --------------------------------------------------------------------------- the API
+
+def _seed(repo) -> None:
+    """Three weeks of nights (Sleep tab, Last night, trends) and an alarm, once."""
+    from sleepctl.models import NightSummary
+    if repo.recent_nights(1):
+        return
+    today = datetime.now().date()
+    for k in range(21, 0, -1):
+        d = today - timedelta(days=k)
+        total = 400 + (k * 37) % 90
+        repo.save_night_summary(NightSummary(
+            date=d.isoformat(),
+            bedtime=datetime.combine(d, datetime.min.time()) - timedelta(hours=1),
+            wake_time=datetime.combine(d, datetime.min.time()) + timedelta(hours=7),
+            total_sleep_min=float(total), sleep_onset_latency_min=12.0,
+            deep_min=70.0 + k % 20, rem_min=95.0 + k % 25, light_min=float(total - 170),
+            wake_events=2 + k % 4, waso_min=20.0, sleep_efficiency=0.88,
+            avg_hr=56.0, avg_hrv=48.0 + k % 9, avg_respiratory_rate=14.0,
+            outcome_score=0.6))
+
+
+def build_app(dirpath: str):
+    _env(dirpath)
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+    from app import bridge
+    from app.db import get_repo, init_schema
+    from app.main import app
+
+    init_schema()
+    r = get_repo()
+    _seed(r)
+    r.conn.close()
+
+    log: list = []
+    lock = threading.Lock()
+    # states the daemon can't be put in quickly, answered here instead of by the API
+    force = {"checkin": False, "alert": False}
+
+    @app.middleware("http")
+    async def record(request: Request, call_next):
+        body = await request.body()
+        path = request.url.path
+        if request.method == "GET" and path == "/checkin/status" and force["checkin"]:
+            resp = JSONResponse({"due": True, "date": datetime.now().date().isoformat()})
+        elif request.method == "GET" and path == "/alerts/active" and force["alert"]:
+            resp = JSONResponse({"active": [{"key": "uitest", "title": "Water tank low",
+                                             "message": "Bed alert: water tank low (test)",
+                                             "severity": "warn"}]})
+        else:
+            resp = await call_next(request)
+        if path == "/checkin" and request.method == "POST" and 200 <= resp.status_code < 300:
+            force["checkin"] = False
+        if not request.url.path.startswith("/__test__"):
+            try:
+                parsed = json.loads(body) if body else None
+            except Exception:
+                parsed = "<%d bytes>" % len(body)
+            with lock:
+                log.append({"i": len(log), "t": time.time(), "method": request.method,
+                            "path": request.url.path, "query": str(request.url.query),
+                            "status": resp.status_code, "body": parsed})
+        return resp
+
+    def _rows(sql: str, args=()):
+        repo = get_repo()
+        try:
+            cur = repo.conn.execute(sql, args)
+            cols = [c[0] for c in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+        finally:
+            repo.conn.close()
+
+    @app.get("/__test__/health")
+    def t_health():
+        hb = os.path.join(ROOT, ".run", "daemon.heartbeat")
+        age = time.time() - os.path.getmtime(hb) if os.path.exists(hb) else None
+        rt = _rows("SELECT updated FROM runtime_state WHERE id = 1")
+        return {"ok": True, "daemon_heartbeat_age_s": age, "runtime": rt}
+
+    @app.get("/__test__/requests")
+    def t_requests(since: int = 0):
+        with lock:
+            return {"next": len(log), "items": log[since:]}
+
+    @app.get("/__test__/commands")
+    def t_commands(since: int = 0):
+        rows = _rows("SELECT id, ts, type, payload, status, applied_ts FROM commands "
+                     "WHERE id > ? ORDER BY id", (since,))
+        for x in rows:
+            try:
+                x["payload"] = json.loads(x["payload"]) if x["payload"] else None
+            except Exception:
+                pass
+        return {"items": rows, "last": rows[-1]["id"] if rows else since}
+
+    @app.get("/__test__/events")
+    def t_events(since: int = 0):
+        try:
+            rows = _rows("SELECT * FROM events WHERE id > ? ORDER BY id DESC LIMIT 400", (since,))
+        except Exception as e:
+            return {"items": [], "error": str(e)}
+        return {"items": list(reversed(rows))}
+
+    @app.post("/__test__/scenario")
+    async def t_scenario(request: Request):
+        b = await request.json()
+        name = b.get("name")
+        repo = get_repo()
+        try:
+            c = repo.conn
+            now = datetime.now()
+            if name == "idle":
+                bridge.enqueue_command(c, "end_session")
+                bridge.enqueue_command(c, "clear_wake")
+                bridge.enqueue_command(c, "power_on")
+                bridge.enqueue_command(c, "set_mode", {"mode": "auto"})
+            elif name == "manual":
+                bridge.enqueue_command(c, "set_mode", {"mode": "manual"})
+            elif name == "night":
+                # a night running, the alarm two hours away
+                w = (now + timedelta(hours=2)).strftime("%H:%M")
+                bridge.enqueue_command(c, "set_wake", {"wake_time": w, "window_min": 30})
+                bridge.enqueue_command(c, "induce_sleep")
+            elif name == "ringing":
+                # the alarm due now: the smart window has opened and it rings
+                w = (now + timedelta(minutes=1)).strftime("%H:%M")
+                bridge.enqueue_command(c, "set_wake", {"wake_time": w, "window_min": 10})
+                bridge.enqueue_command(c, "induce_sleep")
+            elif name == "checkin_due":
+                force["checkin"] = True
+            elif name == "alert":
+                force["alert"] = True
+            elif name == "clear":
+                force["checkin"] = force["alert"] = False
+            else:
+                return JSONResponse({"ok": False, "error": f"unknown scenario {name}"}, 400)
+            c.commit()
+        finally:
+            repo.conn.close()
+        return {"ok": True, "name": name}
+
+    @app.post("/__test__/report")
+    async def t_report(request: Request):
+        """The UI tests' results, one row per button (written next to the database)."""
+        rows = await request.json()
+        with open(os.path.join(dirpath, "results.jsonl"), "a") as f:
+            for r in rows if isinstance(rows, list) else [rows]:
+                f.write(json.dumps(r) + "\n")
+        return {"ok": True}
+
+    return app
+
+
+def run_api(dirpath: str, port: int) -> None:
+    import uvicorn
+    app = build_app(dirpath)
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+
+
+# --------------------------------------------------------------------------- up / selftest
+
+def _get(url: str, timeout: float = 5.0):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read() or b"null")
+
+
+def _send(method: str, url: str, body=None, timeout: float = 10.0):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")[:300]
+
+
+def up(dirpath: str, port: int, wait: bool = True) -> list:
+    os.makedirs(dirpath, exist_ok=True)
+    me = os.path.abspath(__file__)
+    logs = [open(os.path.join(dirpath, n), "w") for n in ("api.log", "daemon.log")]
+    api = subprocess.Popen([sys.executable, me, "_api", "--dir", dirpath, "--port", str(port)],
+                           stdout=logs[0], stderr=subprocess.STDOUT, cwd=ROOT)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        try:
+            _get(f"http://127.0.0.1:{port}/__test__/health")
+            break
+        except Exception:
+            if api.poll() is not None:
+                raise SystemExit(f"API exited: see {dirpath}/api.log")
+            time.sleep(1)
+    daemon = subprocess.Popen([sys.executable, me, "_daemon", "--dir", dirpath],
+                              stdout=logs[1], stderr=subprocess.STDOUT, cwd=ROOT)
+    # the daemon is up once it has applied a command
+    _send("POST", f"http://127.0.0.1:{port}/tonight/mode", {"mode": "auto"})
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        items = _get(f"http://127.0.0.1:{port}/__test__/commands")["items"]
+        if items and all(x["status"] != "pending" for x in items):
+            break
+        if daemon.poll() is not None:
+            raise SystemExit(f"daemon exited: see {dirpath}/daemon.log")
+        time.sleep(1)
+    else:
+        raise SystemExit("the daemon never applied a command")
+    print(f"fake box up on :{port} (api pid {api.pid}, daemon pid {daemon.pid})", flush=True)
+    with open(os.path.join(dirpath, "pids"), "w") as f:
+        f.write(f"{api.pid} {daemon.pid}\n")
+    if wait:
+        def stop(*_):
+            for p in (api, daemon):
+                p.terminate()
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        while api.poll() is None and daemon.poll() is None:
+            time.sleep(2)
+        stop()
+    return [api, daemon]
+
+
+# Every request a button in the app sends (method, path, body), what the daemon must do with
+# it (the command type it queues), and what /status must show afterwards. The same table is
+# the button catalog's "intended job" column (docs/ios/BUTTONS.md).
+BUTTON_CALLS = [
+    ("+/- dial (batched)", "POST", "/tonight/temp/nudge", {"delta_f": 2.0}, "nudge_temp", None),
+    ("Manual Apply", "POST", "/tonight/temp", {"target_f": 80.0}, "set_temp",
+     lambda s: s.get("mode") == "manual"),
+    ("Auto", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
+    ("View", "POST", "/tonight/mode", {"mode": "view"}, "set_mode", lambda s: s.get("mode") == "view"),
+    ("Auto again", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
+    ("Bed off", "POST", "/control/power-off", None, "power_off", lambda s: s.get("power_on") is False),
+    ("Bed on", "POST", "/control/power-on", None, "power_on", lambda s: s.get("power_on") is True),
+    ("Set alarm", "POST", "/tonight/wake", {"wake_time": "07:15", "window_min": 30,
+                                            "vibration_power": 50}, "set_wake",
+     lambda s: (s.get("wake") or {}).get("wake_time") == "07:15"),
+    ("Going to sleep", "POST", "/tonight/induce", None, "induce_sleep", None),
+    ("Night: why awake (noise)", "POST", "/night/awake", {"reason": "noise"}, "declared_awake", None),
+    ("Snooze", "POST", "/tonight/snooze", {"minutes": 9}, "snooze", None),
+    ("Lights off", "POST", "/wake/light", {"on": False}, "light_off", None),
+    ("Alarm off", "POST", "/tonight/alarm-off", None, "alarm_off", None),
+    ("I'm awake", "POST", "/tonight/wake-up", None, "woke_up", None),
+    ("End session", "POST", "/tonight/session/end", None, "end_session", None),
+    ("Clear alarm", "DELETE", "/tonight/wake", None, "clear_wake",
+     lambda s: not (s.get("wake") or {}).get("wake_time")),
+    ("Check-in Save", "POST", "/checkin", {"rested": 8, "grogginess": 4.0, "awakenings_felt": 1,
+                                         "onset_feel": "normal", "factors": {"stress": True}},
+     None, None),
+    ("I just ate", "POST", "/meal", {"kind": "meal"}, None, None),
+    ("Breathe (logged)", "POST", "/breathing", {"minutes": 5.0, "rate_bpm": 6}, None, None),
+    ("Make my plan", "POST", "/circadian/shift-plan", {"shift_h": 6, "depart":
+        (datetime.now() + timedelta(days=4)).date().isoformat(), "save": True}, None, None),
+    ("Clear plan", "DELETE", "/circadian/shift-plan", None, None, None),
+    ("Watch: heart rate upload", "POST", "/watch/ingest",
+     {"samples": [{"hr": 58.0}], "battery_pct": 0.8}, None, None),
+    ("Presence home", "POST", "/presence", {"at_home": True, "source": "uitest"}, None, None),
+]
+
+
+def selftest(dirpath: str, port: int) -> int:
+    """Every button's request against the live fake box: accepted, queued, applied, visible."""
+    base = f"http://127.0.0.1:{port}"
+    procs = []
+    try:
+        _get(base + "/__test__/health")
+    except Exception:
+        procs = up(dirpath, port, wait=False)
+    fails = 0
+    for name, method, path, body, cmd, check in BUTTON_CALLS:
+        since = _get(base + "/__test__/commands")["last"]
+        code, out = _send(method, base + path, body)
+        ok = 200 <= code < 300
+        note = ""
+        if ok and cmd:
+            deadline = time.time() + 15
+            applied = False
+            while time.time() < deadline and not applied:
+                items = [x for x in _get(base + f"/__test__/commands?since={since}")["items"]
+                         if x["type"] == cmd]
+                applied = bool(items) and all(x["status"] != "pending" for x in items)
+                if not applied:
+                    time.sleep(0.5)
+            if not applied:
+                ok, note = False, f"command {cmd} not applied by the daemon in 15 s"
+        if ok and check:
+            deadline = time.time() + 10
+            st = _get(base + "/status")
+            while not check(st) and time.time() < deadline:
+                time.sleep(0.5)
+                st = _get(base + "/status")
+            if not check(st):
+                ok, note = False, "status did not show the change: " + json.dumps(
+                    {k: st.get(k) for k in ("mode", "power_on", "wake", "state")})[:300]
+        if not ok and not note:
+            note = f"HTTP {code}: {out}"
+        print(("PASS " if ok else "FAIL ") + name + (f" -- {note}" if note else ""), flush=True)
+        fails += 0 if ok else 1
+    for p in procs:
+        p.terminate()
+    print(f"{len(BUTTON_CALLS) - fails}/{len(BUTTON_CALLS)} button requests did their job")
+    return 1 if fails else 0
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["up", "selftest", "_api", "_daemon"])
+    ap.add_argument("--dir", default="/tmp/fakebox")
+    ap.add_argument("--port", type=int, default=8000)
+    a = ap.parse_args()
+    if a.cmd == "_api":
+        run_api(a.dir, a.port)
+    elif a.cmd == "_daemon":
+        run_daemon(a.dir)
+    elif a.cmd == "up":
+        up(a.dir, a.port)
+    else:
+        sys.exit(selftest(a.dir, a.port))
+
+
+if __name__ == "__main__":
+    main()

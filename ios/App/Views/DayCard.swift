@@ -105,6 +105,7 @@ struct DayCard: View {
             Label("Going to sleep", systemImage: "bed.double.fill").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent).tint(.indigo)
+        .accessibilityIdentifier("day.sleep")
         calendarLine(t)
     }
 

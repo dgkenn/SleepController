@@ -26,6 +26,7 @@ struct WatchAlarmScreen: View {
                     .font(.title3.bold()).frame(maxWidth: .infinity, minHeight: 54)
             }
             .tint(.indigo)
+            .accessibilityIdentifier("watch.alarm.snooze")
             HStack(spacing: 6) {
                 Button {
                     WKInterfaceDevice.current().play(.stop)
@@ -38,6 +39,7 @@ struct WatchAlarmScreen: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .tint(.gray)
+                .accessibilityIdentifier("watch.alarm.off")
                 Button {
                     WKInterfaceDevice.current().play(.success)
                     Task {
@@ -52,6 +54,7 @@ struct WatchAlarmScreen: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .tint(.orange)
+                .accessibilityIdentifier("watch.alarm.up")
             }
             Button {
                 WKInterfaceDevice.current().play(.click)
@@ -62,6 +65,7 @@ struct WatchAlarmScreen: View {
             }
             .tint(.gray)
             .disabled(model.lightsOffAt != nil)
+            .accessibilityIdentifier("watch.alarm.lightsOff")
             Text("Alarm off: everything stops and you keep sleeping. I'm up: the night ends and the lights come on.")
                 .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
@@ -114,7 +118,9 @@ struct WatchNightScreen: View {
                 .font(.caption2).foregroundStyle(Self.dimInk)
                 HStack(spacing: 6) {
                     nightButton("Too hot", "thermometer.high") { step(-1) }
+                        .accessibilityIdentifier("watch.night.hot")
                     nightButton("Too cold", "thermometer.low") { step(1) }
+                        .accessibilityIdentifier("watch.night.cold")
                 }
                 .disabled(!canChange)
                 HStack(spacing: 6) {
@@ -123,17 +129,20 @@ struct WatchNightScreen: View {
                             .frame(maxWidth: .infinity, minHeight: 34)
                     }
                     .tint(Self.fill)
+                    .accessibilityIdentifier("watch.night.awake")
                     NavigationLink { WatchBreatheView() } label: {
                         Text("Breathe").font(.caption2.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 34)
                     }
                     .tint(Self.fill)
+                    .accessibilityIdentifier("watch.night.breathe")
                 }
                 .foregroundStyle(Self.ink)
                 Text(ending ? "Ending the night…" : "Hold to end the night")
                     .font(.system(size: 11)).foregroundStyle(Self.dimInk)
                     .frame(maxWidth: .infinity, minHeight: 24)
                     .contentShape(Rectangle())
+                    .accessibilityIdentifier("watch.night.hold")
                     .onLongPressGesture(minimumDuration: 1.0) {
                         ending = true
                         WKInterfaceDevice.current().play(.success)
@@ -218,6 +227,7 @@ struct AwakeReasonView: View {
                                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
                         }
                         .tint(WatchNightScreen.fill)
+                        .accessibilityIdentifier("watch.why.\(r.id)")
                     }
                     .disabled(model.busy)
                     Text("Too hot or too cold? Use those buttons: they fix it and count it too.")

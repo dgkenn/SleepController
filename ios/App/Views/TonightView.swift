@@ -10,6 +10,7 @@ struct TonightView: View {
     @State private var vibration = 50
     @State private var manualDial: Double = -4
     @State private var loaded = false
+    @State private var saved: String?
 
     private let windows = [0, 10, 20, 30, 45, 60]
     private let strengths = [(0, "Off"), (20, "Low"), (50, "Medium"), (100, "High")]
@@ -36,8 +37,13 @@ struct TonightView: View {
                         Task {
                             await model.setWake(time: hhmm, windowMin: window == 0 ? nil : window,
                                                 vibrationPower: vibration)
+                            if model.error == nil {
+                                saved = "Alarm set for \(Fmt.clock(hhmm))."
+                            }
                         }
                     }
+                    .sensoryFeedback(.success, trigger: saved)
+                    if let n = saved { Text(n).font(.footnote).foregroundStyle(.secondary) }
                     if model.status?.wake != nil {
                         Button("Clear alarm", role: .destructive) {
                             Task { await model.clearWake() }
@@ -46,14 +52,14 @@ struct TonightView: View {
                 }
                 Section {
                     Picker("Control", selection: Binding(
-                        get: { model.status?.mode ?? "auto" },
+                        get: { model.shownMode },
                         set: { m in Task { await model.setMode(m) } })) {
                         Text("Auto").tag("auto")
                         Text("Manual").tag("manual")
                         Text("View").tag("view")
                     }
                     .pickerStyle(.segmented)
-                    if model.status?.mode == "manual" {
+                    if model.shownMode == "manual" {
                         Stepper(value: $manualDial, in: -10...10, step: 1) {
                             HStack {
                                 Text("Temperature")
@@ -76,7 +82,7 @@ struct TonightView: View {
                 }
                 Section("Power") {
                     Toggle("Bed on", isOn: Binding(
-                        get: { model.status?.powerOn ?? true },
+                        get: { model.shownPower },
                         set: { on in Task { await model.setPower(on) } }))
                 }
             }
@@ -87,7 +93,7 @@ struct TonightView: View {
     }
 
     private var modeFooter: String {
-        switch model.status?.mode {
+        switch model.shownMode {
         case "manual": return "You set the temperature; it applies within a second."
         case "view": return "View only: nothing is sent to the bed."
         default: return "Autopilot sets the temperature; a change on Home holds for an hour."

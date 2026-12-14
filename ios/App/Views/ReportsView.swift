@@ -12,7 +12,7 @@ struct ReportsView: View {
     @State private var showDashboard = false
 
     private struct Bar: Identifiable {
-        let id = UUID()
+        var id: String { day + kind }
         let day: String
         let kind: String
         let hours: Double
@@ -97,6 +97,7 @@ struct ReportsView: View {
                                     NightRow(night: n)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("night.row.\(n.date ?? "")")
                                 if n.id != list.last?.id { Divider().opacity(0.3) }
                             }
                         }
@@ -121,6 +122,7 @@ struct ReportsView: View {
                     Button { showDashboard = true } label: {
                         Label("Full dashboard", systemImage: "chart.xyaxis.line")
                     }
+                    .accessibilityIdentifier("sleep.dashboard")
                 }
             }
             .sheet(isPresented: $showDashboard) { DashboardView() }
