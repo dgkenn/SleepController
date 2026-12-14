@@ -434,7 +434,7 @@ class CrawlTestCase: XCTestCase {
         let started = Date()
         let deadline = started.addingTimeInterval(budget)
         open()
-        guard waitUntil(20, here) else {
+        if !waitUntil(20, here) {
             clearSystemAlerts()
             if waitUntil(5, here) {
                 record(screen, "(screen)", nil, "FAIL", "a system alert covered the screen at launch")
