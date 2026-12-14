@@ -341,8 +341,11 @@ def up(dirpath: str, port: int, wait: bool = True) -> list:
 # the button catalog's "intended job" column (docs/ios/BUTTONS.md).
 BUTTON_CALLS = [
     ("+/- dial (batched)", "POST", "/tonight/temp/nudge", {"delta_f": 2.0}, "nudge_temp", None),
-    ("Manual Apply", "POST", "/tonight/temp", {"target_f": 80.0}, "set_temp",
+    ("Manual", "POST", "/tonight/mode", {"mode": "manual"}, "set_mode",
      lambda s: s.get("mode") == "manual"),
+    # Apply shows only in Manual; there it sets the bed's temperature as asked
+    ("Manual Apply", "POST", "/tonight/temp", {"target_f": 80.0}, "set_temp",
+     lambda s: s.get("mode") == "manual" and abs((s.get("target_temp_f") or 0) - 80.0) < 0.6),
     ("Auto", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
     ("View", "POST", "/tonight/mode", {"mode": "view"}, "set_mode", lambda s: s.get("mode") == "view"),
     ("Auto again", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
