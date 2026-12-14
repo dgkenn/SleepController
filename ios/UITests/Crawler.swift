@@ -53,6 +53,14 @@ class CrawlTestCase: XCTestCase {
         if app?.state != .notRunning { app?.terminate() }
     }
 
+    /// The simulated bed rings again (the alarm a minute from now; it rings on the minute).
+    func ringAgain() {
+        box.scenario("ringing")
+        _ = box.waitStatus(timeout: 130) { s in
+            ((s["wake_alert"] as? [String: Any])?["ringing"] as? Bool) == true
+        }
+    }
+
     // MARK: launching
 
     func launch(localHour: Double? = nil, boxURL: String? = nil) {
@@ -171,7 +179,8 @@ class CrawlTestCase: XCTestCase {
                 let key = e.identifier.isEmpty ? e.label : e.identifier
                 guard !key.isEmpty, !seen.contains(key) else { continue }
                 let f = e.frame
-                guard f.width > 1, f.height > 1, f.midY > screen.minY, f.midY < screen.maxY else { continue }
+                guard f.width > 1, f.height > 1, f.midY > screen.minY, f.midY < screen.maxY,
+                      e.isHittable else { continue }
                 seen.insert(key)
                 out.append(Found(key: key, label: e.label, type: t, frame: f, enabled: e.isEnabled,
                                  inBar: false, selected: e.isSelected, element: e))
@@ -429,8 +438,10 @@ class CrawlTestCase: XCTestCase {
     var offline = false
     private var lastPressed: String?
 
-    func crawl(_ screen: String, budget: TimeInterval = 240, open: () -> Void,
-               here: @escaping () -> Bool) {
+    /// `reset` puts the box back in the screen's state before each press that ends it (the alarm
+    /// rings again before "I'm up", which "Alarm off" had stopped).
+    func crawl(_ screen: String, budget: TimeInterval = 240, reset: (() -> Void)? = nil,
+               open: () -> Void, here: @escaping () -> Bool) {
         let started = Date()
         let deadline = started.addingTimeInterval(budget)
         open()
@@ -515,10 +526,12 @@ class CrawlTestCase: XCTestCase {
         }
         // the presses that change the screen for good, each on a fresh one
         for k in lastOnes {
-            if Date() > deadline.addingTimeInterval(120) {
+            // a screen whose state is reset before each (the alarm rings again) gets longer
+            if Date() > deadline.addingTimeInterval(reset == nil ? 120 : 420) {
                 record(screen, k, Catalog.intent(k, in: table), "SKIP", "this screen's time ran out first")
                 continue
             }
+            reset?()
             open()
             guard waitUntil(20, here), let f = scrollTo(k) else {
                 record(screen, k, Catalog.intent(k, in: table), "SKIP", "not on the screen after reopening it")

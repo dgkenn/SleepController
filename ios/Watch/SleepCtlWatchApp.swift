@@ -184,8 +184,10 @@ struct WatchSleepControls: View {
             } else {
                 Button("Going to sleep") {
                     Task {
-                        await heart.start()
+                        // the bed first: the heart stream can sit on a Health prompt, and the
+                        // night must not wait for it (2026-12-14, found by the UI tests)
                         if !(model.status?.isSessionRunning ?? false) { await model.induce() }
+                        await heart.start()
                     }
                 }
                 .tint(.indigo)

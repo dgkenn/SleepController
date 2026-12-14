@@ -13,9 +13,10 @@ struct WatchGoingToSleepIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await HeartStreamer.shared.start()
+        // the bed first: the heart stream can wait on a Health prompt
         let running = (try? await APIClient.shared.status())?.isSessionRunning ?? false
         if !running { try await APIClient.shared.induce() }
+        await HeartStreamer.shared.start()
         return .result()
     }
 }
@@ -62,8 +63,8 @@ struct BedButtonIntent: AppIntent {
             try await APIClient.shared.snooze(minutes: mins)
             return .result(dialog: "Snoozed \(mins) minutes")
         case .goingToSleep:
-            await HeartStreamer.shared.start()
             if !(st?.isSessionRunning ?? false) { try await APIClient.shared.induce() }
+            await HeartStreamer.shared.start()
             return .result(dialog: "Good night")
         case .lightsOff:
             try await APIClient.shared.lightsOff()

@@ -45,12 +45,13 @@ final class PhoneScreensTests: CrawlTestCase {
     }
 
     func testHomeAlarmRinging() {
+        executionTimeAllowance = 900     // the bed rings again before each ending press
         box.scenario("ringing")
         let ringing = box.waitStatus(timeout: 120) { s in
             ((s["wake_alert"] as? [String: Any])?["ringing"] as? Bool) == true
         }
         if !ringing { record("Home · alarm ringing", "(setup)", nil, "FAIL", "the simulated bed never rang") }
-        crawl("Home · alarm ringing", open: { launch(); tab("Home") },
+        crawl("Home · alarm ringing", reset: { [unowned self] in self.ringAgain() }, open: { launch(); tab("Home") },
               here: { [unowned self] in self.app.buttons["alarm.snooze"].exists || self.app.buttons["dial.plus"].exists })
     }
 

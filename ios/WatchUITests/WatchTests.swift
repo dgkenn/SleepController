@@ -43,12 +43,13 @@ final class WatchScreensTests: CrawlTestCase {
     }
 
     func testWatchAlarm() {
+        executionTimeAllowance = 900     // the bed rings again before each ending press
         box.scenario("ringing")
         let rang = box.waitStatus(timeout: 120) { s in
             ((s["wake_alert"] as? [String: Any])?["ringing"] as? Bool) == true
         }
         if !rang { record("Watch · alarm", "(setup)", nil, "FAIL", "the simulated bed never rang") }
-        crawl("Watch · alarm", open: { launch() },
+        crawl("Watch · alarm", reset: { [unowned self] in self.ringAgain() }, open: { launch() },
               here: { [unowned self] in self.app.buttons["watch.alarm.snooze"].exists })
     }
 
