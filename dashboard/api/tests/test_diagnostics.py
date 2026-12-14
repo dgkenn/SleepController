@@ -779,13 +779,15 @@ def test_diagnostics_events_returns_list(auth_client):
 
 
 # --------------------------------------------- verity forwarder liveness (2026-08-26 audit)
-def test_verity_forwarder_heartbeat_fresh_is_ok(run_dir):
+def test_verity_forwarder_heartbeat_fresh_is_ok(run_dir, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
     _touch(os.path.join(run_dir, "verity.heartbeat"))
     c = diagnostics._check_verity_forwarder(run_dir, time.time())
     assert c["status"] == "ok"
 
 
-def test_a_wedged_forwarder_is_reported_even_though_the_process_exists(run_dir):
+def test_a_wedged_forwarder_is_reported_even_though_the_process_exists(run_dir, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
     """THE 2026-08-26 gap. A BLE link can stay open long after notifications stop, so the
     forwarder sits in a session that will never produce another sample -- and the supervisor's
     process check passes, because a wedged process is still a process."""
@@ -795,17 +797,33 @@ def test_a_wedged_forwarder_is_reported_even_though_the_process_exists(run_dir):
     assert "not looping" in c["detail"]
 
 
-def test_a_moderately_stale_forwarder_heartbeat_warns_before_it_fails(run_dir):
+def test_a_moderately_stale_forwarder_heartbeat_warns_before_it_fails(run_dir, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
     _touch(os.path.join(run_dir, "verity.heartbeat"), age_s=10 * 60)
     c = diagnostics._check_verity_forwarder(run_dir, time.time())
     assert c["status"] == "warn"
 
 
-def test_no_forwarder_heartbeat_is_info_not_a_failure(run_dir):
+def test_no_forwarder_heartbeat_is_info_not_a_failure(run_dir, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
     """An older build predating the heartbeat, or a box with the Verity disabled, must not read
     as a fault."""
     c = diagnostics._check_verity_forwarder(run_dir, time.time())
     assert c["status"] == "info"
+
+
+def test_a_retired_band_is_off_not_failing_however_stale_its_last_heartbeat(run_dir, monkeypatch):
+    """2026-12-13: the band was put away and the Watch became the heart-rate source; the
+    forwarder's four-day-old heartbeat kept this check at FAIL and the box at DEGRADED."""
+    _touch(os.path.join(run_dir, "verity.heartbeat"), age_s=4 * 24 * 3600)
+    for off in ("0", "off", "false"):
+        monkeypatch.setenv("SLEEPCTL_VERITY", off)
+        c = diagnostics._check_verity_forwarder(run_dir, time.time())
+        assert c["status"] == "info" and "switched off" in c["detail"]
+    monkeypatch.delenv("SLEEPCTL_VERITY", raising=False)
+    assert diagnostics._check_verity_forwarder(run_dir, time.time())["status"] == "info"
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
+    assert diagnostics._check_verity_forwarder(run_dir, time.time())["status"] == "fail"
 
 
 # ------------------------------- prevention-timing recency (2026-08-27 stale-warning fix)

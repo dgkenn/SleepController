@@ -13,6 +13,12 @@ import pytest
 from app import services
 
 
+@pytest.fixture(autouse=True)
+def _strap_on(monkeypatch):
+    """These tests are about the strap's streams (HR + PPI + ACC); Watch-only is tested below."""
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
+
+
 @pytest.fixture()
 def repo(tmp_path):
     from sleepctl.storage.repository import Repository
@@ -156,3 +162,22 @@ def test_the_route_never_500s(auth_client):
     assert r.status_code == 200
     body = r.json()
     assert "verdict" in body and "streams" in body and "used" in body
+
+
+# ------------------------------------------- 2026-12-13: the band retired, the Watch alone
+def test_watch_heart_rate_and_movement_are_a_full_stream_without_a_strap(repo, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    _cardiac(repo, 3); _acc(repo, 2)
+    r = services.wearable_pipeline(repo)
+    assert r["verdict"] == "streaming_full"
+    assert "Watch" in r["headline"]
+    assert r["strap"] is False
+
+
+def test_without_a_strap_a_missing_stream_points_at_the_watch_not_the_band(repo, monkeypatch):
+    monkeypatch.delenv("SLEEPCTL_VERITY", raising=False)
+    _cardiac(repo, 3)
+    r = services.wearable_pipeline(repo)
+    assert r["verdict"] == "streaming_partial"
+    assert "PPI" not in r["headline"] and "ACC" in r["headline"]
+    assert "Watch" in r["remedy"] and "power-cycle" not in r["remedy"]

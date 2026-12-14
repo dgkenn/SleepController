@@ -2511,11 +2511,22 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
 
     # ---- verdict, in pipeline order ---------------------------------------------------------
     streams = [n for n, ok in (("HR", hr_ok), ("PPI", rr_ok), ("ACC", acc_ok)) if ok]
+    # Without a strap the Watch is the wearable: heart rate and movement are its whole live
+    # stream (its beats come as wrist windows every few minutes, not as a PPI stream), so a
+    # missing PPI is not a fault and "power-cycle the band" is not the remedy.
+    try:
+        from app.diagnostics import strap_enabled
+        strap = strap_enabled()
+    except Exception:
+        strap = True
+    expected = ("HR", "PPI", "ACC") if strap else ("HR", "ACC")
     if hr_ok or rr_ok or acc_ok:
-        if hr_ok and rr_ok and acc_ok:
-            verdict, headline = "streaming_full", "Streaming heart rate, intervals and movement"
+        if all(n in streams for n in expected):
+            verdict, headline = "streaming_full", (
+                "Streaming heart rate, intervals and movement" if strap
+                else "Streaming heart rate and movement from the Watch")
         else:
-            missing = [n for n in ("HR", "PPI", "ACC") if n not in streams]
+            missing = [n for n in expected if n not in streams]
             verdict = "streaming_partial"
             headline = f"Streaming {' + '.join(streams)} -- no {' / '.join(missing)}"
         bad = [c for c in used["checks"] if not c["ok"]]
@@ -2549,9 +2560,13 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
                     "close the Polar phone app (or turn the phone's Bluetooth off) until it "
                     "streams"),
     }.get(verdict)
+    if not strap and verdict == "streaming_partial":
+        remedy = ("check the Watch is on your wrist and its overnight session is running "
+                  "(\"Going to sleep\" on the Watch or the phone)")
 
     return {
         "verdict": verdict, "headline": headline, "remedy": remedy,
+        "strap": strap,
         "streams": streams,
         "link": {"state": link.get("state"), "streams": link.get("streams") or [],
                  "age_s": None if link_age is None else round(link_age, 1),

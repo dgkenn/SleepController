@@ -1162,6 +1162,13 @@ def _check_bed_temperature(repo, extra: dict | None = None) -> dict:
                   f"feedback loop is closing", None)
 
 
+def strap_enabled() -> bool:
+    """Is the chest/arm strap (Polar Verity) switched on? The same test the watchdog uses to
+    launch its forwarder (scripts/windows-watchdog.ps1): SLEEPCTL_VERITY set and not 0/false/off/no."""
+    v = (os.environ.get("SLEEPCTL_VERITY") or "").strip().lower()
+    return bool(v) and v not in ("0", "false", "off", "no")
+
+
 def _check_verity_forwarder(run_dir: str, now: float) -> dict:
     """Is the BLE bridge PROCESS alive, as distinct from data arriving?
 
@@ -1175,6 +1182,12 @@ def _check_verity_forwarder(run_dir: str, now: float) -> dict:
     The forwarder touches ``verity.heartbeat`` every loop, INCLUDING while it is deliberately
     idle during its not-worn release backoff, so a stale file means wedged rather than resting.
     """
+    if not strap_enabled():
+        # 2026-12-13: the band was retired and the Apple Watch became the only heart-rate
+        # source, but a four-day-old heartbeat file kept this check (and the verdict) at FAIL.
+        return _check("verity_forwarder", "Verity forwarder process", "info",
+                      "switched off (SLEEPCTL_VERITY is not 1): the Apple Watch app is the "
+                      "heart-rate source", None)
     hb = os.path.join(run_dir, "verity.heartbeat")
     age = _file_age_s(hb, now)
     if age is None:
