@@ -152,6 +152,7 @@ def apply(archive: str) -> dict:
             if os.path.exists(db_path + suffix):
                 os.remove(db_path + suffix)
         shutil.move(db_new, db_path)
+        os.chmod(db_path, 0o600)          # health data: the service account only
         chown_tree(db_path)
 
         apns_path = None

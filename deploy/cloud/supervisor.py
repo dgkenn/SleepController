@@ -83,7 +83,13 @@ def load_env() -> dict:
 
 def sh(args, as_svc=False, cwd=None, timeout=600, env=None, check=False):
     """Run a command; returns (code, combined output). Never logs the command line."""
-    cmd = (["runuser", "-u", SVC, "--"] + list(args)) if (as_svc and os.geteuid() == 0) else list(args)
+    if as_svc and os.geteuid() == 0:
+        # runuser keeps root's HOME: npm and pip would write their caches under /root and fail
+        home = f"/home/{SVC}"
+        cmd = ["runuser", "-u", SVC, "--", "env", f"HOME={home}", f"npm_config_cache={home}/.npm",
+               *args]
+    else:
+        cmd = list(args)
     try:
         p = subprocess.run(cmd, cwd=cwd, timeout=timeout, env=env, capture_output=True, text=True)
         out = (p.stdout or "") + (p.stderr or "")

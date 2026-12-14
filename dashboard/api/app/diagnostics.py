@@ -1441,7 +1441,13 @@ def _check_watchdog_code(repo_root: str, run_dir: str, now: float) -> dict:
     """Is the watchdog PROCESS running the watchdog SCRIPT that was deployed? A self-update
     swaps the file, not the process, so a settings change (publish cadence, BT-reset handling)
     can deploy and never take effect -- exactly why health snapshots stayed 10 min apart for
-    eleven days after the interval was cut to 3. See ``app.watchdog_code``."""
+    eleven days after the interval was cut to 3. See ``app.watchdog_code``.
+
+    On the cloud server (SLEEPCTL_HOST=cloud) there is no long-running watchdog: systemd starts
+    deploy/cloud/supervisor.py fresh from disk every minute, so it is always the deployed code."""
+    if (os.environ.get("SLEEPCTL_HOST") or "").strip().lower() == "cloud":
+        return _check("watchdog_code", "Watchdog code currency", "ok",
+                      "cloud server: the supervisor runs fresh from disk every minute")
     try:
         from app.watchdog_code import assess
         a = assess(repo_root, run_dir, now)

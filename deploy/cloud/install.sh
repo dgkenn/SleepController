@@ -26,7 +26,9 @@ LOG=/var/log/sleepctl-install.log
 exec > >(tee -a "$LOG") 2>&1
 
 step() { echo; echo "==> $(date '+%F %T')  $*"; }
-as_svc() { runuser -u "$SVC" -- "$@"; }
+# HOME set explicitly: runuser keeps the caller's (root's) HOME, and npm / pip then try to
+# write their caches under /root and fail.
+as_svc() { runuser -u "$SVC" -- env HOME="$HOME_DIR" npm_config_cache="$HOME_DIR/.npm" "$@"; }
 
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
@@ -72,8 +74,12 @@ as_svc python3 -m venv "$ROOT/.venv"
 as_svc "$ROOT/.venv/bin/pip" install -q --upgrade pip wheel
 as_svc "$ROOT/.venv/bin/pip" install -q -e "$ROOT[eightsleep]"
 as_svc "$ROOT/.venv/bin/pip" install -q -r "$ROOT/dashboard/api/requirements.txt"
-# the OpenVitals morning stager (optional: the consensus skips that rater without it)
-as_svc "$ROOT/.venv/bin/pip" install -q onnxruntime || echo "    onnxruntime unavailable: the OpenVitals rater is skipped"
+# What the PC's watchdog installs on the side: onnxruntime (the OpenVitals morning stager),
+# httpx + h2 (Apple push: alarms and the night Live Activity), scikit-learn (the stager's
+# nightly retraining). Each optional: the feature that needs it is skipped without it.
+for pkg in onnxruntime "httpx h2" scikit-learn; do
+  as_svc "$ROOT/.venv/bin/pip" install -q $pkg || echo "    $pkg unavailable: the feature that needs it is skipped"
+done
 
 step "open-source model sidecar (.run/venv-oss: SleepECG, circadian, thermal comfort; optional)"
 if [ ! -x "$ROOT/.run/venv-oss/bin/python" ]; then
