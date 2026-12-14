@@ -107,7 +107,7 @@ def main() -> int:
         if re.search(r"home|sleep", f"{at.get('name')} {at.get('bundleId')}", re.I):
             print(f"::notice::app record: \"{at.get('name')}\" bundle {at.get('bundleId')}")
     print(f"::notice::API key accepted; {len(ids)} app record(s); "
-          f"com.dgkenn.sleepctl {'registered' if 'com.dgkenn.sleepctl' in ids else 'NOT registered yet'}")
+          f"com.dgkenn.homebase {'registered' if 'com.dgkenn.homebase' in ids else 'NOT registered yet'}")
     code, _ = get(tok, "/v1/certificates?limit=1")
     if code == 403:
         print("::error::The key can't manage certificates (403): cloud signing needs a Team Key "

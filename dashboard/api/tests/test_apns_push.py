@@ -137,7 +137,7 @@ def test_send_all_headers_payload_and_dead_tokens(repo, cfg):
     assert left == {good, flaky}                          # dead tokens pruned, 5xx kept
     url, headers, body = next(c for c in calls if c[0].endswith(flaky))
     assert url.startswith("https://api.sandbox.push.apple.com/3/device/")
-    assert headers["apns-topic"] == "com.dgkenn.sleepctl"
+    assert headers["apns-topic"] == "com.dgkenn.homebase"
     assert headers["apns-push-type"] == "alert" and headers["apns-priority"] == "10"
     assert headers["authorization"].startswith("bearer ") and headers["authorization"].count(".") == 2
     import json
@@ -384,7 +384,7 @@ def test_live_activity_updates_on_change_and_ends_in_the_morning(la):
     assert services.update_live_activity(repo, now=t0, transport=transport) == "update"
     headers, payload = sent[-1]
     assert headers["apns-push-type"] == "liveactivity"
-    assert headers["apns-topic"] == "com.dgkenn.sleepctl.push-type.liveactivity"
+    assert headers["apns-topic"] == "com.dgkenn.homebase.push-type.liveactivity"
     assert headers["apns-priority"] == "5"
     cs = payload["aps"]["content-state"]
     assert cs["dial"] == 2.5 and cs["phase"] == "Asleep" and cs["alarm"] == "07:30"

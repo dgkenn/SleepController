@@ -134,7 +134,7 @@ rm -f "$OUT/export.plist"
 tail -30 "$OUT/export.log"
 if [ $status -ne 0 ]; then
   if grep -qiE "no suitable application records|app record|ITMS-90..? .*bundle|Could not find.*app" "$OUT/export.log"; then
-    fail "signed OK, but App Store Connect has no app for com.dgkenn.sleepctl yet: create it (docs/ios/TESTFLIGHT.md, step 4), then run this again"
+    fail "signed OK, but App Store Connect has no app for com.dgkenn.homebase yet: create it (docs/ios/TESTFLIGHT.md, step 4), then run this again"
   fi
   fail "export/upload failed:%0A$(errors "$OUT/export.log")"
 fi

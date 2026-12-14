@@ -15,7 +15,7 @@ Configuration (environment, normally ``deploy\\.env`` on the box; never committe
   APNS_KEY_PATH  path to the AuthKey_XXXXXXXXXX.p8 file downloaded from the developer portal
   APNS_KEY_ID    the key's 10-character ID
   APNS_TEAM_ID   the developer team ID
-  APNS_TOPIC     the app's bundle ID (default com.dgkenn.sleepctl)
+  APNS_TOPIC     the app's bundle ID (default com.dgkenn.homebase)
 Device tokens are posted by the app to ``POST /push/apns/register`` and kept in ``apns_devices``.
 """
 
@@ -203,7 +203,7 @@ def config() -> Config | None:
     if not (key_path and key_id and team_id and os.path.isfile(key_path)):
         return None
     return Config(key_path, key_id, team_id,
-                  os.environ.get("APNS_TOPIC", "").strip() or "com.dgkenn.sleepctl")
+                  os.environ.get("APNS_TOPIC", "").strip() or "com.dgkenn.homebase")
 
 
 def configured() -> bool:

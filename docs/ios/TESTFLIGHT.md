@@ -38,10 +38,10 @@ logs and feedback screenshots on a `ci-reports` branch. This repository is **pub
    Select All → Copy. **Never paste any of these into a chat**; if one ends up there, revoke the
    key in App Store Connect and make a new one.
 4. **First build** (Claude pushes a `[testflight]` commit). It signs, and in doing so registers
-   `com.dgkenn.sleepctl`, `.widgets` and `.watchkitapp` with HealthKit and the App Group. The
+   `com.dgkenn.homebase`, `.widgets`, `.watchkitapp` and `.watchkitapp.widgets` with HealthKit and the App Group. The
    upload then fails once with "no app record": that is expected.
 5. **App record.** appstoreconnect.apple.com → Apps → **+** → New App → iOS, name (unique on the
-   App Store; e.g. "SleepCtl Bed"), language, Bundle ID **com.dgkenn.sleepctl**, SKU anything.
+   App Store; e.g. "SleepCtl Bed"), language, Bundle ID **com.dgkenn.homebase**, SKU anything.
 6. **Second build** (Claude again) uploads. After 5-30 min of processing: App Store Connect →
    the app → TestFlight → Internal Testing → **+** → group → add yourself → enable automatic
    distribution.
