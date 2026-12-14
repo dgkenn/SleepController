@@ -129,6 +129,8 @@ final class WatchModel: NSObject, WCSessionDelegate {
             lastUpdated = Date()
             error = nil
             confirmOptimistic(st)
+            WristAlarm.shared.update(ringing: st.wakeAlert?.ringing == true,
+                                     snoozed: st.wakeAlert?.snoozedUntil != nil)
         } catch {
             // away with no remote access is normal: say so once, quietly
             self.error = place == .away ? nil : error.localizedDescription
@@ -162,24 +164,51 @@ final class WatchModel: NSObject, WCSessionDelegate {
     }
 
     func snooze() async {
+        WristAlarm.shared.silence(minutes: Double(status?.wakeAlert?.snoozeMin ?? 9))
         await act { try await self.api.snooze(minutes: self.status?.wakeAlert?.snoozeMin) }
     }
 
+    /// "I'm awake right now" in the night, and why: the night goes on, the box counts it.
+    @discardableResult
+    func declareAwake(_ reason: String) async -> Bool {
+        await act { try await self.api.nightAwake(reason: reason) }
+        if error == nil { WKInterfaceDevice.current().play(.success) }
+        return error == nil
+    }
+
     func wakeUp() async {
+        WristAlarm.shared.silence(minutes: 120)
         await act { try await self.api.wakeUp() }
-        if error == nil { wokeAt = Date(); lightsOffAt = nil }   // the morning light comes on
+        if error == nil {           // the morning light comes on
+            wokeAt = Date()
+            lightsOffAt = nil
+            remember()
+        }
     }
     func alarmOff() async {
+        WristAlarm.shared.silence(minutes: 120)
         await act { try await self.api.alarmOff() }
-        if error == nil { lightsOffAt = Date() }
+        if error == nil {
+            lightsOffAt = Date()
+            remember()
+        }
     }
     /// Wake lights and the light-therapy lamp off, and kept off for this wake-up.
     func lightsOff() async {
         await act { try await self.api.lightsOff() }
-        if error == nil { lightsOffAt = Date() }
+        if error == nil {
+            lightsOffAt = Date()
+            remember()
+        }
     }
-    var wokeAt: Date?
-    var lightsOffAt: Date?
+    // mirrored in UserDefaults (remember(...)): the Bed button intent reads them too
+    var wokeAt: Date? = UserDefaults.standard.object(forKey: "woke.at") as? Date
+    var lightsOffAt: Date? = UserDefaults.standard.object(forKey: "lights.off.at") as? Date
+
+    private func remember() {
+        UserDefaults.standard.set(wokeAt, forKey: "woke.at")
+        UserDefaults.standard.set(lightsOffAt, forKey: "lights.off.at")
+    }
 
     /// Ringing, snoozed, or the smart window's lights coming up: the alarm owns the screen.
     func alarmNear(now: Date = Date()) -> Bool {

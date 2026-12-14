@@ -133,6 +133,19 @@ struct DayWidgetView: View {
 }
 
 @main
+struct SleepCtlWatchWidgetsBundle: WidgetBundle {
+    var body: some Widget {
+        SleepCtlWatchWidgets()
+        // watchOS 26: Control Center / Smart Stack / Action button controls (WatchControls.swift)
+        if #available(watchOS 26.0, *) {
+            WatchWarmerControl()
+            WatchCoolerControl()
+            WatchSnoozeControl()
+            WatchLightsOffControl()
+        }
+    }
+}
+
 struct SleepCtlWatchWidgets: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "SleepCtlDay", provider: DayProvider()) { entry in

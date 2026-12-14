@@ -27,14 +27,74 @@ struct WatchImAwakeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         try await APIClient.shared.wakeUp()
+        WristAlarm.shared.silence(minutes: 120)
+        UserDefaults.standard.set(Date(), forKey: "woke.at")
         // keeps measuring while you get up: the automatic stand test
         HeartStreamer.shared.stopAfterGettingUp()
         return .result()
     }
 }
 
+/// One button for every moment in bed -- for the Ultra's Action button (Settings > Action
+/// Button > Shortcut > "Bed button") or Siri. During the alarm (ringing, snoozed, or its lights
+/// rising): snooze. In the night: open the night controls (never ends the night). Just up with
+/// the morning light on: lights off. Evening with no night running: going to sleep. Otherwise
+/// the app. The decision is BedButton.action (Shared/SleepMath.swift, tested).
+struct BedButtonIntent: AppIntent {
+    static var title: LocalizedStringResource = "Bed button"
+    static var description = IntentDescription(
+        "Snooze during the alarm, the night controls at night, lights off after you get up, going to sleep in the evening.")
+    // the overnight stream (going to sleep) can only start with the app in front, and the
+    // night controls are the app: it always opens
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let st = try? await APIClient.shared.status()
+        let d = UserDefaults.standard
+        let act = BedButton.action(status: st, now: Date(),
+                                   wokeAt: d.object(forKey: "woke.at") as? Date,
+                                   lightsOffAt: d.object(forKey: "lights.off.at") as? Date)
+        switch act {
+        case .snooze:
+            let mins = st?.wakeAlert?.snoozeMin ?? 9
+            WristAlarm.shared.silence(minutes: Double(mins))
+            try await APIClient.shared.snooze(minutes: mins)
+            return .result(dialog: "Snoozed \(mins) minutes")
+        case .goingToSleep:
+            await HeartStreamer.shared.start()
+            if !(st?.isSessionRunning ?? false) { try await APIClient.shared.induce() }
+            return .result(dialog: "Good night")
+        case .lightsOff:
+            try await APIClient.shared.lightsOff()
+            d.set(Date(), forKey: "lights.off.at")
+            return .result(dialog: "Lights off")
+        case .openNight:
+            let lv = st?.headingLevel.map { Dial.format(Dial.dial(level: $0)) } ?? "--"
+            return .result(dialog: "Bed \(lv). Turn the Crown to change it.")
+        case .openApp:
+            return .result(dialog: "Home Base")
+        }
+    }
+}
+
 struct SleepCtlWatchShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: BedButtonIntent(),
+                    phrases: ["\(.applicationName) bed button", "Bed button in \(.applicationName)"],
+                    shortTitle: "Bed button", systemImageName: "bed.double.circle.fill")
+        AppShortcut(intent: WatchWarmerIntent(),
+                    phrases: ["\(.applicationName) warmer", "Make \(.applicationName) warmer"],
+                    shortTitle: "Bed warmer", systemImageName: "thermometer.high")
+        AppShortcut(intent: WatchCoolerIntent(),
+                    phrases: ["\(.applicationName) cooler", "Make \(.applicationName) cooler"],
+                    shortTitle: "Bed cooler", systemImageName: "thermometer.low")
+        AppShortcut(intent: WatchSnoozeIntent(),
+                    phrases: ["Snooze \(.applicationName)", "\(.applicationName) snooze"],
+                    shortTitle: "Snooze", systemImageName: "zzz")
+        AppShortcut(intent: WatchLightsOffIntent(),
+                    phrases: ["\(.applicationName) lights off", "Lights off in \(.applicationName)"],
+                    shortTitle: "Lights off", systemImageName: "lightbulb.slash")
         AppShortcut(intent: WatchGoingToSleepIntent(),
                     phrases: ["Going to sleep with \(.applicationName)", "\(.applicationName) bedtime"],
                     shortTitle: "Going to sleep", systemImageName: "bed.double.fill")

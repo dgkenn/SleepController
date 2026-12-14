@@ -27,7 +27,8 @@ MIN_BASELINE = 7
 CAUSE_WORDS = {"noise": "a noise", "phone": "picking up the phone",
                "breathing": "a pause in your breathing", "unexplained": "nothing obvious",
                "too_cold": "feeling cold (you turned the bed up)",
-               "too_warm": "feeling warm (you turned the bed down)"}
+               "too_warm": "feeling warm (you turned the bed down)",
+               "bathroom": "a bathroom trip", "mind": "a racing mind"}
 
 
 # ------------------------------------------------------------------ helpers
@@ -100,7 +101,7 @@ def why(conn, night_date: str, tonight_plan: Optional[dict] = None,
         first = "No awakenings the bed noticed"
     else:
         parts = []
-        for c in ("too_cold", "too_warm", "noise", "breathing", "phone", "unexplained"):
+        for c in ("too_cold", "too_warm", "noise", "bathroom", "mind", "breathing", "phone", "unexplained"):
             k = causes.get(c, 0)
             if k:
                 parts.append(f"{k} by {CAUSE_WORDS[c]}" if c != "unexplained"

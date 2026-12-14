@@ -134,6 +134,7 @@ targets:
     platform: watchOS
     sources:
       - path: Watch
+      - path: WatchShared
       - path: Shared
     settings:
       base:
@@ -178,6 +179,7 @@ targets:
     platform: watchOS
     sources:
       - path: WatchWidgets
+      - path: WatchShared
       - path: Shared
     settings:
       base:

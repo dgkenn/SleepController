@@ -39,6 +39,8 @@ VALID_COMMANDS = {
     "snooze",
     # "My thermometer says X" ({"thermometer_f"}): corrects the Pod's room sensor
     "room_calibrate",
+    # "I'm awake right now" in the night, from the Watch ({"reason"}); the night goes on
+    "declared_awake",
 }
 
 

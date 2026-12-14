@@ -72,50 +72,78 @@ struct WatchAlarmScreen: View {
 /// The middle of the night: change the bed fast and in the dark. Big cooler / warmer halves and
 /// the Digital Crown, one dial step per click; quick taps and turns are gathered and sent as
 /// ONE change after a short pause, so a few presses never fight each other.
+/// The night, built for 3 a.m.: dim red (no blue light to wake you further), the bed's dial
+/// big, the Crown to turn it, and the two things you actually reach for -- "Too hot" and
+/// "Too cold" -- as the big buttons. Each is one step, held for an hour, and (asleep) counted
+/// as a too-warm / too-cold awakening the learners use. "I'm awake" says why without ending
+/// the night; ending it takes a deliberate one-second hold. Always-on: just the dial, dimmer.
 struct WatchNightScreen: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
+    @Environment(\.isLuminanceReduced) private var dimmed
     @State private var crown = 0.0
-    @State private var showAwake = false
+    @State private var showWhy = false
+    @State private var ending = false
+
+    static let ink = Color(red: 1.0, green: 0.36, blue: 0.24)
+    static let dimInk = Color(red: 0.62, green: 0.22, blue: 0.15)
+    static let fill = Color(red: 0.32, green: 0.07, blue: 0.04)
 
     var body: some View {
         let s = model.status
         let pending = model.batch.pending
         let preview = model.shownLevel.map { Dial.dial(level: $0) }
-        VStack(spacing: 6) {
+        let canChange = (s?.powerOn ?? true) && (s?.mode ?? "auto") != "view"
+        VStack(spacing: 5) {
             Text(preview.map(Dial.format) ?? "--")
-                .font(.system(size: 46, weight: .bold, design: .rounded))
+                .font(.system(size: dimmed ? 38 : 44, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(pending == 0 ? Color.white : (pending > 0 ? .orange : .cyan))
-            if pending != 0 {
-                Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
-                    .font(.caption2).foregroundStyle(.secondary)
-            } else if let n = model.dialNote {
-                Text(n).font(.caption2).foregroundStyle(.orange)
-            } else if let now = s?.bedNow?.nowLevel {
-                Text("now \(Dial.format(Dial.dial(level: now)))")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                Button { step(-1) } label: {
-                    Image(systemName: "minus").font(.title2.bold())
-                        .frame(maxWidth: .infinity, minHeight: 58)
+                .foregroundStyle(dimmed ? Self.dimInk : Self.ink)
+            if !dimmed {
+                Group {
+                    if pending != 0 {
+                        Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
+                    } else if let n = model.dialNote {
+                        Text(n)
+                    } else if let w = s?.wake?.wakeTime {
+                        Text("alarm \(w)")
+                    } else {
+                        Text(" ")
+                    }
                 }
-                .tint(.cyan)
-                Button { step(1) } label: {
-                    Image(systemName: "plus").font(.title2.bold())
-                        .frame(maxWidth: .infinity, minHeight: 58)
+                .font(.caption2).foregroundStyle(Self.dimInk)
+                HStack(spacing: 6) {
+                    nightButton("Too hot", "thermometer.high") { step(-1) }
+                    nightButton("Too cold", "thermometer.low") { step(1) }
                 }
-                .tint(.orange)
+                .disabled(!canChange)
+                HStack(spacing: 6) {
+                    Button { showWhy = true } label: {
+                        Text("I'm awake").font(.caption2.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .tint(Self.fill)
+                    NavigationLink { WatchBreatheView() } label: {
+                        Text("Breathe").font(.caption2.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .tint(Self.fill)
+                }
+                .foregroundStyle(Self.ink)
+                Text(ending ? "Ending the night…" : "Hold to end the night")
+                    .font(.system(size: 11)).foregroundStyle(Self.dimInk)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 1.0) {
+                        ending = true
+                        WKInterfaceDevice.current().play(.success)
+                        Task {
+                            await model.wakeUp()
+                            heart.stopAfterGettingUp()
+                            ending = false
+                        }
+                    }
             }
-            .disabled(!(s?.powerOn ?? true) || (s?.mode ?? "auto") == "view")
-            if let w = s?.wake?.wakeTime {
-                Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
-            }
-            NavigationLink("Can't sleep? Breathe") { WatchBreatheView() }
-                .font(.caption2).foregroundStyle(.secondary)
-            Button("I'm awake") { showAwake = true }
-                .font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary)
         }
         .focusable()
         .digitalCrownRotation($crown, from: -1000, through: 1000, by: 1, sensitivity: .low,
@@ -124,15 +152,21 @@ struct WatchNightScreen: View {
             let d = Int(new.rounded()) - Int(old.rounded())
             if d != 0 { step(d, haptic: false) }
         }
-        .confirmationDialog("End the night?", isPresented: $showAwake) {
-            Button("I'm awake") {
-                Task {
-                    await model.wakeUp()
-                    heart.stopAfterGettingUp()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
+        .sheet(isPresented: $showWhy) {
+            AwakeReasonView()
         }
+    }
+
+    private func nightButton(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.title3)
+                Text(title).font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(Self.ink)
+            .frame(maxWidth: .infinity, minHeight: 56)
+        }
+        .tint(Self.fill)
     }
 
     /// Each click goes through the model's batcher, which keeps the batch inside what the bed
@@ -143,5 +177,55 @@ struct WatchNightScreen: View {
             guard model.tapDial(unit) else { return }
         }
         if haptic { WKInterfaceDevice.current().play(d > 0 ? .directionUp : .directionDown) }
+    }
+}
+
+/// "I'm awake" in the night, and why -- one tap, the night goes on. The box counts the
+/// awakening with its cause (the morning "why", the wake detector's ground truth). A racing
+/// mind goes straight to slow breathing.
+struct AwakeReasonView: View {
+    @Environment(WatchModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var breathe = false
+
+    private let reasons: [(id: String, title: String, icon: String)] = [
+        ("noise", "A noise", "ear"),
+        ("bathroom", "Bathroom", "figure.walk"),
+        ("mind", "Mind racing", "brain.head.profile"),
+        ("unexplained", "Not sure", "questionmark"),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 6) {
+                    Text("Why are you awake?").font(.footnote)
+                        .foregroundStyle(WatchNightScreen.ink)
+                    ForEach(reasons, id: \.id) { r in
+                        Button {
+                            Task {
+                                let ok = await model.declareAwake(r.id)
+                                if ok && r.id == "mind" {
+                                    breathe = true
+                                } else if ok {
+                                    dismiss()
+                                }
+                            }
+                        } label: {
+                            Label(r.title, systemImage: r.icon)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(WatchNightScreen.ink)
+                                .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                        }
+                        .tint(WatchNightScreen.fill)
+                    }
+                    .disabled(model.busy)
+                    Text("Too hot or too cold? Use those buttons: they fix it and count it too.")
+                        .font(.system(size: 10)).foregroundStyle(WatchNightScreen.dimInk)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .navigationDestination(isPresented: $breathe) { WatchBreatheView() }
+        }
     }
 }

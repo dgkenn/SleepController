@@ -544,6 +544,31 @@ def wake_light(body: LightBody, repo=Depends(repo_dep), user: str = AuthDep):
     return _enqueue(repo, "light_off")
 
 
+class AwakeBody(BaseModel):
+    reason: str = "unexplained"      # noise | bathroom | mind | unexplained (too_cold/too_warm: the dial)
+
+
+@app.post("/night/awake")
+def night_awake(body: AwakeBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """"I'm awake right now" from the Watch in the night, WITHOUT ending the night: a declared
+    awakening with its cause. Ground truth for the wake detector (``marker_vs_stage``, like a
+    marker gesture) and, through the daemon, an awakening in tonight's causes and the morning
+    "why". Hot / cold go through the dial instead (the change itself declares the awakening)."""
+    reason = body.reason if body.reason in ("noise", "bathroom", "mind", "unexplained",
+                                             "too_cold", "too_warm") else "unexplained"
+    rt = bridge.read_runtime_state(repo.conn)
+    stage = ((rt.get("frame") or {}).get("stage") or (rt.get("decision") or {}).get("stage")
+             or rt.get("stage"))
+    repo.conn.execute(
+        "INSERT INTO events (ts, category, severity, code, message, data) VALUES (?,?,?,?,?,?)",
+        (datetime.now().isoformat(), "sensor", "info", "marker_vs_stage",
+         f"awake ({reason}) from the Watch while the stager said {stage or 'unknown'}",
+         json.dumps({"stage_at_marker": stage, "kind": "watch_awake", "reason": reason,
+                     "declared_awake": True})))
+    repo.conn.commit()
+    return _enqueue(repo, "declared_awake", {"reason": reason})
+
+
 class AutopilotBody(BaseModel):
     enabled: bool = True
 
@@ -1009,7 +1034,14 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
         directive = services.bcg_directive(repo)
     except Exception:
         directive = None
-    return {"ok": True, "ingested": ok, "skipped": bad, "capture": directive}
+    # The alarm, so the Watch can buzz the wrist the moment the bed's alarm goes off (it runs
+    # all night in its workout session and posts here every ~30 s).
+    try:
+        extra = bridge.read_runtime_state(repo.conn).get("extra") or {}
+        alarm = extra.get("wake_alert")
+    except Exception:
+        alarm = None
+    return {"ok": True, "ingested": ok, "skipped": bad, "capture": directive, "alarm": alarm}
 
 
 class SignalsBody(BaseModel):

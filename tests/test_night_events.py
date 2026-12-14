@@ -241,3 +241,25 @@ def test_the_morning_why_names_the_temperature_awakenings(tmp_path):
                   json.dumps({"at": at, "cause": "too_warm"})))
     out = morning.why(conn, "2026-12-13")
     assert "feeling warm" in out["sentence"]
+
+
+def test_a_bathroom_trip_is_an_awakening_but_not_a_cold_one():
+    c = _ctl()
+    t0 = datetime(2026, 12, 14, 3, 0)
+    c.restore_session_state("maintenance", t0 - timedelta(hours=4), {"deep_min": 40.0})
+    c._last_target_f = 81.0
+    _run(c, t0, 1)
+    assert c.note_declared_awakening(t0 + timedelta(seconds=20), "bathroom") is True
+    _run(c, t0 + timedelta(minutes=1), 3)
+    assert c.last_wake_cause == "bathroom"
+    assert c.session_floor_f is None            # not read as a cold awakening
+
+
+def test_an_unknown_declared_cause_counts_as_unexplained():
+    c = _ctl()
+    t0 = datetime(2026, 12, 14, 3, 0)
+    c.restore_session_state("maintenance", t0 - timedelta(hours=4), {"deep_min": 40.0})
+    _run(c, t0, 1)
+    c.note_declared_awakening(t0 + timedelta(seconds=20), "dragons")
+    _run(c, t0 + timedelta(minutes=1), 2)
+    assert c.last_wake_cause == "unexplained"

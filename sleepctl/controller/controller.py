@@ -1426,7 +1426,7 @@ class SleepController:
                 # raising tonight's floor for it, would undo the very change they made.
                 if getattr(self, "last_wake_cause", None) == "too_warm":
                     self._recovery_warm = 0.0
-                elif getattr(self, "last_wake_cause", None) not in ("noise", "breathing"):
+                elif getattr(self, "last_wake_cause", None) not in self.NOT_COLD_CAUSES:
                     self._note_cold_awakening()
         elif state is ControllerState.WAKE_WINDOW:
             # Multi-signal orchestrator: fuse the calibrated P(wake) with stage to catch a real
@@ -1845,10 +1845,23 @@ class SleepController:
         sample's wake_event, the morning "why"); the comfort learners already read the change
         itself (``user_override_adopted``). Only once asleep: a change while falling asleep is
         not an awakening. Returns True when it was counted."""
+        return self.note_declared_awakening(now, "too_cold" if warmer else "too_warm")
+
+    #: Causes a sleeper can declare (the Watch's "Why are you awake?"), besides the dial's
+    #: too_cold / too_warm. None of them is a cold awakening (see the wake-recovery warmth).
+    DECLARED_CAUSES = ("too_cold", "too_warm", "noise", "bathroom", "mind", "unexplained")
+    NOT_COLD_CAUSES = ("noise", "breathing", "too_warm", "bathroom", "mind")
+
+    def note_declared_awakening(self, now, cause: str) -> bool:
+        """The sleeper SAID they are awake (a tap on the Watch, a hand on the dial), and why.
+        Counted at the next tick as an awakening with that cause, whatever the detector's voters
+        say. Only once asleep. Returns True when it was counted."""
         if self.sm.state not in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY,
                                  ControllerState.WAKE_WINDOW):
             return False
-        self._manual_awake = {"at": now, "cause": "too_cold" if warmer else "too_warm"}
+        if cause not in self.DECLARED_CAUSES:
+            cause = "unexplained"
+        self._manual_awake = {"at": now, "cause": cause}
         return True
 
     def note_night_events(self, events) -> None:

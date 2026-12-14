@@ -308,3 +308,33 @@ public enum AlarmWindow {
         return age >= 0 && age <= morningLightMin * 60
     }
 }
+
+// MARK: - the Watch's one button (Ultra Action button, Siri "Bed button")
+
+public enum BedButton {
+    public enum Action: String, Sendable {
+        case snooze, goingToSleep, openNight, lightsOff, openApp
+    }
+
+    /// One press, the right thing for the moment, never one that ends the night by accident:
+    /// the alarm (ringing, snoozed, or its lights rising) -> snooze; a night running -> open the
+    /// night controls; just up with the morning light on -> lights off; evening or night with
+    /// no session -> going to sleep; otherwise open the app.
+    public static func action(status s: BedStatus?, now: Date, wokeAt: Date?, lightsOffAt: Date?,
+                              calendar: Calendar = .current) -> Action {
+        guard let s else { return .openApp }
+        let ringing = s.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
+        let running = s.isSessionRunning
+        if ringing || (running && AlarmWindow.near(wake: s.wakeDate(now: now),
+                                                   windowMin: s.wake?.windowMin, now: now)) {
+            return .snooze
+        }
+        if running { return .openNight }
+        if AlarmWindow.morningLightOn(wokeAt: wokeAt, now: now),
+           lightsOffAt.map({ $0 < (wokeAt ?? .distantPast) }) ?? true {
+            return .lightsOff
+        }
+        let h = calendar.component(.hour, from: now)
+        return (h >= 19 || h < 5) ? .goingToSleep : .openApp
+    }
+}

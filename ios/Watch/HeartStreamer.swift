@@ -203,6 +203,11 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
                    let every = (cap["bcg_every_s"] as? NSNumber)?.doubleValue {
                     bcgEverySeconds = every
                 }
+                // the bed's alarm: the wrist buzzes with it (runs with the screen off, thanks
+                // to this workout session)
+                if reply.keys.contains("alarm") {
+                    WristAlarm.shared.update(alarm: reply["alarm"] as? [String: Any])
+                }
                 pending.removeFirst(min(batch.count, pending.count))
                 sent += batch.count
                 lastSent = Date()

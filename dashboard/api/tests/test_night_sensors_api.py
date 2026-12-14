@@ -111,3 +111,34 @@ def test_mood_and_workout_kinds_are_accepted(auth_client):
     r = auth_client.post("/apple/shortcut", json={
         "kind": "workout", "starts": ["2026-12-10T19:30:00-05:00"], "values": ["50"]})
     assert r.status_code == 200, r.text
+
+
+# ------------------------------------------- 2026-12-14: the Watch's "Why are you awake?"
+def test_awake_from_the_watch_is_a_declared_marker_and_a_daemon_command(auth_client):
+    import json as _json
+    from app.db import get_repo
+    r = auth_client.post("/night/awake", json={"reason": "bathroom"})
+    assert r.status_code == 200, r.text
+    repo = get_repo()
+    ev = repo.conn.execute("SELECT data FROM events WHERE code='marker_vs_stage' "
+                           "ORDER BY id DESC LIMIT 1").fetchone()
+    cmd = repo.conn.execute("SELECT type, payload FROM commands ORDER BY id DESC LIMIT 1").fetchone()
+    repo.close()
+    data = _json.loads(ev["data"])
+    assert data["declared_awake"] is True and data["reason"] == "bathroom" and data["kind"] == "watch_awake"
+    assert cmd["type"] == "declared_awake" and _json.loads(cmd["payload"])["reason"] == "bathroom"
+
+
+def test_an_unknown_reason_is_recorded_as_unexplained(auth_client):
+    import json as _json
+    from app.db import get_repo
+    auth_client.post("/night/awake", json={"reason": "dragons"})
+    repo = get_repo()
+    cmd = repo.conn.execute("SELECT payload FROM commands ORDER BY id DESC LIMIT 1").fetchone()
+    repo.close()
+    assert _json.loads(cmd["payload"])["reason"] == "unexplained"
+
+
+def test_the_watch_batch_reply_carries_the_alarm(auth_client):
+    out = auth_client.post("/watch/ingest", json={"samples": [{"hr": 60}]}).json()
+    assert "alarm" in out           # None when no daemon has published; the dict otherwise

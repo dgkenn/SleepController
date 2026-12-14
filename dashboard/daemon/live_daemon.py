@@ -2010,6 +2010,15 @@ class LiveDashboardDaemon:
                 elif t == "light_on":
                     self._light_off_until = None
                     self._start_light_dose("manual", minutes=p.get("minutes"), manual=True)
+                elif t == "declared_awake":
+                    # the Watch's "Why are you awake?" (POST /night/awake): count the awakening
+                    try:
+                        ok = self.cycle.controller.note_declared_awakening(
+                            self.client.now(), str(p.get("reason") or "unexplained"))
+                        self._log(f"night: awake ({p.get('reason')}) declared on the Watch"
+                                  + ("" if ok else " -- not asleep yet, not counted"))
+                    except Exception as exc:
+                        self._skip("declared awakening", exc)
                 elif t == "light_off":
                     self._stop_light_dose("manual", force=True)
                     # Latch past the orchestrator's post-wake window (window close + margin).

@@ -195,4 +195,38 @@ final class SleepMathTests: XCTestCase {
         XCTAssertFalse(AlarmWindow.morningLightOn(wokeAt: t0, now: t0.addingTimeInterval(50 * 60)))
         XCTAssertFalse(AlarmWindow.morningLightOn(wokeAt: nil, now: t0))
     }
+
+    // MARK: the Watch's one button
+
+    private func status(_ json: String) throws -> BedStatus {
+        try JSON.decoder.decode(BedStatus.self, from: Data(json.utf8))
+    }
+
+    private func at(_ h: Int, _ m: Int) -> Date {
+        Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: t0)!
+    }
+
+    func testTheBedButtonSnoozesTheAlarm() throws {
+        let s = try status(#"{"state":"wake_window","wake":{"wake_time":"07:36","window_min":30},"wake_alert":{"ringing":true}}"#)
+        XCTAssertEqual(BedButton.action(status: s, now: at(7, 40), wokeAt: nil, lightsOffAt: nil), .snooze)
+        // the lights rising before the alarm count too
+        let rising = try status(#"{"state":"wake_window","wake":{"wake_time":"07:36","window_min":30}}"#)
+        XCTAssertEqual(BedButton.action(status: rising, now: at(7, 15), wokeAt: nil, lightsOffAt: nil), .snooze)
+    }
+
+    func testTheBedButtonNeverEndsTheNight() throws {
+        let s = try status(#"{"state":"maintenance","wake":{"wake_time":"07:36","window_min":30}}"#)
+        XCTAssertEqual(BedButton.action(status: s, now: at(3, 10), wokeAt: nil, lightsOffAt: nil), .openNight)
+    }
+
+    func testTheBedButtonStartsTheNightAndTurnsTheMorningLightOff() throws {
+        let idle = try status(#"{"state":"idle"}"#)
+        XCTAssertEqual(BedButton.action(status: idle, now: at(22, 45), wokeAt: nil, lightsOffAt: nil), .goingToSleep)
+        XCTAssertEqual(BedButton.action(status: idle, now: at(14, 0), wokeAt: nil, lightsOffAt: nil), .openApp)
+        let woke = at(7, 30)
+        XCTAssertEqual(BedButton.action(status: idle, now: at(7, 40), wokeAt: woke, lightsOffAt: nil), .lightsOff)
+        XCTAssertEqual(BedButton.action(status: idle, now: at(7, 40), wokeAt: woke,
+                                        lightsOffAt: at(7, 35)), .openApp)
+        XCTAssertEqual(BedButton.action(status: nil, now: at(22, 0), wokeAt: nil, lightsOffAt: nil), .openApp)
+    }
 }
