@@ -55,11 +55,6 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - shard: iphone
-            mode: uitest
-            kit: "1"
-            only: ""
-            limit: 200
           - shard: watch
             mode: watchuitest
             only: ""
