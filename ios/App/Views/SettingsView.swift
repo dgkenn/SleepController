@@ -67,9 +67,11 @@ struct SettingsView: View {
                     }
                 }
                 HomeAndBedroomSection()
-                Section("Account") {
-                    LabeledContent("Signed in as", value: Store.shared.username ?? "—")
-                    Button("Sign out", role: .destructive) { model.logout() }
+                if Store.shared.token != nil {
+                    Section("Account") {
+                        LabeledContent("Signed in as", value: Store.shared.username ?? "—")
+                        Button("Sign out", role: .destructive) { model.logout() }
+                    }
                 }
             }
             .navigationTitle("Settings")

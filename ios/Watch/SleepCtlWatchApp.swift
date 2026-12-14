@@ -31,7 +31,7 @@ struct WatchHomeView: View {
             ScrollView {
                 VStack(spacing: 10) {
                     if !model.configured {
-                        Text("Open SleepCtl on your iPhone and sign in; it sends the settings here.")
+                        Text("Open SleepCtl on your iPhone once; it sends the settings here.")
                             .font(.footnote).multilineTextAlignment(.center)
                     }
                     if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {

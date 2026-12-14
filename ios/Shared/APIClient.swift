@@ -47,8 +47,9 @@ public final class APIClient: @unchecked Sendable {
     @discardableResult
     public func request(_ method: String, _ path: String, json: [String: Any]? = nil,
                         auth: Bool = true) async throws -> Data {
+        // The box needs no login by default (SLEEPCTL_NO_LOGIN), so a missing token is fine: it is
+        // sent only when there is one. A 401 means the box has the login switched on.
         let token = store.token
-        if auth && (token ?? "").isEmpty { throw APIError.notLoggedIn }
         let bases = orderedBases()
         if bases.isEmpty { throw APIError.unreachable("no address set") }
         var lastError = "no answer"

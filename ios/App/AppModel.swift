@@ -11,7 +11,8 @@ final class AppModel {
     var status: BedStatus? = Store.shared.lastStatus
     var error: String?
     var busy: String?
-    var loggedIn: Bool = !(Store.shared.token ?? "").isEmpty
+    /// True unless the box answered 401 (its login is switched on): then the sign-in screen shows.
+    var loggedIn: Bool = true
     var lastUpdated: Date? = Store.shared.lastStatusAt
 
     /// The day at a glance (GET /watch/today) and where you are: the Home card follows them.

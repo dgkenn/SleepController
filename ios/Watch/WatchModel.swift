@@ -12,7 +12,10 @@ final class WatchModel: NSObject, WCSessionDelegate {
     var status: BedStatus? = Store.shared.lastStatus
     var error: String?
     var busy = false
-    var configured: Bool { !(Store.shared.token ?? "").isEmpty }
+    /// Set up once the phone has sent its settings (the box needs no login by default).
+    var configured: Bool {
+        !(Store.shared.token ?? "").isEmpty || UserDefaults.standard.bool(forKey: "gotPhoneConfig")
+    }
     /// The day at a glance (GET /watch/today), cached so it still shows away or offline.
     var today: WatchToday? = WatchModel.cachedToday()
     var place: Place = .unknown
@@ -99,7 +102,10 @@ final class WatchModel: NSObject, WCSessionDelegate {
 
     private func apply(_ ctx: [String: Any]) {
         let s = Store.shared
-        if let l = ctx["localURL"] as? String, !l.isEmpty { s.localURL = l }
+        if let l = ctx["localURL"] as? String, !l.isEmpty {
+            s.localURL = l
+            UserDefaults.standard.set(true, forKey: "gotPhoneConfig")
+        }
         if let r = ctx["remoteURL"] as? String { s.remoteURL = r }
         if let t = ctx["token"] as? String { s.token = t.isEmpty ? nil : t }
         if let d = ctx["status"] as? Data, let st = try? JSON.decoder.decode(BedStatus.self, from: d) {
