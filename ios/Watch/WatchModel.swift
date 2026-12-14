@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import WatchConnectivity
+import WatchKit
 import WidgetKit
 
 /// The Watch's state. The phone sends the box's addresses and the sign-in token over
@@ -23,6 +24,73 @@ final class WatchModel: NSObject, WCSessionDelegate {
 
     private let api = APIClient.shared
     private var poll: Task<Void, Never>?
+
+    // +/- from buttons and the Digital Crown: batched, shown at once, confirmed against the box.
+    var batch = TapBatcher()
+    var optimisticLevel: Double?
+    private var optimisticAt: Date?
+    var dialNote: String?
+    var lastUpdated: Date?
+    private var sendTask: Task<Void, Never>?
+
+    var shownLevel: Double? {
+        guard let base = optimisticLevel ?? status?.headingLevel else { return nil }
+        return batch.previewLevel(from: base)
+    }
+
+    /// One step (+1 / -1). False (with a failure tap on the wrist) past what the bed takes at once.
+    @discardableResult
+    func tapDial(_ step: Int) -> Bool {
+        let base = optimisticLevel ?? status?.headingLevel ?? -40
+        guard batch.add(step, fromLevel: base, now: Date()) else {
+            let w = batch.waitS(now: Date())
+            dialNote = w > 0 ? "Max for now · \(w) s" : "At the end"
+            WKInterfaceDevice.current().play(.failure)
+            return false
+        }
+        dialNote = nil
+        sendTask?.cancel()
+        sendTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.sendBatch()
+        }
+        return true
+    }
+
+    private func sendBatch() async {
+        let base = optimisticLevel ?? status?.headingLevel ?? -40
+        let (steps, deltaF) = batch.take(fromLevel: base, now: Date())
+        guard steps != 0, abs(deltaF) > 0.01 else { return }
+        optimisticLevel = max(-100, min(100, base + Double(steps) * 10))
+        optimisticAt = Date()
+        busy = true
+        defer { busy = false }
+        do {
+            try await api.nudge(deltaF: max(-20, min(20, deltaF)))
+            error = nil
+            WKInterfaceDevice.current().play(.success)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await refresh()
+        } catch {
+            optimisticLevel = nil
+            optimisticAt = nil
+            self.error = error.localizedDescription
+            WKInterfaceDevice.current().play(.failure)
+        }
+    }
+
+    private func confirmOptimistic(_ s: BedStatus) {
+        guard let want = optimisticLevel, let at = optimisticAt else { return }
+        if let h = s.headingLevel, abs(h - want) <= 5 {
+            optimisticLevel = nil
+            optimisticAt = nil
+        } else if Date().timeIntervalSince(at) > 12 {
+            optimisticLevel = nil
+            optimisticAt = nil
+            dialNote = "The bed didn't take it"
+        }
+    }
 
     func activate() {
         guard WCSession.isSupported() else { return }
@@ -56,8 +124,11 @@ final class WatchModel: NSObject, WCSessionDelegate {
             }
         }
         do {
-            status = try await api.status()
+            let st = try await api.status()
+            status = st
+            lastUpdated = Date()
             error = nil
+            confirmOptimistic(st)
         } catch {
             // away with no remote access is normal: say so once, quietly
             self.error = place == .away ? nil : error.localizedDescription

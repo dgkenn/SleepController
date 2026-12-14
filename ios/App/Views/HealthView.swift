@@ -44,6 +44,7 @@ struct HealthView: View {
                 .disabled(working)
             }
         }
+        .nightBackground()
         .navigationTitle("Health")
     }
 }

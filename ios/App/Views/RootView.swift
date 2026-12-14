@@ -5,14 +5,15 @@ struct RootView: View {
 
     var body: some View {
         if model.loggedIn {
+            // Five tabs: a sixth hides Settings under "More". The web dashboard is in Sleep.
             TabView {
                 HomeView().tabItem { Label("Home", systemImage: "bed.double.fill") }
-                TonightView().tabItem { Label("Tonight", systemImage: "moon.fill") }
+                TonightView().tabItem { Label("Tonight", systemImage: "moon.stars.fill") }
+                ReportsView().tabItem { Label("Sleep", systemImage: "chart.bar.fill") }
                 TodayView().tabItem { Label("Today", systemImage: "sun.horizon.fill") }
-                ReportsView().tabItem { Label("Reports", systemImage: "chart.bar.fill") }
-                DashboardView().tabItem { Label("Dashboard", systemImage: "chart.xyaxis.line") }
                 SettingsView().tabItem { Label("Settings", systemImage: "gearshape.fill") }
             }
+            .tint(Theme.moon)
             .task { await model.refresh() }
         } else {
             LoginView()

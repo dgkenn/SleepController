@@ -79,20 +79,45 @@ struct WatchSnooze: View {
 
 struct WatchDial: View {
     @Environment(WatchModel.self) private var model
+    @State private var crown = 0.0
+    @FocusState private var focused: Bool
+
     var body: some View {
         let s = model.status
         let on = s?.powerOn ?? true
-        let canChange = on && (s?.mode ?? "auto") != "view" && !model.busy
+        let canChange = on && (s?.mode ?? "auto") != "view"
+        let pending = model.batch.pending
         VStack(spacing: 4) {
             HStack {
-                Button { Task { await model.dialStep(-1) } } label: { Image(systemName: "minus") }
+                Button { step(-1) } label: { Image(systemName: "minus") }
+                    .tint(.cyan)
                     .disabled(!canChange)
-                Text(on ? dialText(s?.headingLevel) : "Off")
+                Text(on ? dialText(model.shownLevel) : "Off")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .foregroundStyle(pending == 0 ? Color.white : (pending > 0 ? .orange : .cyan))
                     .frame(minWidth: 70)
-                Button { Task { await model.dialStep(1) } } label: { Image(systemName: "plus") }
+                    .focusable(canChange)
+                    .focused($focused)
+                    .digitalCrownRotation($crown, from: -1000, through: 1000, by: 1, sensitivity: .low,
+                                          isContinuous: false, isHapticFeedbackEnabled: true)
+                    .onChange(of: crown) { old, new in
+                        let d = Int(new.rounded()) - Int(old.rounded())
+                        if d != 0 { step(d) }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(focused ? Color.green : Color.clear, lineWidth: 1.5))
+                Button { step(1) } label: { Image(systemName: "plus") }
+                    .tint(.orange)
                     .disabled(!canChange)
+            }
+            if let n = model.dialNote {
+                Text(n).font(.caption2).foregroundStyle(.orange)
+            } else if pending != 0 {
+                Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if canChange && !focused {
+                Text("Tap the number, then turn the Crown").font(.system(size: 10)).foregroundStyle(.secondary)
             }
             if let b = s?.bedNow, on {
                 Text("now \(dialText(b.nowLevel)) · \(b.trend ?? "")")
@@ -104,7 +129,21 @@ struct WatchDial: View {
             if let w = s?.wake?.wakeTime {
                 Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
             }
+            TimelineView(.periodic(from: .now, by: 30)) { tl in
+                if let t = model.lastUpdated, tl.date.timeIntervalSince(t) > 90 {
+                    Text("Last update \(Int(tl.date.timeIntervalSince(t) / 60)) min ago")
+                        .font(.system(size: 10)).foregroundStyle(.orange)
+                }
+            }
         }
+    }
+
+    private func step(_ d: Int) {
+        let unit = d > 0 ? 1 : -1
+        for _ in 0..<abs(d) {
+            guard model.tapDial(unit) else { return }
+        }
+        WKInterfaceDevice.current().play(.click)
     }
 
     private func dialText(_ level: Double?) -> String {

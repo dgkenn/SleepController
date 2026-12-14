@@ -18,8 +18,8 @@ echo "::notice::$(xcodebuild -version | tr "\n" " ")"
 
 command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
 for t in App Watch; do
-  sips -z 1024 1024 ../dashboard/web/public/icon-512.png \
-    --out "$t/Assets.xcassets/AppIcon.appiconset/icon-1024.png" >/dev/null
+  # the app's logo (ios/Branding/make_icon.py draws it: 1024 px, RGB, no alpha)
+  cp Branding/AppIcon.png "$t/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
 done
 xcodegen generate --spec project.yml || { echo "::error::xcodegen failed"; exit 1; }
 

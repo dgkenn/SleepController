@@ -47,12 +47,14 @@ struct DayCard: View {
 
     @ViewBuilder private func morning(_ t: WatchToday?) -> some View {
         if let r = t?.readiness, let call = r.call {
-            HStack(alignment: .firstTextBaseline) {
-                Text(call).font(.title2.bold())
-                    .foregroundStyle(call == "Easy day" ? Color.orange : call == "Ready" ? Color.green : Color.primary)
-                if let s = r.score { Text("\(Int(s))").font(.title3.monospacedDigit()).foregroundStyle(.secondary) }
+            HStack(spacing: 14) {
+                if let s = r.score { ReadinessRing(score: s, call: call) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(call).font(.title2.bold())
+                        .foregroundStyle(call == "Easy day" ? Color.orange : call == "Ready" ? Theme.good : Color.primary)
+                    if let a = r.advice { Text(a.prefix(1).uppercased() + a.dropFirst()).font(.subheadline) }
+                }
             }
-            if let a = r.advice { Text(a.prefix(1).uppercased() + a.dropFirst()).font(.subheadline) }
             if let why = r.reasons, !why.isEmpty {
                 Text(why.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)
             }

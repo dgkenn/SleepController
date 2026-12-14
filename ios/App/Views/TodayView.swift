@@ -80,6 +80,7 @@ struct TodayView: View {
                 }
                 Section { NavigationLink("Apple Health sync") { HealthView() } }
             }
+            .nightBackground()
             .navigationTitle("Today")
             .task { clock = try? await APIClient.shared.bodyClock() }
         }
@@ -150,6 +151,7 @@ struct TravelView: View {
                 }
             }
         }
+        .nightBackground()
         .navigationTitle("Travel")
         .task { plan = try? await APIClient.shared.activeShiftPlan() }
     }

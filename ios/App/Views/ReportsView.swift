@@ -9,6 +9,7 @@ struct ReportsView: View {
     @State private var week: WeeklyReview?
     @State private var started: String?
     @State private var error: String?
+    @State private var showDashboard = false
 
     private struct Bar: Identifiable {
         let id = UUID()
@@ -34,6 +35,7 @@ struct ReportsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let e = error { ErrorBanner(text: e) }
+                    TrendTiles(trends: Trends.weekOverWeek(nights))
                     if let w = week, (w.nights ?? 0) > 0 {
                         Card {
                             SectionLabel(text: "This week")
@@ -63,8 +65,8 @@ struct ReportsView: View {
                             BarMark(x: .value("Night", b.day), y: .value("Hours", b.hours))
                                 .foregroundStyle(by: .value("Stage", b.kind))
                         }
-                        .chartForegroundStyleScale(["Deep": Color.indigo, "REM": Color.teal,
-                                                    "Light": Color(white: 0.45)])
+                        .chartForegroundStyleScale(["Deep": Color(red: 0.30, green: 0.30, blue: 0.85),
+                                                    "REM": Theme.cool, "Light": Theme.mid.opacity(0.55)])
                         .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
                         .frame(height: 200)
                         if let avg = average(\.totalSleepMin) {
@@ -83,6 +85,22 @@ struct ReportsView: View {
                         .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
                         .frame(height: 140)
                     }
+                    SleepWindowCard()
+                    if !nights.isEmpty {
+                        Card {
+                            SectionLabel(text: "Nights")
+                            let list = Array(nights.reversed().prefix(14))
+                            ForEach(list) { n in
+                                NavigationLink {
+                                    NightDetailView(night: n)
+                                } label: {
+                                    NightRow(night: n)
+                                }
+                                .buttonStyle(.plain)
+                                if n.id != list.last?.id { Divider().opacity(0.3) }
+                            }
+                        }
+                    }
                     Card {
                         SectionLabel(text: "What changes your nights")
                         let found = (report?.factors ?? []).compactMap(\.headline)
@@ -96,7 +114,16 @@ struct ReportsView: View {
                 }
                 .padding()
             }
-            .navigationTitle("Reports")
+            .nightBackground()
+            .navigationTitle("Sleep")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showDashboard = true } label: {
+                        Label("Full dashboard", systemImage: "chart.xyaxis.line")
+                    }
+                }
+            }
+            .sheet(isPresented: $showDashboard) { DashboardView() }
             .refreshable { await load() }
             .task { await load() }
         }
@@ -116,5 +143,63 @@ struct ReportsView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+
+/// This week against last week: sleep, efficiency, HRV, wake-ups.
+struct TrendTiles: View {
+    let trends: [Trend]
+    var body: some View {
+        if !trends.isEmpty {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach(trends) { t in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(t.label.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        Text(String(format: t.format, t.now)).font(.title3.bold().monospacedDigit())
+                        if let d = t.delta, let b = t.before {
+                            HStack(spacing: 3) {
+                                Image(systemName: d >= 0 ? "arrow.up.right" : "arrow.down.right")
+                                Text("from " + String(format: t.format, b))
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(t.better == nil ? Color.secondary : (t.better! ? Theme.good : Color.orange))
+                        } else {
+                            Text("this week").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.card.opacity(0.92), in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.cardStroke))
+                }
+            }
+        }
+    }
+}
+
+/// One night in the list.
+struct NightRow: View {
+    let night: NightBrief
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(day).font(.subheadline.weight(.medium))
+                Text([night.deepMin.map { "deep \(Int($0)) min" }, night.wakeEvents.map { "\(Int($0)) wake-ups" }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(night.totalSleepMin.map { String(format: "%.1f h", $0 / 60) } ?? "--")
+                .font(.headline.monospacedDigit())
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private var day: String {
+        guard let d = night.date, let date = Hypnogram.date(d + "T12:00:00") else { return night.date ?? "" }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
 }

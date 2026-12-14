@@ -80,6 +80,7 @@ struct TonightView: View {
                         set: { on in Task { await model.setPower(on) } }))
                 }
             }
+            .nightBackground()
             .navigationTitle("Tonight")
             .onAppear(perform: loadFromStatus)
         }

@@ -1,0 +1,180 @@
+import XCTest
+
+final class SleepMathTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    // MARK: taps
+
+    func testTwoQuickStepsBatchIntoOne() {
+        var b = TapBatcher()
+        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
+        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0.addingTimeInterval(0.3)))
+        XCTAssertEqual(b.pending, 2)
+        XCTAssertEqual(b.previewLevel(from: -44), -24)
+        let sent = b.take(fromLevel: -44, now: t0.addingTimeInterval(0.8))
+        XCTAssertEqual(sent.steps, 2)
+        XCTAssertGreaterThan(sent.deltaF, 3.5)
+        XCTAssertEqual(b.pending, 0)
+    }
+
+    func testAStepThatWouldCrossTheBoxGuardIsRefusedNotDropped() {
+        var b = TapBatcher()
+        // around 71 °F a step is ~2.2 °F: three fit in the box's 7 °F / 30 s, a fourth doesn't
+        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
+        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
+        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
+        XCTAssertFalse(b.add(1, fromLevel: -44, now: t0))
+        XCTAssertEqual(b.pending, 3)
+        _ = b.take(fromLevel: -44, now: t0)
+        XCTAssertFalse(b.add(1, fromLevel: -14, now: t0.addingTimeInterval(5)))
+        XCTAssertGreaterThan(b.waitS(now: t0.addingTimeInterval(5)), 0)
+        // a minute later the window is clear again
+        XCTAssertTrue(b.add(1, fromLevel: -14, now: t0.addingTimeInterval(61)))
+        XCTAssertEqual(b.waitS(now: t0.addingTimeInterval(61)), 0)
+    }
+
+    func testOppositeTapsCancel() {
+        var b = TapBatcher()
+        b.add(1, fromLevel: 0, now: t0)
+        b.add(-1, fromLevel: 0, now: t0)
+        XCTAssertEqual(b.pending, 0)
+        XCTAssertEqual(b.take(fromLevel: 0, now: t0).steps, 0)
+        XCTAssertTrue(b.sent.isEmpty)
+    }
+
+    func testNoStepsPastTheEndsOfTheDial() {
+        var b = TapBatcher()
+        XCTAssertFalse(b.add(1, fromLevel: 100, now: t0))
+        XCTAssertFalse(b.add(-1, fromLevel: -100, now: t0))
+    }
+
+    // MARK: hypnogram
+
+    func testSamplesBecomeStageSegments() {
+        let s: [NightSample] = [
+            NightSample(ts: "2026-12-13T23:00:00", stage: "awake"),
+            NightSample(ts: "2026-12-13T23:05:00", stage: "light"),
+            NightSample(ts: "2026-12-13T23:10:00", stage: "light"),
+            NightSample(ts: "2026-12-13T23:15:00", stage: "deep"),
+            NightSample(ts: "2026-12-13T23:20:00.123456", stage: "deep"),
+            NightSample(ts: "2026-12-13T23:25:00", stage: "unknown"),
+            NightSample(ts: "2026-12-13T23:30:00", stage: "rem"),
+            NightSample(ts: "2026-12-13T23:35:00", stage: "rem"),
+        ]
+        let segs = Hypnogram.segments(s)
+        XCTAssertEqual(segs.map(\.stage), [.awake, .light, .deep, .rem])
+        XCTAssertEqual(segs[1].minutes, 10, accuracy: 0.01)          // 23:05 -> 23:15
+        let t = Hypnogram.totals(segs)
+        XCTAssertEqual(t[.rem] ?? 0, 5, accuracy: 0.01)
+    }
+
+    func testAGapInTheDataEndsASegment() {
+        let s: [NightSample] = [
+            NightSample(ts: "2026-12-14T01:00:00", stage: "light"),
+            NightSample(ts: "2026-12-14T01:05:00", stage: "light"),
+            NightSample(ts: "2026-12-14T02:05:00", stage: "light"),
+            NightSample(ts: "2026-12-14T02:10:00", stage: "light"),
+        ]
+        let segs = Hypnogram.segments(s)
+        XCTAssertEqual(segs.count, 2)
+        XCTAssertEqual(Hypnogram.totals(segs)[.light] ?? 0, 10, accuracy: 0.01)
+    }
+
+    func testSamplesDecodeFromTheBox() throws {
+        let json = """
+        [{"ts":"2026-12-13T23:00:00","stage":"light","heart_rate":58.0,"hrv":null,
+          "bed_temp_f":80.1,"room_temp_f":66.0}]
+        """
+        let v = try JSON.decoder.decode([NightSample].self, from: Data(json.utf8))
+        XCTAssertEqual(v.first?.heartRate, 58)
+        XCTAssertNil(v.first?.hrv)
+        XCTAssertNotNil(Hypnogram.date(v.first?.ts))
+    }
+
+    // MARK: trends
+
+    private func night(_ d: String, sleep: Double, eff: Double, wake: Double) -> NightBrief {
+        var n = NightBrief()
+        n.date = d
+        n.totalSleepMin = sleep
+        n.sleepEfficiency = eff
+        n.wakeEvents = wake
+        return n
+    }
+
+    func testWeekOverWeek() {
+        var ns: [NightBrief] = []
+        for i in 1...7 { ns.append(night(String(format: "2026-12-%02d", i), sleep: 360, eff: 0.80, wake: 4)) }
+        for i in 8...14 { ns.append(night(String(format: "2026-12-%02d", i), sleep: 420, eff: 0.90, wake: 2)) }
+        let t = Trends.weekOverWeek(ns.shuffled())
+        let sleep = t.first { $0.label == "Sleep" }
+        XCTAssertEqual(sleep?.now ?? 0, 7, accuracy: 0.001)
+        XCTAssertEqual(sleep?.before ?? 0, 6, accuracy: 0.001)
+        XCTAssertEqual(sleep?.better, true)
+        XCTAssertEqual(t.first { $0.label == "Efficiency" }?.now ?? 0, 90, accuracy: 0.001)
+        XCTAssertEqual(t.first { $0.label == "Wake-ups" }?.better, true)       // fewer is better
+        XCTAssertNil(t.first { $0.label == "HRV" })                           // no data, no tile
+    }
+
+    func testOneWeekOnlyHasNoComparison() {
+        let ns = (1...5).map { night(String(format: "2026-12-%02d", $0), sleep: 400, eff: 0.85, wake: 3) }
+        let t = Trends.weekOverWeek(ns)
+        XCTAssertNil(t.first?.before)
+        XCTAssertNil(t.first?.better)
+    }
+
+    // MARK: evening
+
+    func testWindDownTicksWhatTheBoxCanSee() throws {
+        let json = """
+        {"caffeine_cutoff":"14:00","caffeine_last":"16:30",
+         "room":{"temp_f":67,"humidity":40,"co2_ppm":1200},
+         "tonight":{"in_bed_by":"23:00","lights_down_by":"22:00"}}
+        """
+        let today = try JSON.decoder.decode(WatchToday.self, from: Data(json.utf8))
+        let items = WindDown.items(today: today, alarmSet: true, now: t0)
+        XCTAssertEqual(items.first { $0.id == "caffeine" }?.auto, false)
+        XCTAssertEqual(items.first { $0.id == "alarm" }?.auto, true)
+        XCTAssertEqual(items.first { $0.id == "air" }?.auto, false)
+        XCTAssertNil(items.first { $0.id == "lights" }?.auto)
+        XCTAssertEqual(items.first { $0.id == "lights" }?.title, "Lights down by 22:00")
+    }
+
+    func testWindDownWithoutData() {
+        let items = WindDown.items(today: nil, alarmSet: false, now: t0)
+        XCTAssertEqual(items.first { $0.id == "caffeine" }?.auto, true)
+        XCTAssertNil(items.first { $0.id == "air" })
+    }
+
+    // MARK: alarm
+
+    func testSleepOpportunity() {
+        XCTAssertEqual(SleepWindow.opportunityMin(alarm: t0.addingTimeInterval(8 * 3600 + 600), now: t0), 490)
+        XCTAssertNil(SleepWindow.opportunityMin(alarm: t0.addingTimeInterval(-60), now: t0))
+        XCTAssertNil(SleepWindow.opportunityMin(alarm: nil, now: t0))
+    }
+
+    // MARK: coach + alerts decoding
+
+    func testSleepWindowAdviceDecodes() throws {
+        let json = """
+        {"direction":"compress","recommended_tib_min":450,"change_min":-15,
+         "rationale":"Efficiency 78% over 9 nights","confidence":0.7,"safety_notes":[],
+         "eligible_nights":9,"tips":["Get up if awake 20 min"],"advisory_only":true}
+        """
+        let a = try JSON.decoder.decode(SleepWindowAdvice.self, from: Data(json.utf8))
+        XCTAssertEqual(a.direction, "compress")
+        XCTAssertEqual(a.recommendedTibMin, 450)
+        XCTAssertEqual(a.confidence, "70%")
+        XCTAssertEqual(a.tips?.count, 1)
+    }
+
+    func testAlertsDecode() throws {
+        let json = """
+        {"title":"Bed alert: water reservoir empty","body":"Refill and prime.","code":"reservoir_empty"}
+        """
+        let a = try JSON.decoder.decode(BedAlert.self, from: Data(json.utf8))
+        XCTAssertEqual(a.key, "reservoir_empty")
+        XCTAssertEqual(a.text, "Bed alert: water reservoir empty: Refill and prime.")
+    }
+}

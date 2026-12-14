@@ -68,6 +68,13 @@ struct SettingsView: View {
                     }
                 }
                 HomeAndBedroomSection()
+                Section {
+                    NavigationLink("Full dashboard (web)") { DashboardView() }
+                    Button("Show the setup checklist again") {
+                        UserDefaults.standard.set(false, forKey: "setup.hidden")
+                    }
+                }
+                AboutSection()
                 if Store.shared.token != nil {
                     Section("Account") {
                         LabeledContent("Signed in as", value: Store.shared.username ?? "—")
@@ -75,6 +82,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .nightBackground()
             .navigationTitle("Settings")
             .task { nudges = try? await APIClient.shared.nudges() }
         }
@@ -130,6 +138,51 @@ struct EightSleepSection: View {
             }
         } header: { Text("Eight Sleep (backup control)") } footer: {
             Text("Used only when the bed's computer can't be reached. Your password goes straight to Eight Sleep and isn't saved.")
+        }
+    }
+}
+
+
+/// Version, build and what the app can see of the bed's computer: the report to paste into a
+/// chat when something is off.
+struct AboutSection: View {
+    @Environment(AppModel.self) private var model
+
+    private var version: String {
+        let i = Bundle.main.infoDictionary
+        return "\(i?["CFBundleShortVersionString"] as? String ?? "?") (\(i?["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    private var report: String {
+        let s = model.status
+        let lines: [String] = [
+            "SleepCtl \(version)",
+            "box: " + (model.boxUnreachable ? "unreachable" : "reachable") + ", place \(model.place.rawValue)",
+            "last good address: \(Store.shared.lastGoodURL ?? "none")",
+            "last update: \(model.lastUpdated.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
+            "state \(s?.state ?? "-"), mode \(s?.mode ?? "-"), power \(s?.powerOn.map { "\($0)" } ?? "-")",
+            "heading \(s?.headingLevel.map { "\(Int($0))" } ?? "-"), now \(s?.bedNow?.nowLevel.map { "\(Int($0))" } ?? "-")",
+            "alarm \(s?.wake?.wakeTime ?? "none"), daemon alive \(s?.daemonAlive.map { "\($0)" } ?? "-"), stale \(s?.stale.map { "\($0)" } ?? "-")",
+            "hold until \(model.holdUntil.map { ISO8601DateFormatter().string(from: $0) } ?? "none")",
+            "alerts: \(model.alerts.map(\.text).joined(separator: "; "))",
+            "health last sync: \(HealthSync.shared.lastSync.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
+            "last error: \(model.error ?? model.dialNote ?? "none")",
+        ]
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("Version", value: version)
+            LabeledContent("Bed computer", value: model.boxUnreachable ? "can't reach" : "connected")
+            if let t = model.lastUpdated {
+                LabeledContent("Last update") { Text(t, style: .relative) }
+            }
+            ShareLink(item: report) {
+                Label("Share diagnostics", systemImage: "square.and.arrow.up")
+            }
+        } header: { Text("About") } footer: {
+            Text("Diagnostics contain no passwords or tokens: paste them into a chat when something is off.")
         }
     }
 }

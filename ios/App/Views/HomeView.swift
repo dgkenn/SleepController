@@ -4,36 +4,67 @@ import SwiftUI
 /// and the one button that matters right now (Snooze / I'm awake / Help me fall asleep).
 struct HomeView: View {
     @Environment(AppModel.self) private var model
+    @State private var showFull = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if model.boxUnreachable {
-                        OfflineCard()
-                    } else if let e = model.error { ErrorBanner(text: e) }
-                    if let alert = model.status?.wakeAlert,
-                       alert.ringing == true || alert.snoozedUntil != nil {
-                        SnoozeCard(alert: alert)
-                    } else {
-                        DayCard()
-                    }
-                    DialCard()
-                    AlarmCard()
-                    SessionCard()
-                }
-                .padding(16)
-            }
-            .background(Color.black)
-            .navigationTitle(Fmt.stateText(model.status))
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if let t = model.lastUpdated {
-                        Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary)
-                    }
+            TimelineView(.periodic(from: .now, by: 60)) { tl in
+                let phase = DayContext.phase(now: tl.date,
+                                             sessionRunning: model.status?.isSessionRunning ?? false,
+                                             today: model.today)
+                let ringing = model.status?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
+                if phase == .night && !showFull && !ringing && !model.boxUnreachable {
+                    NightHomeView(showFull: $showFull)
+                } else {
+                    content(phase)
                 }
             }
-            .refreshable { await model.refresh() }
+            .onChange(of: model.status?.isSessionRunning ?? false) { _, running in
+                if running { showFull = false }
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ phase: DayPhase) -> some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                AlertsBanner()
+                if model.boxUnreachable {
+                    OfflineCard()
+                } else if let e = model.error { ErrorBanner(text: e) }
+                if let alert = model.status?.wakeAlert,
+                   alert.ringing == true || alert.snoozedUntil != nil {
+                    SnoozeCard(alert: alert)
+                }
+                SetupChecklist()
+                if phase == .morning {
+                    CheckinCard()
+                    DayCard()
+                    LastNightCard()
+                } else if phase == .evening || phase == .bedtime {
+                    DayCard()
+                    WindDownCard()
+                } else {
+                    DayCard()
+                }
+                DialCard()
+                AlarmCard()
+                SessionCard()
+                if phase == .night {
+                    Button("Back to night mode") { showFull = false }
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+        }
+        .nightBackground()
+        .navigationTitle(Fmt.stateText(model.status))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { ConnectionPill() }
+        }
+        .refreshable {
+            await model.refresh()
+            await model.refreshDay(force: true)
         }
     }
 }
@@ -42,6 +73,7 @@ struct HomeView: View {
 /// opens the Eight Sleep app, and (once you sign in to Eight Sleep in Settings) steers the bed
 /// directly through Eight Sleep's cloud.
 struct OfflineCard: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @State private var eight = EightModel.shared
 
@@ -56,6 +88,20 @@ struct OfflineCard: View {
             } else {
                 Text("Sign in to Eight Sleep in Settings to change the bed's temperature from here.")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            if model.place != .away {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("At home? The usual cause is the phone not being allowed on the home network, or not being on your Wi-Fi.")
+                        .font(.footnote)
+                    Button {
+                        if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
+                    } label: {
+                        Label("Check Local Network access for SleepCtl", systemImage: "network")
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .padding(10)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
             }
             Button {
                 openURL(URL(string: "eightsleep://")!) { ok in
@@ -147,27 +193,50 @@ struct DialCard: View {
     var body: some View {
         let s = model.status
         let on = s?.powerOn ?? true
-        let canChange = on && (s?.mode ?? "auto") != "view" && model.busy == nil
-        let heading = s?.headingLevel
+        let canChange = on && (s?.mode ?? "auto") != "view"
+        let shown = model.shownLevel
+        let pending = model.batch.pending
         Card {
-            SectionLabel(text: "Bed")
-            HStack(alignment: .center) {
-                DialButton(symbol: "minus", enabled: canChange) {
-                    Task { await model.dialStep(-1) }
-                }
+            HStack {
+                SectionLabel(text: "Bed")
                 Spacer()
+                if model.sending || pending != 0 {
+                    Label(pending != 0 ? String(format: "%+d pending", pending) : "Sending…",
+                          systemImage: "arrow.up.arrow.down")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            ZStack {
+                ThermalArc(level: on ? shown : nil, nowLevel: on ? s?.bedNow?.nowLevel : nil)
+                    .frame(width: 210, height: 210)
                 VStack(spacing: 2) {
-                    Text(on ? Fmt.dial(level: heading) : "Off")
-                        .font(.system(size: 64, weight: .bold, design: .rounded))
+                    Text(on ? Fmt.dial(level: shown) : "Off")
+                        .font(.system(size: 56, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    Text(on ? "\(Fmt.f(heading.map { Dial.fahrenheit(level: $0) })) water" : " ")
+                        .foregroundStyle(pending != 0 || model.optimisticLevel != nil
+                                         ? Theme.thermal(level: shown ?? 0) : .primary)
+                        .animation(.snappy, value: shown)
+                    Text(on ? "\(Fmt.f(shown.map { Dial.fahrenheit(level: $0) })) water" : " ")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Spacer()
-                DialButton(symbol: "plus", enabled: canChange) {
-                    Task { await model.dialStep(1) }
-                }
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Bed temperature")
+            .accessibilityValue(on ? "dial \(Fmt.dial(level: shown))" : "off")
+            .accessibilityAdjustableAction { dir in
+                guard canChange else { return }
+                model.tapDial(dir == .increment ? 1 : -1)
+            }
+            HStack(spacing: 14) {
+                DialButton(symbol: "minus", enabled: canChange, tint: Theme.cool) { model.tapDial(-1) }
+                DialButton(symbol: "plus", enabled: canChange, tint: Theme.warm) { model.tapDial(1) }
+            }
+            .sensoryFeedback(.selection, trigger: pending)
+            .sensoryFeedback(.error, trigger: model.dialRefusals)
+            if let n = model.dialNote {
+                Text(n).font(.caption).foregroundStyle(.orange)
             }
             if on, let b = s?.bedNow {
                 HStack(spacing: 10) {
@@ -181,16 +250,13 @@ struct DialCard: View {
                     MiniStat(title: "Heading to", value: Fmt.dial(level: b.headingLevel),
                              sub: [Fmt.f(b.headingF), b.trend.map { trendWord($0) }]
                                 .compactMap { $0 }.joined(separator: " · "),
-                             tint: b.trend == "warming" ? .orange : b.trend == "cooling" ? .cyan : .primary)
+                             tint: b.trend == "warming" ? Theme.warm : b.trend == "cooling" ? Theme.cool : .primary)
                 }
             }
             if let r = s?.room, let f = r.f {
                 Text(roomLine(r, f)).font(.caption).foregroundStyle(.secondary)
             }
-            if s?.mode == "auto" && (s?.isSessionRunning ?? false) {
-                Text("A change holds for an hour, then Autopilot takes over again (and learns from it).")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
+            HoldLine()
         }
     }
 
@@ -210,16 +276,83 @@ struct DialCard: View {
     }
 }
 
+/// "Your setting holds until 11:04 pm, then Autopilot" while an app change is being held.
+struct HoldLine: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { tl in
+            if (model.status?.mode ?? "auto") == "auto", let until = model.holdUntil, until > tl.date {
+                Label("Your setting holds until \(until.formatted(date: .omitted, time: .shortened)), then Autopilot takes over (and learns from it).",
+                      systemImage: "hand.raised.fill")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if model.status?.mode == "manual" {
+                Label("Manual: the bed stays where you set it.", systemImage: "slider.horizontal.3")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// The dial as an arc, cool to warm, with a dot where the bed is heading and a tick where it is now.
+struct ThermalArc: View {
+    let level: Double?
+    let nowLevel: Double?
+    private let sweep = 270.0
+
+    var body: some View {
+        GeometryReader { g in
+            let size = min(g.size.width, g.size.height)
+            let r = size / 2 - 10
+            let c = CGPoint(x: g.size.width / 2, y: g.size.height / 2)
+            ZStack {
+                Circle()
+                    .trim(from: 0, to: sweep / 360)
+                    .stroke(Color.white.opacity(0.08), style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                if let level {
+                    Circle()
+                        .trim(from: 0, to: fraction(level) * sweep / 360)
+                        .stroke(Theme.thermalGradient, style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                        .rotationEffect(.degrees(135))
+                        .animation(.snappy, value: level)
+                    Circle()
+                        .fill(Theme.thermal(level: level))
+                        .overlay(Circle().stroke(Color.white, lineWidth: 3))
+                        .frame(width: 24, height: 24)
+                        .position(point(level, r, c))
+                        .animation(.snappy, value: level)
+                }
+                if let n = nowLevel {
+                    Capsule().fill(Color.white.opacity(0.85))
+                        .frame(width: 4, height: 18)
+                        .rotationEffect(.degrees(angle(n) + 90))
+                        .position(point(n, r, c))
+                }
+            }
+            .frame(width: size, height: size)
+        }
+    }
+
+    private func fraction(_ level: Double) -> Double { max(0, min(1, (level + 100) / 200)) }
+    private func angle(_ level: Double) -> Double { 135 + fraction(level) * sweep }
+    private func point(_ level: Double, _ r: CGFloat, _ c: CGPoint) -> CGPoint {
+        let a = angle(level) * .pi / 180
+        return CGPoint(x: c.x + r * CGFloat(cos(a)), y: c.y + r * CGFloat(sin(a)))
+    }
+}
+
 struct DialButton: View {
     let symbol: String
     let enabled: Bool
+    var tint: Color = .white
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.title.weight(.semibold))
-                .frame(width: 64, height: 64)
-                .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 18))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, minHeight: 60)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -241,28 +374,7 @@ struct MiniStat: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
-        .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 14))
-    }
-}
-
-struct AlarmCard: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        let w = model.status?.wake
-        Card {
-            SectionLabel(text: "Alarm")
-            HStack(alignment: .firstTextBaseline) {
-                Text(Fmt.clock(w?.wakeTime)).font(.title.weight(.semibold))
-                Spacer()
-                if let win = w?.windowMin, win > 0 {
-                    Text("smart window \(win) min").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let p = w?.vibrationPower {
-                Text(p == 0 ? "No vibration (warm-up only)" : "Vibration \(p)%")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
