@@ -36,11 +36,11 @@ def token(path: str, kid: str, iss: str) -> str:
     return (msg + b"." + b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))).decode()
 
 
-def get(tok: str, path: str):
+def get(tok: str, path: str, method: str = "GET"):
     """GET with curl (the Mac's own certificate store; Python's may have none). The token goes
     in through stdin, never on the command line."""
     cfg = f'header = "Authorization: Bearer {tok}"\n'
-    r = subprocess.run(["curl", "-sS", "-g", "--max-time", "30", "--config", "-", "-o", "-",
+    r = subprocess.run(["curl", "-sS", "-g", "-X", method, "--max-time", "30", "--config", "-", "-o", "-",
                         "-w", "\n%{http_code}", "https://api.appstoreconnect.apple.com" + path],
                        input=cfg.encode(), capture_output=True)
     out = r.stdout.decode(errors="replace")
@@ -71,6 +71,27 @@ def fingerprints(path: str, kid: str, iss: str) -> None:
           f"{iss.upper() == kid}")
     print(f"::notice::team id: {len(team)} chars, sha256 {h(team)}")
     print(f"::notice::private key: {'parsed' if pub else 'DID NOT PARSE'}, public key sha256 {h(pub) if pub else '-'}")
+
+
+def tidy_dev_certs(tok: str, keep: int = 1) -> None:
+    """Each CI run signs in from a fresh Mac and Xcode makes a new Apple Development certificate
+    ("Created via API"); its private key dies with the runner. They pile up until Apple refuses
+    ("maximum number of certificates"). Revoke all but the newest of those. Certificates made in
+    Xcode on a real Mac, and every distribution certificate, are left alone."""
+    code, body = get(tok, "/v1/certificates?limit=200&filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT"
+                          "&fields[certificates]=displayName,expirationDate,certificateType")
+    if code != 200:
+        print(f"::warning::could not list development certificates ({code})")
+        return
+    api = [c for c in body.get("data", [])
+           if "via API" in str(c.get("attributes", {}).get("displayName") or "")]
+    api.sort(key=lambda c: str(c["attributes"].get("expirationDate") or ""))
+    old = api[:-keep] if len(api) > keep else []
+    gone = 0
+    for c in old:
+        code, _ = get(tok, f"/v1/certificates/{c['id']}", method="DELETE")
+        gone += code in (200, 204)
+    print(f"::notice::development certificates from earlier CI runs: {len(api)}; revoked {gone}")
 
 
 def main() -> int:
@@ -108,6 +129,7 @@ def main() -> int:
             print(f"::notice::app record: \"{at.get('name')}\" bundle {at.get('bundleId')}")
     print(f"::notice::API key accepted; {len(ids)} app record(s); "
           f"com.dgkenn.homebase {'registered' if 'com.dgkenn.homebase' in ids else 'NOT registered yet'}")
+    tidy_dev_certs(tok)
     code, _ = get(tok, "/v1/certificates?limit=1")
     if code == 403:
         print("::error::The key can't manage certificates (403): cloud signing needs a Team Key "
