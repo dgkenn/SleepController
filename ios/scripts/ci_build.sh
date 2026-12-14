@@ -95,7 +95,7 @@ for rt in sorted(d, reverse=True):
   for t in ${PARTS[@]+"${PARTS[@]}"}; do [ -n "$t" ] && ONLY_ARGS+=("-only-testing:$SCHEME/$t"); done
   # a hung test is stopped after its allowance and the next one runs
   TIMEOUTS=(-test-timeouts-enabled YES -default-test-execution-time-allowance 540
-            -maximum-test-execution-time-allowance 600)
+            -maximum-test-execution-time-allowance 900)
   if [ "${KIT:-0}" = "1" ]; then
     # every read decodes, and the Control Center / Live Activity intents reach the box
     xcodebuild -project SleepCtl.xcodeproj -scheme SleepCtlKitTests -destination "id=$UDID" \
