@@ -47,8 +47,9 @@ public final class APIClient: @unchecked Sendable {
     @discardableResult
     public func request(_ method: String, _ path: String, json: [String: Any]? = nil,
                         auth: Bool = true) async throws -> Data {
+        // The box needs no login by default (SLEEPCTL_NO_LOGIN), so a missing token is fine: it is
+        // sent only when there is one. A 401 means the box has the login switched on.
         let token = store.token
-        if auth && (token ?? "").isEmpty { throw APIError.notLoggedIn }
         let bases = orderedBases()
         if bases.isEmpty { throw APIError.unreachable("no address set") }
         var lastError = "no answer"
@@ -138,6 +139,8 @@ public final class APIClient: @unchecked Sendable {
     public func wakeUp() async throws { try await request("POST", "/tonight/wake-up") }
     /// While it rings: stop the bed, the lights and the phone and keep sleeping (the night goes on).
     public func alarmOff() async throws { try await request("POST", "/tonight/alarm-off") }
+    /// Wake lights and the light-therapy lamp off now, and kept off for the rest of this wake-up.
+    public func lightsOff() async throws { try await request("POST", "/wake/light", json: ["on": false]) }
 
     public func snooze(minutes: Int? = nil) async throws {
         var body: [String: Any] = [:]

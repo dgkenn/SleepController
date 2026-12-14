@@ -31,13 +31,24 @@ struct WatchHomeView: View {
             ScrollView {
                 VStack(spacing: 10) {
                     if !model.configured {
-                        Text("Open SleepCtl on your iPhone and sign in; it sends the settings here.")
+                        Text("Open SleepCtl on your iPhone once; it sends the settings here.")
                             .font(.footnote).multilineTextAlignment(.center)
                     }
-                    if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {
-                        // the alarm owns the screen while it rings or is snoozed
-                        WatchAlarmScreen(alert: a)
+                    if model.alarmNear() {
+                        // the alarm owns the screen while it rings, is snoozed, or its lights rise
+                        WatchAlarmScreen(alert: model.status?.wakeAlert)
                     } else {
+                        if model.morningLightOn() {
+                            Button {
+                                WKInterfaceDevice.current().play(.click)
+                                Task { await model.lightsOff() }
+                            } label: {
+                                Label("Lights off", systemImage: "lightbulb.slash")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .tint(.orange)
+                            .disabled(model.busy)
+                        }
                         WatchContextView()
                     }
                     if let e = model.error ?? heart.error {
@@ -79,20 +90,45 @@ struct WatchSnooze: View {
 
 struct WatchDial: View {
     @Environment(WatchModel.self) private var model
+    @State private var crown = 0.0
+    @FocusState private var focused: Bool
+
     var body: some View {
         let s = model.status
         let on = s?.powerOn ?? true
-        let canChange = on && (s?.mode ?? "auto") != "view" && !model.busy
+        let canChange = on && (s?.mode ?? "auto") != "view"
+        let pending = model.batch.pending
         VStack(spacing: 4) {
             HStack {
-                Button { Task { await model.dialStep(-1) } } label: { Image(systemName: "minus") }
+                Button { step(-1) } label: { Image(systemName: "minus") }
+                    .tint(.cyan)
                     .disabled(!canChange)
-                Text(on ? dialText(s?.headingLevel) : "Off")
+                Text(on ? dialText(model.shownLevel) : "Off")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .foregroundStyle(pending == 0 ? Color.white : (pending > 0 ? .orange : .cyan))
                     .frame(minWidth: 70)
-                Button { Task { await model.dialStep(1) } } label: { Image(systemName: "plus") }
+                    .focusable(canChange)
+                    .focused($focused)
+                    .digitalCrownRotation($crown, from: -1000, through: 1000, by: 1, sensitivity: .low,
+                                          isContinuous: false, isHapticFeedbackEnabled: true)
+                    .onChange(of: crown) { old, new in
+                        let d = Int(new.rounded()) - Int(old.rounded())
+                        if d != 0 { step(d) }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(focused ? Color.green : Color.clear, lineWidth: 1.5))
+                Button { step(1) } label: { Image(systemName: "plus") }
+                    .tint(.orange)
                     .disabled(!canChange)
+            }
+            if let n = model.dialNote {
+                Text(n).font(.caption2).foregroundStyle(.orange)
+            } else if pending != 0 {
+                Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if canChange && !focused {
+                Text("Tap the number, then turn the Crown").font(.system(size: 10)).foregroundStyle(.secondary)
             }
             if let b = s?.bedNow, on {
                 Text("now \(dialText(b.nowLevel)) · \(b.trend ?? "")")
@@ -104,7 +140,21 @@ struct WatchDial: View {
             if let w = s?.wake?.wakeTime {
                 Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
             }
+            TimelineView(.periodic(from: .now, by: 30)) { tl in
+                if let t = model.lastUpdated, tl.date.timeIntervalSince(t) > 90 {
+                    Text("Last update \(Int(tl.date.timeIntervalSince(t) / 60)) min ago")
+                        .font(.system(size: 10)).foregroundStyle(.orange)
+                }
+            }
         }
+    }
+
+    private func step(_ d: Int) {
+        let unit = d > 0 ? 1 : -1
+        for _ in 0..<abs(d) {
+            guard model.tapDial(unit) else { return }
+        }
+        WKInterfaceDevice.current().play(.click)
     }
 
     private func dialText(_ level: Double?) -> String {
@@ -166,6 +216,8 @@ struct WatchCheckin: View {
     @AppStorage("mood.lastDate") private var moodDate = ""
     @State private var sending = false
     @State private var failed = false
+    /// Rested is tapped; grogginess is next (the alarm's wake tuning learns from it).
+    @State private var rested: Int?
 
     private var today: String {
         let f = DateFormatter()
@@ -182,15 +234,28 @@ struct WatchCheckin: View {
     var body: some View {
         if due {
             VStack(spacing: 4) {
-                Text("How rested?").font(.footnote)
-                HStack(spacing: 3) {
-                    ForEach(1...5, id: \.self) { n in
-                        Button("\(n)") { Task { await send(n) } }
-                            .font(.footnote.bold())
-                            .buttonStyle(.bordered)
+                if let r = rested {
+                    Text("Groggy on waking?").font(.footnote)
+                    HStack(spacing: 3) {
+                        ForEach([("Clear", 1.0), ("A bit", 4.0), ("Very", 8.0)], id: \.0) { o in
+                            Button(o.0) { Task { await send(r, grogginess: o.1) } }
+                                .font(.caption2.bold())
+                                .buttonStyle(.bordered)
+                        }
                     }
+                    Button("Skip") { Task { await send(r, grogginess: nil) } }
+                        .font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary)
+                } else {
+                    Text("How rested?").font(.footnote)
+                    HStack(spacing: 3) {
+                        ForEach(1...5, id: \.self) { n in
+                            Button("\(n)") { rested = n }
+                                .font(.footnote.bold())
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    Text("1 exhausted · 5 great").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                Text("1 exhausted · 5 great").font(.system(size: 10)).foregroundStyle(.secondary)
                 if failed {
                     Text("Couldn't reach the bed; try again.").font(.caption2).foregroundStyle(.orange)
                 }
@@ -218,11 +283,12 @@ struct WatchCheckin: View {
             && (5..<22).contains(Calendar.current.component(.hour, from: Date()))
     }
 
-    private func send(_ n: Int) async {
+    private func send(_ n: Int, grogginess: Double?) async {
         sending = true
         defer { sending = false }
         do {
-            try await APIClient.shared.checkin(rested: Double(n) * 2)
+            try await APIClient.shared.checkin(rested: Double(n) * 2, grogginess: grogginess,
+                                               awakeningsFelt: nil, onsetFeel: nil, factors: nil)
             lastDate = today
             failed = false
         } catch {

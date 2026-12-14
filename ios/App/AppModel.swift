@@ -11,7 +11,34 @@ final class AppModel {
     var status: BedStatus? = Store.shared.lastStatus
     var error: String?
     var busy: String?
-    var loggedIn: Bool = !(Store.shared.token ?? "").isEmpty
+    /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
+    /// the Home screen then shows the offline card with direct Eight Sleep control.
+    var boxUnreachable = false
+
+    // +/- taps: batched (TapBatcher), shown at once, confirmed against the box.
+    var batch = TapBatcher()
+    /// The level the dial shows until the box confirms it (nil: show the box's own).
+    var optimisticLevel: Double?
+    private var optimisticAt: Date?
+    var dialNote: String?
+    /// Bumped on a refused or failed tap (drives the error haptic).
+    var dialRefusals = 0
+    var sending = false
+    private var sendTask: Task<Void, Never>?
+    /// Until when the last app change holds before Autopilot takes over (Auto mode only).
+    var holdUntil: Date? = Store.shared.defaults.object(forKey: "hold.until") as? Date
+
+    /// Bed alerts (water tank empty, Pod offline, ...), every 5 min.
+    var alerts: [BedAlert] = []
+    private var alertsAt: Date?
+    /// This morning's "how rested?" is still due.
+    var checkinDue = false
+    private var checkinAt: Date?
+    /// The last three weeks of nights, for the morning card and trends (every 30 min).
+    var recentNights: [NightBrief] = []
+    private var nightsAt: Date?
+    /// True unless the box answered 401 (its login is switched on): then the sign-in screen shows.
+    var loggedIn: Bool = true
     var lastUpdated: Date? = Store.shared.lastStatusAt
 
     /// The day at a glance (GET /watch/today) and where you are: the Home card follows them.
@@ -46,6 +73,8 @@ final class AppModel {
             status = s
             lastUpdated = Date()
             error = nil
+            boxUnreachable = false
+            confirmOptimistic(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
             LiveNight.sync(with: s)
             WatchBridge.shared.push(status: s)
@@ -55,6 +84,7 @@ final class AppModel {
             logout()
             error = APIError.unauthorized.errorDescription
         } catch {
+            if case APIError.unreachable = error { boxUnreachable = true }
             self.error = error.localizedDescription
         }
     }
@@ -70,6 +100,18 @@ final class AppModel {
             }
             place = p
             today = try? await api.watchToday()
+        }
+        if alertsAt == nil || Date().timeIntervalSince(alertsAt!) > 300 {
+            alertsAt = Date()
+            if let a = try? await api.activeAlerts() { alerts = a }
+        }
+        if force || checkinAt == nil || Date().timeIntervalSince(checkinAt!) > 600 {
+            checkinAt = Date()
+            if let c = try? await api.checkinStatus() { checkinDue = c.due ?? false }
+        }
+        if force || nightsAt == nil || Date().timeIntervalSince(nightsAt!) > 1800 {
+            nightsAt = Date()
+            if let n = try? await api.nights(limit: 21) { recentNights = n }
         }
         if roomAt == nil || Date().timeIntervalSince(roomAt!) > 900 {
             roomAt = Date()
@@ -119,6 +161,82 @@ final class AppModel {
         await run("dial") { try await self.api.dialStep(steps, fromLevel: level) }
     }
 
+    /// The level the dial shows right now: pending taps on top of the confirmed or expected level.
+    var shownLevel: Double? {
+        guard let base = optimisticLevel ?? status?.headingLevel else { return nil }
+        return batch.previewLevel(from: base)
+    }
+
+    /// One +/- tap. Shown at once; quick taps go to the box together 0.7 s after the last one.
+    func tapDial(_ step: Int) {
+        let base = optimisticLevel ?? status?.headingLevel ?? -40
+        if batch.add(step, fromLevel: base, now: Date()) {
+            dialNote = nil
+            sendTask?.cancel()
+            sendTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard !Task.isCancelled else { return }
+                await self?.sendBatch()
+            }
+        } else {
+            let w = batch.waitS(now: Date())
+            dialNote = w > 0 ? "That's as far as the bed goes in one go. One more step in \(w) s."
+                             : "The dial is at its end."
+            dialRefusals += 1
+        }
+    }
+
+    private func sendBatch() async {
+        let base = optimisticLevel ?? status?.headingLevel ?? -40
+        let (steps, deltaF) = batch.take(fromLevel: base, now: Date())
+        guard steps != 0, abs(deltaF) > 0.01 else { return }
+        optimisticLevel = max(-100, min(100, base + Double(steps) * 10))
+        optimisticAt = Date()
+        sending = true
+        defer { sending = false }
+        do {
+            try await api.nudge(deltaF: max(-20, min(20, deltaF)))
+            error = nil
+            if (status?.mode ?? "auto") == "auto" {
+                let until = SleepWindow.holdUntil(changedAt: Date())
+                holdUntil = until
+                Store.shared.defaults.set(until, forKey: "hold.until")
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)   // the daemon applies within ~1 s
+            await refresh()
+        } catch {
+            optimisticLevel = nil
+            optimisticAt = nil
+            dialRefusals += 1
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Clear the expected level once the box reports it, or say so if it never does.
+    private func confirmOptimistic(_ s: BedStatus) {
+        guard let want = optimisticLevel, let at = optimisticAt else { return }
+        if let h = s.headingLevel, abs(h - want) <= 5 {
+            optimisticLevel = nil
+            optimisticAt = nil
+            dialNote = nil
+        } else if Date().timeIntervalSince(at) > 12 {
+            optimisticLevel = nil
+            optimisticAt = nil
+            dialNote = "The bed didn't take that change. Try again, or use the Eight Sleep app."
+            dialRefusals += 1
+        }
+    }
+
+    /// The morning survey: rested 1-5 (sent as 0-10), and whatever else was answered.
+    func submitCheckin(rested: Int, grogginess: Double?, awakenings: Int?, onset: String?,
+                       factors: [String: Bool]?) async {
+        await run("checkin") {
+            try await self.api.checkin(rested: Double(rested) * 2, grogginess: grogginess,
+                                       awakeningsFelt: awakenings, onsetFeel: onset, factors: factors)
+        }
+        if error == nil { checkinDue = false }
+    }
+
     func setMode(_ mode: String) async { await run("mode") { try await self.api.setMode(mode) } }
 
     func setPower(_ on: Bool) async { await run("power") { try await self.api.power(on) } }
@@ -130,8 +248,42 @@ final class AppModel {
 
     func wakeUp() async {
         await run("wake") { try await self.api.wakeUp() }
+        if error == nil {
+            // "I'm awake" starts the morning light dose: Home offers "Lights off" for a while
+            wokeAt = Date()
+            Store.shared.defaults.set(wokeAt, forKey: "woke.at")
+            lightsOffAt = nil
+        }
         AlarmNotifications.shared.cancelAll()
         await NightstandMonitor.shared.stop()
+    }
+
+    /// When "I'm awake" was last tapped here (the morning light came on then).
+    var wokeAt: Date? = Store.shared.defaults.object(forKey: "woke.at") as? Date
+    /// When "Lights off" was last tapped (hides the button until the next wake-up).
+    var lightsOffAt: Date?
+
+    /// Wake lights and the light-therapy lamp off now, and kept off for this wake-up.
+    func lightsOff() async {
+        await run("lights") { try await self.api.lightsOff() }
+        if error == nil { lightsOffAt = Date() }
+    }
+
+    /// The alarm stops and the lights go off and stay off; the night is not ended (stay in bed).
+    func alarmOff() async {
+        await run("alarm-off") { try await self.api.alarmOff() }
+        if error == nil { lightsOffAt = Date() }
+        AlarmNotifications.shared.cancelAll()
+    }
+
+    /// From the smart window's start (lights rising) to an hour after the alarm, while a night
+    /// runs or the alarm rings: Home shows Snooze / Lights off / Alarm off / I'm awake.
+    func alarmNear(now: Date = Date()) -> Bool {
+        let s = status
+        let ringing = s?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
+        if ringing { return true }
+        guard s?.isSessionRunning ?? false else { return false }
+        return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
     }
 
     func induce() async { await run("induce") { try await self.api.induce() } }

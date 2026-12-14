@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import WatchConnectivity
+import WatchKit
 import WidgetKit
 
 /// The Watch's state. The phone sends the box's addresses and the sign-in token over
@@ -12,7 +13,10 @@ final class WatchModel: NSObject, WCSessionDelegate {
     var status: BedStatus? = Store.shared.lastStatus
     var error: String?
     var busy = false
-    var configured: Bool { !(Store.shared.token ?? "").isEmpty }
+    /// Set up once the phone has sent its settings (the box needs no login by default).
+    var configured: Bool {
+        !(Store.shared.token ?? "").isEmpty || UserDefaults.standard.bool(forKey: "gotPhoneConfig")
+    }
     /// The day at a glance (GET /watch/today), cached so it still shows away or offline.
     var today: WatchToday? = WatchModel.cachedToday()
     var place: Place = .unknown
@@ -20,6 +24,73 @@ final class WatchModel: NSObject, WCSessionDelegate {
 
     private let api = APIClient.shared
     private var poll: Task<Void, Never>?
+
+    // +/- from buttons and the Digital Crown: batched, shown at once, confirmed against the box.
+    var batch = TapBatcher()
+    var optimisticLevel: Double?
+    private var optimisticAt: Date?
+    var dialNote: String?
+    var lastUpdated: Date?
+    private var sendTask: Task<Void, Never>?
+
+    var shownLevel: Double? {
+        guard let base = optimisticLevel ?? status?.headingLevel else { return nil }
+        return batch.previewLevel(from: base)
+    }
+
+    /// One step (+1 / -1). False (with a failure tap on the wrist) past what the bed takes at once.
+    @discardableResult
+    func tapDial(_ step: Int) -> Bool {
+        let base = optimisticLevel ?? status?.headingLevel ?? -40
+        guard batch.add(step, fromLevel: base, now: Date()) else {
+            let w = batch.waitS(now: Date())
+            dialNote = w > 0 ? "Max for now · \(w) s" : "At the end"
+            WKInterfaceDevice.current().play(.failure)
+            return false
+        }
+        dialNote = nil
+        sendTask?.cancel()
+        sendTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.sendBatch()
+        }
+        return true
+    }
+
+    private func sendBatch() async {
+        let base = optimisticLevel ?? status?.headingLevel ?? -40
+        let (steps, deltaF) = batch.take(fromLevel: base, now: Date())
+        guard steps != 0, abs(deltaF) > 0.01 else { return }
+        optimisticLevel = max(-100, min(100, base + Double(steps) * 10))
+        optimisticAt = Date()
+        busy = true
+        defer { busy = false }
+        do {
+            try await api.nudge(deltaF: max(-20, min(20, deltaF)))
+            error = nil
+            WKInterfaceDevice.current().play(.success)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await refresh()
+        } catch {
+            optimisticLevel = nil
+            optimisticAt = nil
+            self.error = error.localizedDescription
+            WKInterfaceDevice.current().play(.failure)
+        }
+    }
+
+    private func confirmOptimistic(_ s: BedStatus) {
+        guard let want = optimisticLevel, let at = optimisticAt else { return }
+        if let h = s.headingLevel, abs(h - want) <= 5 {
+            optimisticLevel = nil
+            optimisticAt = nil
+        } else if Date().timeIntervalSince(at) > 12 {
+            optimisticLevel = nil
+            optimisticAt = nil
+            dialNote = "The bed didn't take it"
+        }
+    }
 
     func activate() {
         guard WCSession.isSupported() else { return }
@@ -53,8 +124,11 @@ final class WatchModel: NSObject, WCSessionDelegate {
             }
         }
         do {
-            status = try await api.status()
+            let st = try await api.status()
+            status = st
+            lastUpdated = Date()
             error = nil
+            confirmOptimistic(st)
         } catch {
             // away with no remote access is normal: say so once, quietly
             self.error = place == .away ? nil : error.localizedDescription
@@ -91,15 +165,45 @@ final class WatchModel: NSObject, WCSessionDelegate {
         await act { try await self.api.snooze(minutes: self.status?.wakeAlert?.snoozeMin) }
     }
 
-    func wakeUp() async { await act { try await self.api.wakeUp() } }
-    func alarmOff() async { await act { try await self.api.alarmOff() } }
+    func wakeUp() async {
+        await act { try await self.api.wakeUp() }
+        if error == nil { wokeAt = Date(); lightsOffAt = nil }   // the morning light comes on
+    }
+    func alarmOff() async {
+        await act { try await self.api.alarmOff() }
+        if error == nil { lightsOffAt = Date() }
+    }
+    /// Wake lights and the light-therapy lamp off, and kept off for this wake-up.
+    func lightsOff() async {
+        await act { try await self.api.lightsOff() }
+        if error == nil { lightsOffAt = Date() }
+    }
+    var wokeAt: Date?
+    var lightsOffAt: Date?
+
+    /// Ringing, snoozed, or the smart window's lights coming up: the alarm owns the screen.
+    func alarmNear(now: Date = Date()) -> Bool {
+        let s = status
+        if let a = s?.wakeAlert, a.ringing == true || a.snoozedUntil != nil { return true }
+        guard s?.isSessionRunning ?? false else { return false }
+        return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
+    }
+
+    /// "I'm up" turned the morning light on, and it hasn't been turned off since.
+    func morningLightOn(now: Date = Date()) -> Bool {
+        AlarmWindow.morningLightOn(wokeAt: wokeAt, now: now)
+            && (lightsOffAt.map { $0 < (wokeAt ?? .distantPast) } ?? true)
+    }
     func induce() async { await act { try await self.api.induce() } }
 
     // MARK: config from the phone
 
     private func apply(_ ctx: [String: Any]) {
         let s = Store.shared
-        if let l = ctx["localURL"] as? String, !l.isEmpty { s.localURL = l }
+        if let l = ctx["localURL"] as? String, !l.isEmpty {
+            s.localURL = l
+            UserDefaults.standard.set(true, forKey: "gotPhoneConfig")
+        }
         if let r = ctx["remoteURL"] as? String { s.remoteURL = r }
         if let t = ctx["token"] as? String { s.token = t.isEmpty ? nil : t }
         if let d = ctx["status"] as? Data, let st = try? JSON.decoder.decode(BedStatus.self, from: d) {

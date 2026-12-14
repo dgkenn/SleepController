@@ -39,6 +39,16 @@ struct SnoozeControlIntent: AppIntent {
     }
 }
 
+struct LightsOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "Lights off"
+    static var description = IntentDescription("Turns the wake lights and the light-therapy lamp off for this wake-up.")
+
+    func perform() async throws -> some IntentResult {
+        try await APIClient.shared.lightsOff()
+        return .result()
+    }
+}
+
 struct WakeUpControlIntent: AppIntent {
     static var title: LocalizedStringResource = "I'm awake"
     static var description = IntentDescription("Ends the night: alarm off, bed back to day mode.")

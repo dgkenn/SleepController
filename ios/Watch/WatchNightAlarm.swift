@@ -6,22 +6,23 @@ import WatchKit
 struct WatchAlarmScreen: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
-    let alert: WakeAlert
+    /// nil while the wake lights rise before the alarm time (the box calls it ringing only then).
+    let alert: WakeAlert?
 
     var body: some View {
         VStack(spacing: 8) {
-            if let u = alert.snoozedUntil, let d = WatchSnooze.parse(u) {
+            if let u = alert?.snoozedUntil, let d = WatchSnooze.parse(u) {
                 Text("Snoozed until \(d.formatted(date: .omitted, time: .shortened))")
                     .font(.footnote)
             } else {
-                Label("Alarm", systemImage: "alarm.waves.left.and.right.fill")
+                Label(alert?.ringing == true ? "Alarm" : "Waking you", systemImage: "alarm.waves.left.and.right.fill")
                     .font(.footnote).foregroundStyle(.orange)
             }
             Button {
                 WKInterfaceDevice.current().play(.click)
                 Task { await model.snooze() }
             } label: {
-                Text("Snooze \(alert.snoozeMin ?? 9) min")
+                Text("Snooze \(alert?.snoozeMin ?? 9) min")
                     .font(.title3.bold()).frame(maxWidth: .infinity, minHeight: 54)
             }
             .tint(.indigo)
@@ -52,6 +53,15 @@ struct WatchAlarmScreen: View {
                 }
                 .tint(.orange)
             }
+            Button {
+                WKInterfaceDevice.current().play(.click)
+                Task { await model.lightsOff() }
+            } label: {
+                Label(model.lightsOffAt != nil ? "Lights are off" : "Lights off", systemImage: "lightbulb.slash")
+                    .font(.caption).frame(maxWidth: .infinity)
+            }
+            .tint(.gray)
+            .disabled(model.lightsOffAt != nil)
             Text("Alarm off: everything stops and you keep sleeping. I'm up: the night ends and the lights come on.")
                 .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
@@ -65,17 +75,13 @@ struct WatchAlarmScreen: View {
 struct WatchNightScreen: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
-    @State private var pending = 0
     @State private var crown = 0.0
-    @State private var commitTask: Task<Void, Never>?
     @State private var showAwake = false
-
-    private static let maxSteps = 5
 
     var body: some View {
         let s = model.status
-        let heading = s?.headingLevel.map { Dial.dial(level: $0) }
-        let preview = heading.map { max(-10, min(10, $0 + Double(pending))) }
+        let pending = model.batch.pending
+        let preview = model.shownLevel.map { Dial.dial(level: $0) }
         VStack(spacing: 6) {
             Text(preview.map(Dial.format) ?? "--")
                 .font(.system(size: 46, weight: .bold, design: .rounded))
@@ -84,6 +90,8 @@ struct WatchNightScreen: View {
             if pending != 0 {
                 Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
                     .font(.caption2).foregroundStyle(.secondary)
+            } else if let n = model.dialNote {
+                Text(n).font(.caption2).foregroundStyle(.orange)
             } else if let now = s?.bedNow?.nowLevel {
                 Text("now \(Dial.format(Dial.dial(level: now)))")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -104,6 +112,8 @@ struct WatchNightScreen: View {
             if let w = s?.wake?.wakeTime {
                 Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
             }
+            NavigationLink("Can't sleep? Breathe") { WatchBreatheView() }
+                .font(.caption2).foregroundStyle(.secondary)
             Button("I'm awake") { showAwake = true }
                 .font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary)
         }
@@ -125,18 +135,13 @@ struct WatchNightScreen: View {
         }
     }
 
+    /// Each click goes through the model's batcher, which keeps the batch inside what the bed
+    /// accepts (more than ~7 °F in 30 s is ignored by the box as accidental touches).
     private func step(_ d: Int, haptic: Bool = true) {
-        pending = max(-Self.maxSteps, min(Self.maxSteps, pending + d))
-        if haptic { WKInterfaceDevice.current().play(d > 0 ? .directionUp : .directionDown) }
-        commitTask?.cancel()
-        commitTask = Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            if Task.isCancelled { return }
-            let steps = pending
-            guard steps != 0 else { return }
-            await model.dialStep(steps)
-            pending = 0
-            WKInterfaceDevice.current().play(.success)
+        let unit = d > 0 ? 1 : -1
+        for _ in 0..<abs(d) {
+            guard model.tapDial(unit) else { return }
         }
+        if haptic { WKInterfaceDevice.current().play(d > 0 ? .directionUp : .directionDown) }
     }
 }

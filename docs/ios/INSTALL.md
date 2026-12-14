@@ -31,8 +31,9 @@ removes this.
 
 ## In the app
 
-- Sign in with your **dashboard** username and password (the same as the web page). On home
-  Wi-Fi the address is pre-filled; for away-from-home add your Tailscale address in Settings.
+- There is no sign-in: the box has its login switched off by default. (If you turned it on with
+  `SLEEPCTL_NO_LOGIN=0`, the app shows a sign-in screen on the first 401.) On home Wi-Fi the
+  address is pre-filled; for away-from-home add your Tailscale address in Settings.
 - **Health** tab > **Allow Health access** (once).
 - **Settings** > **Allow notifications** (for the Snooze / I'm awake alarm).
 - Add the **Bed** widget to the lock screen (long-press the lock screen > Customize).

@@ -83,6 +83,15 @@ private struct LastNightCard: View {
     var body: some View {
         if let r = model.today?.readiness, let call = r.call {
             VStack(spacing: 2) {
+                if let sc = r.score {
+                    Gauge(value: max(0, min(100, sc)), in: 0...100) {
+                        Text("Ready")
+                    } currentValueLabel: {
+                        Text("\(Int(sc))")
+                    }
+                    .gaugeStyle(.accessoryCircular)
+                    .tint(Gradient(colors: [.orange, .yellow, .green]))
+                }
                 Text(call).font(.headline)
                     .foregroundStyle(call == "Easy day" ? Color.orange : call == "Ready" ? Color.green : Color.white)
                 if r.illnessWatch == true {

@@ -35,6 +35,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Home: \(Store.defaultLocalURL). Away: your Tailscale address ending in /sleep. The app tries the one that worked last first.")
                 }
+                EightSleepSection()
                 Section("Alarm on this phone") {
                     Button("Allow notifications") {
                         Task {
@@ -67,11 +68,21 @@ struct SettingsView: View {
                     }
                 }
                 HomeAndBedroomSection()
-                Section("Account") {
-                    LabeledContent("Signed in as", value: Store.shared.username ?? "—")
-                    Button("Sign out", role: .destructive) { model.logout() }
+                Section {
+                    NavigationLink("Full dashboard (web)") { DashboardView() }
+                    Button("Show the setup checklist again") {
+                        UserDefaults.standard.set(false, forKey: "setup.hidden")
+                    }
+                }
+                AboutSection()
+                if Store.shared.token != nil {
+                    Section("Account") {
+                        LabeledContent("Signed in as", value: Store.shared.username ?? "—")
+                        Button("Sign out", role: .destructive) { model.logout() }
+                    }
                 }
             }
+            .nightBackground()
             .navigationTitle("Settings")
             .task { nudges = try? await APIClient.shared.nudges() }
         }
@@ -92,5 +103,86 @@ struct SettingsView: View {
         let s = WCSession.default
         if !s.isPaired { return "no Watch paired" }
         return s.isWatchAppInstalled ? "installed" : "not installed"
+    }
+}
+
+
+/// Sign in to Eight Sleep so the phone can steer the bed itself when the bed's computer is off.
+/// Only the sign-in tokens are kept, in this phone's Keychain; the password is not stored.
+struct EightSleepSection: View {
+    @State private var eight = EightModel.shared
+    @State private var email = ""
+    @State private var password = ""
+
+    var body: some View {
+        Section {
+            if eight.signedIn {
+                Label("Signed in. The Home screen can steer the bed when the computer is off.",
+                      systemImage: "checkmark.circle")
+                    .font(.footnote)
+                Button("Sign out of Eight Sleep", role: .destructive) { eight.signOut() }
+            } else {
+                TextField("Eight Sleep email", text: $email)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .keyboardType(.emailAddress).textContentType(.username)
+                SecureField("Eight Sleep password", text: $password)
+                    .textContentType(.password)
+                Button("Sign in") {
+                    Task {
+                        await eight.signIn(email: email, password: password)
+                        if eight.signedIn { password = "" }
+                    }
+                }
+                .disabled(email.isEmpty || password.isEmpty || eight.busy)
+                if let e = eight.error { Text(e).font(.footnote).foregroundStyle(.orange) }
+            }
+        } header: { Text("Eight Sleep (backup control)") } footer: {
+            Text("Used only when the bed's computer can't be reached. Your password goes straight to Eight Sleep and isn't saved.")
+        }
+    }
+}
+
+
+/// Version, build and what the app can see of the bed's computer: the report to paste into a
+/// chat when something is off.
+struct AboutSection: View {
+    @Environment(AppModel.self) private var model
+
+    private var version: String {
+        let i = Bundle.main.infoDictionary
+        return "\(i?["CFBundleShortVersionString"] as? String ?? "?") (\(i?["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    private var report: String {
+        let s = model.status
+        let lines: [String] = [
+            "SleepCtl \(version)",
+            "box: " + (model.boxUnreachable ? "unreachable" : "reachable") + ", place \(model.place.rawValue)",
+            "last good address: \(Store.shared.lastGoodURL ?? "none")",
+            "last update: \(model.lastUpdated.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
+            "state \(s?.state ?? "-"), mode \(s?.mode ?? "-"), power \(s?.powerOn.map { "\($0)" } ?? "-")",
+            "heading \(s?.headingLevel.map { "\(Int($0))" } ?? "-"), now \(s?.bedNow?.nowLevel.map { "\(Int($0))" } ?? "-")",
+            "alarm \(s?.wake?.wakeTime ?? "none"), daemon alive \(s?.daemonAlive.map { "\($0)" } ?? "-"), stale \(s?.stale.map { "\($0)" } ?? "-")",
+            "hold until \(model.holdUntil.map { ISO8601DateFormatter().string(from: $0) } ?? "none")",
+            "alerts: \(model.alerts.map(\.text).joined(separator: "; "))",
+            "health last sync: \(HealthSync.shared.lastSync.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
+            "last error: \(model.error ?? model.dialNote ?? "none")",
+        ]
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("Version", value: version)
+            LabeledContent("Bed computer", value: model.boxUnreachable ? "can't reach" : "connected")
+            if let t = model.lastUpdated {
+                LabeledContent("Last update") { Text(t, style: .relative) }
+            }
+            ShareLink(item: report) {
+                Label("Share diagnostics", systemImage: "square.and.arrow.up")
+            }
+        } header: { Text("About") } footer: {
+            Text("Diagnostics contain no passwords or tokens: paste them into a chat when something is off.")
+        }
     }
 }
