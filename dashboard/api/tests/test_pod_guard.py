@@ -583,3 +583,38 @@ def test_dry_run_makes_the_client_itself_read_only():
     assert c.read_only is True and d.dry_run is True
     d.dry_run = False
     assert c.read_only is False
+
+
+def test_a_night_tap_is_an_awakening_a_wake_marker_and_a_learning_record():
+    """2026-12-13: middle-of-the-night changes must reach the learners as a hard wake signal."""
+    import json as _json
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 80.0, "warm_edge_f": 86.0}
+    d.last_target_f = 78.5
+    d._app_nudge_log = []
+    repo.conn.execute("DELETE FROM events WHERE code='marker_vs_stage'")
+    repo.conn.commit()
+    n_before = repo.conn.execute(
+        "SELECT COUNT(*) FROM actions WHERE action_name='manual_override'").fetchone()[0]
+    _run(d._app_override({"delta_f": 2.2}, "nudge_temp"))
+    assert d.cycle.controller._manual_awake["cause"] == "too_cold"
+    rows = repo.conn.execute("SELECT data FROM events WHERE code='marker_vs_stage'").fetchall()
+    assert len(rows) == 1
+    data = _json.loads(rows[0][0])
+    assert data["kind"] == "manual_change" and data["declared_awake"] is True
+    n_after = repo.conn.execute(
+        "SELECT COUNT(*) FROM actions WHERE action_name='manual_override'").fetchone()[0]
+    assert n_after == n_before + 1
+
+
+def test_an_absolute_set_from_the_app_is_not_logged_twice():
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 80.0, "warm_edge_f": 86.0}
+    n_before = repo.conn.execute(
+        "SELECT COUNT(*) FROM actions WHERE action_name='manual_override'").fetchone()[0]
+    _run(d._app_override({"target_f": 82.0}, "set_temp"))
+    n_after = repo.conn.execute(
+        "SELECT COUNT(*) FROM actions WHERE action_name='manual_override'").fetchone()[0]
+    assert n_after == n_before          # POST /tonight/temp files its own record

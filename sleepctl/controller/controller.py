@@ -1063,6 +1063,16 @@ class SleepController:
                     and self._night_event_within(now, ("pickup",), self.PICKUP_AWAKE_S)):
                 wake_detected = True
                 self._pickup_wake = True
+            # A HAND ON THE DIAL. Turning the temperature in the night is a declared awakening
+            # (note_manual_awakening), whatever the detector's voters say.
+            ma = getattr(self, "_manual_awake", None)
+            if ma is not None:
+                age = (now - ma["at"]).total_seconds()
+                if 0 <= age <= self.MANUAL_AWAKE_S:
+                    wake_detected = True
+                    self._manual_wake_cause = ma["cause"]
+                elif age > self.MANUAL_AWAKE_S:
+                    self._manual_awake = None
             # Proactive prevention: in maintenance, watch for wake PRECURSORS and pre-empt
             # with a gentle cooling assist before a disturbance becomes an awakening.
             if self.sm.state is ControllerState.MAINTENANCE and not wake_detected:
@@ -1215,6 +1225,8 @@ class SleepController:
                 cause = "noise"
             elif self._night_event_within(now, ("breath_pause",), CAUSE_LOOKBACK_S):
                 cause = "breathing"          # an airway arousal, not the bed's temperature
+            elif getattr(self, "_manual_wake_cause", None):
+                cause = self._manual_wake_cause   # they changed the temperature: too_cold / too_warm
             elif getattr(self, "_pickup_wake", False):
                 cause = "phone"
             else:
@@ -1224,6 +1236,7 @@ class SleepController:
                 {"ts": now.isoformat(timespec="seconds"), "cause": cause}])[-50:]
         if not wake_detected:
             self._pickup_wake = False
+            self._manual_wake_cause = None
 
         # Re-settling latency: time from an awakening to physiology re-stabilising.
         if wake_detected and self._arousal_started is None:
@@ -1408,8 +1421,12 @@ class SleepController:
                 # bed at or below neutral is read as a cold one (this user's are), and cold
                 # mostly breaks the REM-rich back of the night, when thermoregulation is weak
                 # (Okamoto-Mizuno 2012; Raymann 2008). docs/THERMAL_SCHEDULE.md.
-                # ...unless a sound woke them: then the bed was not the cause.
-                if getattr(self, "last_wake_cause", None) not in ("noise", "breathing"):
+                # ...unless a sound woke them: then the bed was not the cause. And not when they
+                # woke too WARM and turned the bed down themselves: warming that awakening, or
+                # raising tonight's floor for it, would undo the very change they made.
+                if getattr(self, "last_wake_cause", None) == "too_warm":
+                    self._recovery_warm = 0.0
+                elif getattr(self, "last_wake_cause", None) not in ("noise", "breathing"):
                     self._note_cold_awakening()
         elif state is ControllerState.WAKE_WINDOW:
             # Multi-signal orchestrator: fuse the calibrated P(wake) with stage to catch a real
@@ -1768,6 +1785,8 @@ class SleepController:
         self._sleep_onset_time = None
         self.wake_causes = []
         self.last_wake_cause = None
+        self._manual_awake = None
+        self._manual_wake_cause = None
         self._curve_awake_until = None
         self.onset_assumed = False
         self.curve_active = False
@@ -1813,6 +1832,24 @@ class SleepController:
 
     #: A phone pickup this recent means awake now.
     PICKUP_AWAKE_S = 90.0
+
+    #: A temperature change by hand this recent means awake now (note_manual_awakening).
+    MANUAL_AWAKE_S = 90.0
+
+    def note_manual_awakening(self, now, warmer: bool) -> bool:
+        """The sleeper changed the bed's temperature by hand in the night: they were awake.
+
+        A declared awakening, not an inference -- whoever turns a dial is awake -- and one that
+        says why: a warmer change is a cold awakening ("too_cold"), a cooler one a warm one
+        ("too_warm"). The next tick counts it as an awakening with that cause (wake_causes, the
+        sample's wake_event, the morning "why"); the comfort learners already read the change
+        itself (``user_override_adopted``). Only once asleep: a change while falling asleep is
+        not an awakening. Returns True when it was counted."""
+        if self.sm.state not in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY,
+                                 ControllerState.WAKE_WINDOW):
+            return False
+        self._manual_awake = {"at": now, "cause": "too_cold" if warmer else "too_warm"}
+        return True
 
     def note_night_events(self, events) -> None:
         """The nightstand phone's recent events (``night_events.recent``: dicts with a naive

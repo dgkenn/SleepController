@@ -1168,7 +1168,7 @@ class LiveDashboardDaemon:
 
     def _adopt_user_override(self, observed: int, ours: int, now, bounds: bool = True,
                              first_look: bool = False, side_off: bool = False,
-                             explicit: bool = False) -> None:
+                             explicit: bool = False, action_logged: bool = False) -> None:
         """A manual temperature change is an instruction: hold it, and learn from it.
 
         ``bounds`` is False outside a session: a hand on the bed by day is honoured (held, not
@@ -1239,6 +1239,8 @@ class LiveDashboardDaemon:
                     self.cycle.controller.note_user_override(prior_f, warmer, level=observed)
                 except Exception:
                     pass
+            if bounds and not first_look:
+                self._note_night_hand(observed, warmer, now, action_logged)
             if first_look:
                 self._log(f"pod guard: found the bed holding {observed} at start -- leaving it "
                           f"for {hold:.0f} min before writing over it")
@@ -1424,7 +1426,8 @@ class LiveDashboardDaemon:
         if ours is None:
             ours = ctl.thermal.to_level(base_f)
         # Adopt first (it ignores a level that is our own recent write), then write it.
-        self._adopt_user_override(level, int(ours), now, bounds=True, explicit=True)
+        self._adopt_user_override(level, int(ours), now, bounds=True, explicit=True,
+                                  action_logged=(kind == "set_temp"))
         if getattr(self, "_user_override", None):
             self._user_override["target_f"] = target
             self._save_user_override()
@@ -1482,6 +1485,50 @@ class LiveDashboardDaemon:
                       f"{st['until']:%H:%M}")
         except Exception as exc:
             self._skip("restore manual hold", exc)
+
+    def _note_night_hand(self, level: int, warmer: bool, now, action_logged: bool) -> None:
+        """A temperature change by hand during the night, fed to everything that learns.
+
+        * the controller counts it as an awakening with its cause (too_cold / too_warm):
+          wake_causes, the tick's wake_event, the morning "why", the wake audit;
+        * a declared-awake instant (``marker_vs_stage``, kind ``manual_change``): ground truth
+          the wake detector is tuned against, exactly like a marker gesture;
+        * a ``manual_override`` action for the ML dataset (the API files its own for
+          POST /tonight/temp, hence ``action_logged``).
+        The comfort learners already read the change itself (``user_override_adopted``)."""
+        counted = False
+        try:
+            counted = bool(self.cycle.controller.note_manual_awakening(now, warmer))
+        except Exception as exc:
+            self._skip("manual awakening", exc)
+        if counted:
+            try:
+                rt = bridge.read_runtime_state(self.repo.conn)
+                stage = ((rt.get("frame") or {}).get("stage")
+                         or (rt.get("decision") or {}).get("stage") or rt.get("stage"))
+                self.repo.conn.execute(
+                    "INSERT INTO events (ts, category, severity, code, message, data) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (datetime.now().isoformat(), "sensor", "info", "marker_vs_stage",
+                     f"temperature changed by hand while the stager said {stage or 'unknown'}",
+                     json.dumps({"stage_at_marker": stage, "kind": "manual_change",
+                                 "declared_awake": True, "warmer": bool(warmer)})))
+                self.repo.conn.commit()
+            except Exception as exc:
+                self._skip("manual awakening marker", exc)
+            self._log(f"night: the bed was turned {'up' if warmer else 'down'} by hand -- "
+                      f"counted as an awakening ({'too cold' if warmer else 'too warm'})")
+        if not action_logged:
+            try:
+                from sleepctl.models import ActionRecord
+                from sleepctl.loop.cycle import ControlCycle
+                from sleepctl.controller.calibration import level_to_fahrenheit
+                self.repo.log_action(ActionRecord(
+                    date=ControlCycle.night_date(datetime.now()), action_name="manual_override",
+                    params={"target_f": float(level_to_fahrenheit(int(level))), "level": int(level)},
+                    source="manual", applied=True))
+            except Exception as exc:
+                self._skip("manual override action", exc)
 
     def _user_override_active(self, now) -> bool:
         uo = getattr(self, "_user_override", None)

@@ -188,3 +188,56 @@ def test_airway_report_uses_the_phone_for_snoring(tmp_path):
     quiet = airway._phone_sounds(conn, (onset - timedelta(days=1)).timestamp(),
                                  (onset - timedelta(hours=20)).timestamp())
     assert quiet == {"snores": None, "coughs": None, "spikes": None}
+
+
+# ------------------------------------------- 2026-12-13: a hand on the dial in the night
+def test_turning_the_bed_up_in_the_night_is_a_cold_awakening():
+    c = _ctl()
+    t0 = datetime(2026, 12, 13, 2, 0)
+    c.restore_session_state("maintenance", t0 - timedelta(hours=3), {"deep_min": 30.0})
+    c._last_target_f = 81.0
+    _run(c, t0, 1)
+    assert c.note_manual_awakening(t0 + timedelta(seconds=30), warmer=True) is True
+    ds = _run(c, t0 + timedelta(minutes=1), 3)
+    assert ds[0].state is ControllerState.WAKE_RECOVERY
+    assert c.last_wake_cause == "too_cold"
+    assert [w["cause"] for w in c.wake_causes] == ["too_cold"]
+    assert c.session_floor_f == 81.0            # read as cold, like any cold awakening
+
+
+def test_turning_the_bed_down_in_the_night_is_a_warm_awakening_and_is_not_warmed():
+    c = _ctl()
+    t0 = datetime(2026, 12, 13, 2, 0)
+    c.restore_session_state("maintenance", t0 - timedelta(hours=3), {"deep_min": 30.0})
+    c._last_target_f = 81.0
+    _run(c, t0, 1)
+    c.note_manual_awakening(t0 + timedelta(seconds=30), warmer=False)
+    _run(c, t0 + timedelta(minutes=1), 3)
+    assert c.last_wake_cause == "too_warm"
+    assert c.session_floor_f is None            # no floor raised against their own cooling
+    assert c._recovery_warm == 0.0
+
+
+def test_a_change_while_falling_asleep_is_not_an_awakening():
+    c = _ctl()
+    t0 = datetime(2026, 12, 13, 23, 0)
+    c.restore_session_state("induction", t0 - timedelta(minutes=10), {})
+    assert c.note_manual_awakening(t0, warmer=True) is False
+    assert not getattr(c, "wake_causes", [])
+
+
+def test_the_morning_why_names_the_temperature_awakenings(tmp_path):
+    import json
+    import sqlite3
+    from sleepctl.learning import morning
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, ts TEXT, category TEXT, "
+                 "severity TEXT, code TEXT, message TEXT, data TEXT)")
+    lo, hi = morning.night_window("2026-12-13")
+    at = (lo + (hi - lo) / 2).isoformat()
+    conn.execute("INSERT INTO events (ts, category, severity, code, message, data) VALUES (?,?,?,?,?,?)",
+                 (at, "sleep", "info", "awakening", "awakening (too_warm)",
+                  json.dumps({"at": at, "cause": "too_warm"})))
+    out = morning.why(conn, "2026-12-13")
+    assert "feeling warm" in out["sentence"]
