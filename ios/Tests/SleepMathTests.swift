@@ -177,4 +177,22 @@ final class SleepMathTests: XCTestCase {
         XCTAssertEqual(a.key, "reservoir_empty")
         XCTAssertEqual(a.text, "Bed alert: water reservoir empty: Refill and prime.")
     }
+
+    // MARK: alarm window
+
+    func testTheAlarmIsNearWhileTheLightsComeUp() {
+        let wake = t0.addingTimeInterval(3600)
+        XCTAssertFalse(AlarmWindow.near(wake: wake, windowMin: 30, now: t0))                      // 60 min before
+        XCTAssertTrue(AlarmWindow.near(wake: wake, windowMin: 30, now: wake.addingTimeInterval(-10 * 60)))
+        XCTAssertTrue(AlarmWindow.near(wake: wake, windowMin: 30, now: wake.addingTimeInterval(-39 * 60)))
+        XCTAssertTrue(AlarmWindow.near(wake: wake, windowMin: 30, now: wake.addingTimeInterval(50 * 60)))
+        XCTAssertFalse(AlarmWindow.near(wake: wake, windowMin: 30, now: wake.addingTimeInterval(61 * 60)))
+        XCTAssertFalse(AlarmWindow.near(wake: nil, windowMin: 30, now: t0))
+    }
+
+    func testMorningLightOfferLastsAfterImAwake() {
+        XCTAssertTrue(AlarmWindow.morningLightOn(wokeAt: t0, now: t0.addingTimeInterval(20 * 60)))
+        XCTAssertFalse(AlarmWindow.morningLightOn(wokeAt: t0, now: t0.addingTimeInterval(50 * 60)))
+        XCTAssertFalse(AlarmWindow.morningLightOn(wokeAt: nil, now: t0))
+    }
 }

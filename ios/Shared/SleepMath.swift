@@ -286,3 +286,25 @@ public enum SleepWindow {
         changedAt.addingTimeInterval(holdMin * 60)
     }
 }
+
+// MARK: - the alarm's half hour
+
+public enum AlarmWindow {
+    /// Is the alarm "near": from the start of its smart window (lights rising) until an hour
+    /// after the wake time. The box only calls the alarm ringing from the wake time itself, so
+    /// without this the app showed nothing but "I'm awake" while the wake lights came up.
+    public static func near(wake: Date?, windowMin: Int?, now: Date) -> Bool {
+        guard let w = wake else { return false }
+        let lead = Double(max(windowMin ?? 30, 15) + 10) * 60
+        return now >= w.addingTimeInterval(-lead) && now <= w.addingTimeInterval(3600)
+    }
+
+    /// "I'm awake" starts the morning light dose: offer "Lights off" for this long after it.
+    public static let morningLightMin = 45.0
+
+    public static func morningLightOn(wokeAt: Date?, now: Date) -> Bool {
+        guard let t = wokeAt else { return false }
+        let age = now.timeIntervalSince(t)
+        return age >= 0 && age <= morningLightMin * 60
+    }
+}

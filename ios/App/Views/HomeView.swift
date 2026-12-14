@@ -12,8 +12,10 @@ struct HomeView: View {
                 let phase = DayContext.phase(now: tl.date,
                                              sessionRunning: model.status?.isSessionRunning ?? false,
                                              today: model.today)
-                let ringing = model.status?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
-                if phase == .night && !showFull && !ringing && !model.boxUnreachable {
+                // From the smart window's start the full Home comes back, alarm controls on top
+                // (2026-12-14: the dim night screen offered only "I'm awake" while the lights rose).
+                let alarm = model.alarmNear(now: tl.date)
+                if phase == .night && !showFull && !alarm && !model.boxUnreachable {
                     NightHomeView(showFull: $showFull)
                 } else {
                     content(phase)
@@ -32,10 +34,10 @@ struct HomeView: View {
                 if model.boxUnreachable {
                     OfflineCard()
                 } else if let e = model.error { ErrorBanner(text: e) }
-                if let alert = model.status?.wakeAlert,
-                   alert.ringing == true || alert.snoozedUntil != nil {
-                    SnoozeCard(alert: alert)
+                if model.alarmNear() {
+                    SnoozeCard(alert: model.status?.wakeAlert)
                 }
+                MorningLightCard()
                 SetupChecklist()
                 if phase == .morning {
                     CheckinCard()
@@ -148,20 +150,24 @@ struct OfflineCard: View {
 
 struct SnoozeCard: View {
     @Environment(AppModel.self) private var model
-    let alert: WakeAlert
+    /// nil while the lights come up before the alarm time (the box calls it ringing only then).
+    let alert: WakeAlert?
 
     var body: some View {
-        let mins = alert.snoozeMin ?? 9
+        let mins = alert?.snoozeMin ?? 9
+        let ringing = alert?.ringing == true
         Card {
             HStack {
-                if let u = alert.snoozedUntil, let d = AlarmNotifications.parse(u) {
+                if let u = alert?.snoozedUntil, let d = AlarmNotifications.parse(u) {
                     Text("Snoozed until \(d.formatted(date: .omitted, time: .shortened))")
                         .font(.headline)
-                } else {
+                } else if ringing {
                     Text("Time to get up").font(.headline)
+                } else {
+                    Text("Your alarm is waking you").font(.headline)
                 }
                 Spacer()
-                if let n = alert.snoozeCount, n > 0 {
+                if let n = alert?.snoozeCount, n > 0 {
                     Text("snoozed \(n)×").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -169,7 +175,7 @@ struct SnoozeCard: View {
                 Button {
                     Task { await model.snooze(minutes: mins) }
                 } label: {
-                    Text(alert.snoozedUntil != nil ? "Snooze again" : "Snooze \(mins) min")
+                    Text(alert?.snoozedUntil != nil ? "Snooze again" : "Snooze \(mins) min")
                         .frame(maxWidth: .infinity, minHeight: 52)
                 }
                 .buttonStyle(.bordered)
@@ -180,9 +186,53 @@ struct SnoozeCard: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.lightsOff() }
+                } label: {
+                    Label(model.lightsOffAt != nil ? "Lights are off" : "Lights off",
+                          systemImage: "lightbulb.slash")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.lightsOffAt != nil)
+                Button {
+                    Task { await model.alarmOff() }
+                } label: {
+                    Label("Alarm off", systemImage: "alarm.waves.left.and.right")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            }
             .disabled(model.busy != nil)
-            Text("Snooze stops the bed vibrating, turns the lights off and quiets your phone, then wakes you again.")
+            .sensoryFeedback(.success, trigger: model.lightsOffAt)
+            Text("Snooze quiets the bed, the lights and your phone, then wakes you again. Alarm off stops it all and keeps the lights off; you stay in bed. I'm awake ends the night and starts your morning light.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// After "I'm awake": the morning light dose is on -- one tap turns it off.
+struct MorningLightCard: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tl in
+            if AlarmWindow.morningLightOn(wokeAt: model.wokeAt, now: tl.date),
+               model.lightsOffAt.map({ $0 < (model.wokeAt ?? .distantPast) }) ?? true {
+                Card {
+                    Label("Your morning light is on", systemImage: "sun.max.fill").font(.headline)
+                    Text("Bright light now helps set your body clock for tonight.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button {
+                        Task { await model.lightsOff() }
+                    } label: {
+                        Label("Lights off", systemImage: "lightbulb.slash")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy != nil)
+                }
+            }
         }
     }
 }

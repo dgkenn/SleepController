@@ -165,8 +165,35 @@ final class WatchModel: NSObject, WCSessionDelegate {
         await act { try await self.api.snooze(minutes: self.status?.wakeAlert?.snoozeMin) }
     }
 
-    func wakeUp() async { await act { try await self.api.wakeUp() } }
-    func alarmOff() async { await act { try await self.api.alarmOff() } }
+    func wakeUp() async {
+        await act { try await self.api.wakeUp() }
+        if error == nil { wokeAt = Date(); lightsOffAt = nil }   // the morning light comes on
+    }
+    func alarmOff() async {
+        await act { try await self.api.alarmOff() }
+        if error == nil { lightsOffAt = Date() }
+    }
+    /// Wake lights and the light-therapy lamp off, and kept off for this wake-up.
+    func lightsOff() async {
+        await act { try await self.api.lightsOff() }
+        if error == nil { lightsOffAt = Date() }
+    }
+    var wokeAt: Date?
+    var lightsOffAt: Date?
+
+    /// Ringing, snoozed, or the smart window's lights coming up: the alarm owns the screen.
+    func alarmNear(now: Date = Date()) -> Bool {
+        let s = status
+        if let a = s?.wakeAlert, a.ringing == true || a.snoozedUntil != nil { return true }
+        guard s?.isSessionRunning ?? false else { return false }
+        return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
+    }
+
+    /// "I'm up" turned the morning light on, and it hasn't been turned off since.
+    func morningLightOn(now: Date = Date()) -> Bool {
+        AlarmWindow.morningLightOn(wokeAt: wokeAt, now: now)
+            && (lightsOffAt.map { $0 < (wokeAt ?? .distantPast) } ?? true)
+    }
     func induce() async { await act { try await self.api.induce() } }
 
     // MARK: config from the phone

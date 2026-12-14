@@ -34,10 +34,21 @@ struct WatchHomeView: View {
                         Text("Open SleepCtl on your iPhone once; it sends the settings here.")
                             .font(.footnote).multilineTextAlignment(.center)
                     }
-                    if let a = model.status?.wakeAlert, a.ringing == true || a.snoozedUntil != nil {
-                        // the alarm owns the screen while it rings or is snoozed
-                        WatchAlarmScreen(alert: a)
+                    if model.alarmNear() {
+                        // the alarm owns the screen while it rings, is snoozed, or its lights rise
+                        WatchAlarmScreen(alert: model.status?.wakeAlert)
                     } else {
+                        if model.morningLightOn() {
+                            Button {
+                                WKInterfaceDevice.current().play(.click)
+                                Task { await model.lightsOff() }
+                            } label: {
+                                Label("Lights off", systemImage: "lightbulb.slash")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .tint(.orange)
+                            .disabled(model.busy)
+                        }
                         WatchContextView()
                     }
                     if let e = model.error ?? heart.error {

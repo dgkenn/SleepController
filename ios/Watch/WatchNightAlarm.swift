@@ -6,22 +6,23 @@ import WatchKit
 struct WatchAlarmScreen: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
-    let alert: WakeAlert
+    /// nil while the wake lights rise before the alarm time (the box calls it ringing only then).
+    let alert: WakeAlert?
 
     var body: some View {
         VStack(spacing: 8) {
-            if let u = alert.snoozedUntil, let d = WatchSnooze.parse(u) {
+            if let u = alert?.snoozedUntil, let d = WatchSnooze.parse(u) {
                 Text("Snoozed until \(d.formatted(date: .omitted, time: .shortened))")
                     .font(.footnote)
             } else {
-                Label("Alarm", systemImage: "alarm.waves.left.and.right.fill")
+                Label(alert?.ringing == true ? "Alarm" : "Waking you", systemImage: "alarm.waves.left.and.right.fill")
                     .font(.footnote).foregroundStyle(.orange)
             }
             Button {
                 WKInterfaceDevice.current().play(.click)
                 Task { await model.snooze() }
             } label: {
-                Text("Snooze \(alert.snoozeMin ?? 9) min")
+                Text("Snooze \(alert?.snoozeMin ?? 9) min")
                     .font(.title3.bold()).frame(maxWidth: .infinity, minHeight: 54)
             }
             .tint(.indigo)
@@ -52,6 +53,15 @@ struct WatchAlarmScreen: View {
                 }
                 .tint(.orange)
             }
+            Button {
+                WKInterfaceDevice.current().play(.click)
+                Task { await model.lightsOff() }
+            } label: {
+                Label(model.lightsOffAt != nil ? "Lights are off" : "Lights off", systemImage: "lightbulb.slash")
+                    .font(.caption).frame(maxWidth: .infinity)
+            }
+            .tint(.gray)
+            .disabled(model.lightsOffAt != nil)
             Text("Alarm off: everything stops and you keep sleeping. I'm up: the night ends and the lights come on.")
                 .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }

@@ -54,7 +54,37 @@ struct NightLockView: View {
         return parts.isEmpty ? "SleepCtl" : parts.joined(separator: " · ")
     }
 
+    /// The wake window (lights rising) or a snooze: the alarm's buttons, right on the lock screen.
+    static func alarmNear(_ s: NightActivityAttributes.ContentState) -> Bool {
+        s.snoozedUntil != nil || s.phase == "Wake window"
+    }
+
     var body: some View {
+        VStack(spacing: 10) {
+            summary
+            if Self.alarmNear(state) {
+                HStack(spacing: 8) {
+                    Button(intent: SnoozeControlIntent()) {
+                        Label("Snooze", systemImage: "zzz").frame(maxWidth: .infinity)
+                    }
+                    .tint(.indigo)
+                    Button(intent: LightsOffIntent()) {
+                        Label("Lights off", systemImage: "lightbulb.slash").frame(maxWidth: .infinity)
+                    }
+                    .tint(.gray)
+                    Button(intent: WakeUpControlIntent()) {
+                        Label("I'm awake", systemImage: "sun.max.fill").frame(maxWidth: .infinity)
+                    }
+                    .tint(.orange)
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var summary: some View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Bed").font(.caption).foregroundStyle(.secondary)
@@ -71,6 +101,5 @@ struct NightLockView: View {
             }
             Spacer(minLength: 0)
         }
-        .foregroundStyle(.white)
     }
 }

@@ -139,6 +139,8 @@ public final class APIClient: @unchecked Sendable {
     public func wakeUp() async throws { try await request("POST", "/tonight/wake-up") }
     /// While it rings: stop the bed, the lights and the phone and keep sleeping (the night goes on).
     public func alarmOff() async throws { try await request("POST", "/tonight/alarm-off") }
+    /// Wake lights and the light-therapy lamp off now, and kept off for the rest of this wake-up.
+    public func lightsOff() async throws { try await request("POST", "/wake/light", json: ["on": false]) }
 
     public func snooze(minutes: Int? = nil) async throws {
         var body: [String: Any] = [:]

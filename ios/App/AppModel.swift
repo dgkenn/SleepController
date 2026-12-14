@@ -248,8 +248,42 @@ final class AppModel {
 
     func wakeUp() async {
         await run("wake") { try await self.api.wakeUp() }
+        if error == nil {
+            // "I'm awake" starts the morning light dose: Home offers "Lights off" for a while
+            wokeAt = Date()
+            Store.shared.defaults.set(wokeAt, forKey: "woke.at")
+            lightsOffAt = nil
+        }
         AlarmNotifications.shared.cancelAll()
         await NightstandMonitor.shared.stop()
+    }
+
+    /// When "I'm awake" was last tapped here (the morning light came on then).
+    var wokeAt: Date? = Store.shared.defaults.object(forKey: "woke.at") as? Date
+    /// When "Lights off" was last tapped (hides the button until the next wake-up).
+    var lightsOffAt: Date?
+
+    /// Wake lights and the light-therapy lamp off now, and kept off for this wake-up.
+    func lightsOff() async {
+        await run("lights") { try await self.api.lightsOff() }
+        if error == nil { lightsOffAt = Date() }
+    }
+
+    /// The alarm stops and the lights go off and stay off; the night is not ended (stay in bed).
+    func alarmOff() async {
+        await run("alarm-off") { try await self.api.alarmOff() }
+        if error == nil { lightsOffAt = Date() }
+        AlarmNotifications.shared.cancelAll()
+    }
+
+    /// From the smart window's start (lights rising) to an hour after the alarm, while a night
+    /// runs or the alarm rings: Home shows Snooze / Lights off / Alarm off / I'm awake.
+    func alarmNear(now: Date = Date()) -> Bool {
+        let s = status
+        let ringing = s?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
+        if ringing { return true }
+        guard s?.isSessionRunning ?? false else { return false }
+        return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
     }
 
     func induce() async { await run("induce") { try await self.api.induce() } }
