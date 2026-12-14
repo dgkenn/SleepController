@@ -618,3 +618,27 @@ def test_an_absolute_set_from_the_app_is_not_logged_twice():
     n_after = repo.conn.execute(
         "SELECT COUNT(*) FROM actions WHERE action_name='manual_override'").fetchone()[0]
     assert n_after == n_before          # POST /tonight/temp files its own record
+
+
+def test_the_readonly_file_hands_the_bed_over_and_back(tmp_path, monkeypatch):
+    """PC <-> cloud hand-over: .run/readonly makes this daemon (and its client) read-only at
+    the next command poll, and removing it restores the setting it started with."""
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+
+    class _C:
+        read_only = False
+
+    d.client = _C()
+    d.dry_run = False
+    if hasattr(d, "_started_dry_run"):
+        del d._started_dry_run
+    monkeypatch.setenv("SLEEPCTL_DB", str(tmp_path / "sleepctl.db"))
+    (tmp_path / ".run").mkdir()
+    d._apply_readonly_switch()
+    assert d.dry_run is False
+    (tmp_path / ".run" / "readonly").write_text("handed over")
+    d._apply_readonly_switch()
+    assert d.dry_run is True and d.client.read_only is True
+    (tmp_path / ".run" / "readonly").unlink()
+    d._apply_readonly_switch()
+    assert d.dry_run is False and d.client.read_only is False

@@ -1,0 +1,10 @@
+#cloud-config
+# Paste into Oracle's "Create instance" -> Show advanced options -> Management ->
+# "Paste cloud-init script" (or pass as user data anywhere). The server installs itself at
+# first boot (~15 min: Python packages and the dashboard build); watch it with
+#   sudo tail -f /var/log/sleepctl-install.log
+# Nothing secret here: the Eight Sleep login, the dashboard password and the rest arrive later
+# with 'sudo sleepctl import', straight from the PC.
+package_update: true
+runcmd:
+  - [bash, -c, "curl -fsSL https://raw.githubusercontent.com/dgkenn/SleepController/claude/confident-gates-rg7af0/deploy/cloud/install.sh -o /root/sleepctl-install.sh && SLEEPCTL_BRANCH=claude/confident-gates-rg7af0 bash /root/sleepctl-install.sh"]

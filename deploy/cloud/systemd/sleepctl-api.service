@@ -1,0 +1,19 @@
+[Unit]
+Description=SleepController API (127.0.0.1:8000)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+WorkingDirectory=@ROOT@/dashboard/api
+EnvironmentFile=@ROOT@/deploy/.env
+Environment=PYTHONPATH=@ROOT@:@ROOT@/dashboard/api
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@ROOT@/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+StandardOutput=append:@ROOT@/.run/api.log
+StandardError=append:@ROOT@/.run/api.log
+
+[Install]
+WantedBy=multi-user.target

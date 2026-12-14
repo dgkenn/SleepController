@@ -1,0 +1,8 @@
+[Unit]
+Description=SleepController supervisor tick (updates, wedge restarts, backups, health, funnel)
+
+[Service]
+Type=oneshot
+# root: it restarts services and runs git/pip/npm as the service user (runuser)
+ExecStart=/usr/bin/python3 @ROOT@/deploy/cloud/supervisor.py tick
+TimeoutStartSec=1800

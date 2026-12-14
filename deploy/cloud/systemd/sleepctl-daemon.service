@@ -1,0 +1,23 @@
+[Unit]
+Description=SleepController control daemon (drives the Pod through Eight Sleep's cloud)
+After=network-online.target sleepctl-api.service
+Wants=network-online.target
+# Not before the PC's data is here: a fresh database would start learning from nothing.
+ConditionPathExists=@ROOT@/.run/imported
+
+[Service]
+User=@USER@
+WorkingDirectory=@ROOT@
+EnvironmentFile=@ROOT@/deploy/.env
+Environment=PYTHONPATH=@ROOT@:@ROOT@/dashboard/api
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@ROOT@/.venv/bin/python @ROOT@/dashboard/daemon/run_daemon.py
+Restart=always
+RestartSec=10
+# Give a tick in flight time to finish (the Pod write it may be making).
+TimeoutStopSec=30
+StandardOutput=append:@ROOT@/.run/daemon.log
+StandardError=append:@ROOT@/.run/daemon.err
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=SleepController web dashboard (127.0.0.1:3000; /api proxied to the API)
+After=network-online.target sleepctl-api.service
+
+[Service]
+User=@USER@
+WorkingDirectory=@ROOT@/dashboard/web
+Environment=API_URL=http://127.0.0.1:8000
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+ExecStart=/usr/bin/env npm start -- -H 127.0.0.1 -p 3000
+Restart=always
+RestartSec=5
+StandardOutput=append:@ROOT@/.run/web.log
+StandardError=append:@ROOT@/.run/web.err
+
+[Install]
+WantedBy=multi-user.target

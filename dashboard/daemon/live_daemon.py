@@ -1789,9 +1789,38 @@ class LiveDashboardDaemon:
         except Exception as exc:  # pragma: no cover - network dependent
             self._log(f"WARNING: could not check/disable Hot Flash mode: {exc!r}")
 
+    #: ``.run/readonly``: the hand-over switch (see _apply_readonly_switch).
+    READONLY_SWITCH = "readonly"
+
+    def _apply_readonly_switch(self) -> None:
+        """While ``.run/readonly`` exists this daemon writes nothing to the Pod (dry-run, and
+        through it a read-only client), whatever its environment says. It is how the home PC
+        hands the bed to a cloud server, and back, without two controllers ever writing at once
+        (scripts/move-to-cloud.ps1 -HandOver on the PC; ``sleepctl read-only`` on the server).
+        A file, not an env var: the PC's watchdog reads deploy\\.env only when it starts, so a
+        changed setting would not reach a daemon it restarts. Removing the file returns the
+        daemon to the dry-run setting it started with. Checked every command poll (~2 s)."""
+        try:
+            on = os.path.exists(os.path.join(bridge.run_dir(), self.READONLY_SWITCH))
+        except Exception:
+            return
+        if not hasattr(self, "_started_dry_run"):
+            self._started_dry_run = self.dry_run
+        want = True if on else self._started_dry_run
+        if want == self.dry_run:
+            return
+        self.dry_run = want
+        msg = ("read-only switch ON (.run/readonly): no writes to the Pod from this machine"
+               if on else "read-only switch removed: back to "
+               + ("dry-run" if want else "controlling the bed"))
+        self._log(msg)
+        self._emit_event("device", "warn" if on else "info", "readonly_switch", msg,
+                         {"readonly": bool(on), "dry_run": bool(want)})
+
     async def _apply_commands(self) -> bool:
         """Drain the dashboard command queue, applying each to the REAL device. Returns
         True if any device-affecting change occurred."""
+        self._apply_readonly_switch()
         changed = False
         self._last_applied_commands = []   # reset each call; read by the blackbox recorder
         while True:
