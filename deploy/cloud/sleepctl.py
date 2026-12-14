@@ -37,7 +37,11 @@ def need_root():
 
 
 def run(args, **kw):
-    return subprocess.run(args, text=True, capture_output=True, **kw)
+    """Never raises for a missing program (e.g. tailscale before 'setup'): returncode 127."""
+    try:
+        return subprocess.run(args, text=True, capture_output=True, **kw)
+    except FileNotFoundError as exc:
+        return subprocess.CompletedProcess(args, 127, "", str(exc))
 
 
 def env() -> dict:
@@ -119,7 +123,7 @@ def status():
             print(f"  {name}: {open(os.path.join(RUN, name)).read().strip()[:160]}")
         except OSError:
             pass
-    print(f"  code: {run(['git', '-C', ROOT, 'log', '-1', '--format=%h %s']).stdout.strip()[:100]}")
+    print(f"  code: {run(['git', '-c', f'safe.directory={ROOT}', '-C', ROOT, 'log', '-1', '--format=%h %s']).stdout.strip()[:100]}")
 
 
 def setup():

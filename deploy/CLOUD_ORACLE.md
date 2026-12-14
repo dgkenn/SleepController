@@ -1,3 +1,6 @@
+> **Superseded (2026-12-13):** use [`deploy/cloud/README.md`](cloud/README.md). This June Docker
+> setup predates the self-updater, backups, health publishing and the PC hand-over.
+
 # Always-on cloud server (Oracle Cloud Always-Free)
 
 Run the whole system on a free Linux VM so it controls your Pod 24/7 — independent of your home
