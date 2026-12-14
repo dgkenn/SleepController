@@ -175,10 +175,9 @@ final class PhoneFlowTests: CrawlTestCase {
         guard plus.waitForExistence(timeout: 20) else { return step(flow, "dial on Home", false) }
         _ = waitUntil(15) { plus.isEnabled }
         let r0 = box.requestMark, c0 = box.commandMark
-        plus.tap()
-        plus.tap()
-        let shows = app.staticTexts["+2 pending"].waitForExistence(timeout: 2)
-        step(flow, "two quick taps show +2 at once", shows)
+        plus.doubleTap()      // two taps 0.1 s apart (two .tap() calls take a second each)
+        let shows = app.staticTexts["+2 pending"].waitForExistence(timeout: 1.5)
+        step(flow, "two quick taps show +2 at once", shows, shows ? "" : describeScreen())
         Thread.sleep(forTimeInterval: 3)
         let n = nudges(since: r0)
         step(flow, "two quick taps go as one request", n.count == 1,
@@ -221,7 +220,8 @@ final class PhoneFlowTests: CrawlTestCase {
         let says = waitUntil(12) {
             app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Snoozed until'")).firstMatch.exists
         }
-        step(flow, "Snooze: Home says until when", says)
+        step(flow, "Snooze: Home says until when", says, says ? "" : describeScreen()
+             + " · box snoozed_until \((box.status()["wake_alert"] as? [String: Any])?["snoozed_until"] ?? "-")")
         step(flow, "Snooze: the button now says Snooze again",
              waitUntil(5) { app.buttons["alarm.snooze"].label == "Snooze again" })
         let r0 = box.requestMark, c0 = box.commandMark
@@ -249,7 +249,8 @@ final class PhoneFlowTests: CrawlTestCase {
         }
         let up = waitCall(Call(method: "POST", path: "/tonight/wake-up", command: "woke_up"),
                           since: r2, cmdSince: c2)
-        step(flow, "I'm awake: the night ends", up == nil, up ?? "")
+        step(flow, "I'm awake: the night ends", up == nil, up == nil ? "" : (up ?? "") + "; " + describeScreen()
+             + " · box state \(box.status()["state"] ?? "-")")
         step(flow, "I'm awake: Home offers the morning light off",
              app.buttons["morning.lightsOff"].waitForExistence(timeout: 15))
         step(flow, "no crash through the whole wake-up", app.state == .runningForeground)

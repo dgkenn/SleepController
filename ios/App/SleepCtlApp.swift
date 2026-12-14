@@ -34,6 +34,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions:
                          [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if DEBUG
+        // UI tests (a simulated box): no animations to wait out between presses
+        if Store.testBox != nil { UIView.setAnimationsEnabled(false) }
+        #endif
         AlarmNotifications.shared.configure()
         BackgroundRefresh.register()
         WatchBridge.shared.activate()

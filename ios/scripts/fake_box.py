@@ -63,6 +63,13 @@ def run_daemon(dirpath: str) -> None:
             return datetime.now()
 
         def read_frame(self):
+            # the scripted night never runs out: an exhausted script reports an empty bed,
+            # which ended every night the tests started (the alarm buttons vanished)
+            if self.source.exhausted:
+                from sleepctl.adapters.simulator import SimulatorActuator, SimulatorSource
+                self.source = SimulatorSource("normal", seed=7)
+                self.actuator = SimulatorActuator(self.source)
+                self._extra = 0
             f = super().read_frame()
             try:
                 f.timestamp = datetime.now()
@@ -183,7 +190,9 @@ def build_app(dirpath: str):
                 x["payload"] = json.loads(x["payload"]) if x["payload"] else None
             except Exception:
                 pass
-        return {"items": rows, "last": rows[-1]["id"] if rows else since}
+        # the newest id in the table (a mark), whatever `since` was
+        top = _rows("SELECT COALESCE(MAX(id), 0) AS m FROM commands")[0]["m"]
+        return {"items": rows, "last": top}
 
     @app.get("/__test__/events")
     def t_events(since: int = 0):

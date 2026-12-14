@@ -115,7 +115,10 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func setTemp(_ f: Double) async throws {
-        try await request("POST", "/tonight/temp", json: ["target_f": (f * 10).rounded() / 10])
+        // The dial's top steps map past 110 °F (+9.3 and up: 111 °F), which the box refuses (422):
+        // Manual "Apply" at +10 failed. The Pod's range is 55-110 °F either way.
+        let clamped = min(Dial.maxF, max(Dial.minF, f.isFinite ? f : 81))
+        try await request("POST", "/tonight/temp", json: ["target_f": (clamped * 10).rounded() / 10])
     }
 
     /// One Eight Sleep dial step (+1 / -1) from where the bed is heading.
