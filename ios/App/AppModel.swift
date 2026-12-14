@@ -11,6 +11,9 @@ final class AppModel {
     var status: BedStatus? = Store.shared.lastStatus
     var error: String?
     var busy: String?
+    /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
+    /// the Home screen then shows the offline card with direct Eight Sleep control.
+    var boxUnreachable = false
     /// True unless the box answered 401 (its login is switched on): then the sign-in screen shows.
     var loggedIn: Bool = true
     var lastUpdated: Date? = Store.shared.lastStatusAt
@@ -47,6 +50,7 @@ final class AppModel {
             status = s
             lastUpdated = Date()
             error = nil
+            boxUnreachable = false
             if changedWake { AlarmNotifications.shared.sync(with: s) }
             LiveNight.sync(with: s)
             WatchBridge.shared.push(status: s)
@@ -56,6 +60,7 @@ final class AppModel {
             logout()
             error = APIError.unauthorized.errorDescription
         } catch {
+            if case APIError.unreachable = error { boxUnreachable = true }
             self.error = error.localizedDescription
         }
     }

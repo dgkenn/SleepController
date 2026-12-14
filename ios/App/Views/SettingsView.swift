@@ -35,6 +35,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Home: \(Store.defaultLocalURL). Away: your Tailscale address ending in /sleep. The app tries the one that worked last first.")
                 }
+                EightSleepSection()
                 Section("Alarm on this phone") {
                     Button("Allow notifications") {
                         Task {
@@ -94,5 +95,41 @@ struct SettingsView: View {
         let s = WCSession.default
         if !s.isPaired { return "no Watch paired" }
         return s.isWatchAppInstalled ? "installed" : "not installed"
+    }
+}
+
+
+/// Sign in to Eight Sleep so the phone can steer the bed itself when the bed's computer is off.
+/// Only the sign-in tokens are kept, in this phone's Keychain; the password is not stored.
+struct EightSleepSection: View {
+    @State private var eight = EightModel.shared
+    @State private var email = ""
+    @State private var password = ""
+
+    var body: some View {
+        Section {
+            if eight.signedIn {
+                Label("Signed in. The Home screen can steer the bed when the computer is off.",
+                      systemImage: "checkmark.circle")
+                    .font(.footnote)
+                Button("Sign out of Eight Sleep", role: .destructive) { eight.signOut() }
+            } else {
+                TextField("Eight Sleep email", text: $email)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .keyboardType(.emailAddress).textContentType(.username)
+                SecureField("Eight Sleep password", text: $password)
+                    .textContentType(.password)
+                Button("Sign in") {
+                    Task {
+                        await eight.signIn(email: email, password: password)
+                        if eight.signedIn { password = "" }
+                    }
+                }
+                .disabled(email.isEmpty || password.isEmpty || eight.busy)
+                if let e = eight.error { Text(e).font(.footnote).foregroundStyle(.orange) }
+            }
+        } header: { Text("Eight Sleep (backup control)") } footer: {
+            Text("Used only when the bed's computer can't be reached. Your password goes straight to Eight Sleep and isn't saved.")
+        }
     }
 }

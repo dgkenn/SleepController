@@ -9,7 +9,9 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    if let e = model.error { ErrorBanner(text: e) }
+                    if model.boxUnreachable {
+                        OfflineCard()
+                    } else if let e = model.error { ErrorBanner(text: e) }
                     if let alert = model.status?.wakeAlert,
                        alert.ringing == true || alert.snoozedUntil != nil {
                         SnoozeCard(alert: alert)
@@ -33,6 +35,68 @@ struct HomeView: View {
             }
             .refreshable { await model.refresh() }
         }
+    }
+}
+
+/// Shown when the bed's computer can't be reached. The Pod keeps its last setting; this card
+/// opens the Eight Sleep app, and (once you sign in to Eight Sleep in Settings) steers the bed
+/// directly through Eight Sleep's cloud.
+struct OfflineCard: View {
+    @Environment(\.openURL) private var openURL
+    @State private var eight = EightModel.shared
+
+    var body: some View {
+        Card {
+            Label("Bed computer is off or out of reach", systemImage: "wifi.slash")
+                .font(.headline)
+            Text("The bed is holding its last setting. Smart steering, the alarm program and the live sensors are paused until the computer is back.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if eight.signedIn {
+                directControls
+            } else {
+                Text("Sign in to Eight Sleep in Settings to change the bed's temperature from here.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button {
+                openURL(URL(string: "eightsleep://")!) { ok in
+                    if !ok { openURL(URL(string: "https://www.eightsleep.com")!) }
+                }
+            } label: {
+                Text("Open the Eight Sleep app").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+        }
+        .task { if eight.signedIn { await eight.reload() } }
+    }
+
+    @ViewBuilder private var directControls: some View {
+        if let st = eight.state {
+            let dial = Dial.dial(level: Double(st.level))
+            HStack {
+                Text(st.isOn ? "Dial \(Dial.format(dial))" : "Off").font(.title2.bold())
+                Spacer()
+                if st.isOn {
+                    Text("\(Int(Dial.fahrenheit(level: Double(st.level)).rounded()))°F water")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        HStack(spacing: 10) {
+            Button { Task { await eight.step(-1) } } label: {
+                Image(systemName: "minus").frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.bordered)
+            Button { Task { await eight.step(1) } } label: {
+                Image(systemName: "plus").frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.bordered)
+            Button(role: .destructive) { Task { await eight.off() } } label: {
+                Text("Off").frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.bordered)
+        }
+        .disabled(eight.busy)
+        if let e = eight.error { ErrorBanner(text: e) }
     }
 }
 
