@@ -57,12 +57,12 @@ xcodegen generate --spec project.yml || fail "xcodegen failed"
 
 # Push (alerts from the box) and Time Sensitive (they break through Focus) exist only in this
 # paid-account build: a free-account sideload of ci_build.sh's IPA can't sign them, so they are
-# added to the generated (git-ignored) entitlements here, not in project.yml. "development" is
-# what Xcode writes; exporting for App Store Connect re-signs it as production.
+# added to the generated (git-ignored) entitlements here, not in project.yml. "production": the
+# archive is signed for App Store distribution (below), whose profiles carry production push.
 ENT=App/SleepCtl.entitlements
 [ -f "$ENT" ] || fail "xcodegen did not write $ENT"
-/usr/libexec/PlistBuddy -c "Add :aps-environment string development" "$ENT" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :aps-environment development" "$ENT"
+/usr/libexec/PlistBuddy -c "Add :aps-environment string production" "$ENT" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :aps-environment production" "$ENT"
 /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.time-sensitive bool true" "$ENT" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :com.apple.developer.usernotifications.time-sensitive true" "$ENT"
 # HomeKit (the bedroom's thermostat / sensor: App/RoomSensors.swift), paid builds only as well.
@@ -74,11 +74,13 @@ errors() {   # $1 = log: the lines that explain a failed archive/export/upload, 
     | sed -e "s|$ROOT/||g" | awk '!seen[$0]++' | head -14 | awk '{printf "%s%%0A", $0}'
 }
 
-# 1. Archive, signed for development by Xcode's automatic signing (cloud).
+# 1. Archive, signed for App Store distribution by Xcode's automatic signing (cloud). Development
+#    signing would need a registered iPhone (Apple: "Your team has no devices"); distribution
+#    profiles need none.
 xcodebuild -project SleepCtl.xcodeproj -scheme SleepCtl -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$OUT/SleepCtl.xcarchive" \
   -derivedDataPath build "${AUTH[@]}" \
-  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="Apple Development" \
+  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="Apple Distribution" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   archive > "$OUT/archive.log" 2>&1
 status=$?
