@@ -92,7 +92,7 @@ def main() -> int:
     except Exception:
         print("::error::ASC_PRIVATE_KEY could not sign: paste the whole .p8 text, BEGIN to END lines")
         return 1
-    code, body = get(tok, "/v1/apps?limit=200&fields[apps]=bundleId")
+    code, body = get(tok, "/v1/apps?limit=200&fields[apps]=bundleId,name")
     if code == 401:
         print("::error::App Store Connect refused the key (401): the Key ID, Issuer ID and .p8 do "
               "not belong together, or the key was revoked. Check that ASC_KEY_ID matches the .p8 "
@@ -102,6 +102,10 @@ def main() -> int:
         print(f"::error::App Store Connect answered {code} to a list of apps")
         return 1
     ids = [a.get("attributes", {}).get("bundleId") for a in body.get("data", [])]
+    for a in body.get("data", []):
+        at = a.get("attributes", {})
+        if re.search(r"home|sleep", f"{at.get('name')} {at.get('bundleId')}", re.I):
+            print(f"::notice::app record: \"{at.get('name')}\" bundle {at.get('bundleId')}")
     print(f"::notice::API key accepted; {len(ids)} app record(s); "
           f"com.dgkenn.sleepctl {'registered' if 'com.dgkenn.sleepctl' in ids else 'NOT registered yet'}")
     code, _ = get(tok, "/v1/certificates?limit=1")

@@ -74,18 +74,35 @@ errors() {   # $1 = log: the lines that explain a failed archive/export/upload, 
     | sed -e "s|$ROOT/||g" | awk '!seen[$0]++' | head -14 | awk '{printf "%s%%0A", $0}'
 }
 
-# 1. Archive, signed for App Store distribution by Xcode's automatic signing (cloud). Development
-#    signing would need a registered iPhone (Apple: "Your team has no devices"); distribution
-#    profiles need none.
+# 1. Archive UNSIGNED, then stamp each bundle with its own entitlements (ad-hoc signature).
+#    Automatic signing always archives for development first, and development profiles need a
+#    registered device on the team ("Your team has no devices"). The export below re-signs
+#    everything for App Store distribution in the cloud, taking the entitlements (HealthKit, the
+#    App Group, push, HomeKit) from these signatures; distribution profiles need no device.
 xcodebuild -project SleepCtl.xcodeproj -scheme SleepCtl -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$OUT/SleepCtl.xcarchive" \
-  -derivedDataPath build "${AUTH[@]}" \
-  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="Apple Distribution" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+  -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   archive > "$OUT/archive.log" 2>&1
 status=$?
 tail -30 "$OUT/archive.log"
 [ $status -eq 0 ] || fail "archive failed:%0A$(errors "$OUT/archive.log")"
+A="$OUT/SleepCtl.xcarchive/Products/Applications/SleepCtl.app"
+stamp() {   # $1 bundle, $2 entitlements file
+  [ -d "$1" ] || fail "missing bundle $1"
+  [ -f "$2" ] || fail "missing entitlements $2"
+  codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements "$2" "$1" \
+    || fail "could not stamp $(basename "$1")"
+}
+# inside out: the Watch's widget, the Watch app, the phone's widget, then the app
+WATCH=$(ls -d "$A"/Watch/*.app 2>/dev/null | head -1)
+if [ -n "$WATCH" ]; then
+  for x in "$WATCH"/PlugIns/*.appex; do [ -d "$x" ] && stamp "$x" WatchWidgets/SleepCtlWatchWidgets.entitlements; done
+  stamp "$WATCH" Watch/SleepCtlWatch.entitlements
+fi
+for x in "$A"/PlugIns/*.appex; do [ -d "$x" ] && stamp "$x" Widgets/SleepCtlWidgets.entitlements; done
+stamp "$A" "$ENT"
 echo "::notice::archived build $BUILD_NUMBER"
 
 # 2. What is inside (no team ID in the output: entitlement KEYS only).
