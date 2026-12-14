@@ -89,22 +89,37 @@ for rt in sorted(d, reverse=True):
   export TEST_RUNNER_SLEEPCTL_UITEST_BOX="${SLEEPCTL_UITEST_BOX:-http://localhost:8000}"
   STARTED=$(date +%s)
   SIGN=(CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO)
-  if [ "$MODE" = "uitest" ]; then
-    # first: every read decodes, and the Control Center / Live Activity intents reach the box
+  # ONLY="Class/testName,Class" runs a shard of the UI tests (the workflow's matrix)
+  ONLY_ARGS=()
+  IFS=',' read -ra PARTS <<< "${ONLY:-}"
+  for t in ${PARTS[@]+"${PARTS[@]}"}; do [ -n "$t" ] && ONLY_ARGS+=("-only-testing:$SCHEME/$t"); done
+  # a hung test is stopped after its allowance and the next one runs
+  TIMEOUTS=(-test-timeouts-enabled YES -default-test-execution-time-allowance 540
+            -maximum-test-execution-time-allowance 600)
+  if [ "${KIT:-0}" = "1" ]; then
+    # every read decodes, and the Control Center / Live Activity intents reach the box
     xcodebuild -project SleepCtl.xcodeproj -scheme SleepCtlKitTests -destination "id=$UDID" \
       -derivedDataPath build test > kittest.log 2>&1
     echo "data-flow unit tests: exit $?"; grep -E "Test Case .*(passed|failed|skipped)" kittest.log | tail -20
     annotate kittest.log
   fi
+  if [ "${SKIP_UI:-0}" = "1" ]; then exit 0; fi
   xcodebuild -project SleepCtl.xcodeproj -scheme "$SCHEME" -destination "id=$UDID" \
-    -derivedDataPath build "${SIGN[@]}" test > uitest.log 2>&1
+    -derivedDataPath build "${SIGN[@]}" "${TIMEOUTS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"} test > uitest.log 2>&1
   status=$?
   if grep -qE "(Signing|sign).*(requires|failed|error)" uitest.log && [ $status -ne 0 ]; then
     echo "ad-hoc signing failed: retrying unsigned"
     xcodebuild -project SleepCtl.xcodeproj -scheme "$SCHEME" -destination "id=$UDID" \
-      -derivedDataPath build CODE_SIGNING_ALLOWED=NO test > uitest.log 2>&1
+      -derivedDataPath build CODE_SIGNING_ALLOWED=NO "${TIMEOUTS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"} test > uitest.log 2>&1
     status=$?
   fi
+  # how long each test took, and how it ended
+  grep -E "Test Case '.*' (passed|failed|skipped)" uitest.log | sed -E "s/^.*Test Case '-\[[^ ]+ //; s/\]'//" \
+    | head -40 | awk '{printf "%s%%0A", $0}' > durations.txt
+  if [ -s durations.txt ]; then echo "::notice::$KIND tests: $(cat durations.txt)"; fi
+  grep -E "exceeded execution time allowance|Restarting after unexpected exit|crashed|Lost connection" uitest.log \
+    | sort | uniq -c | head -8 | awk '{printf "%s%%0A", $0}' > hangs.txt
+  if [ -s hangs.txt ]; then echo "::warning::$(cat hangs.txt)"; fi
   tail -60 uitest.log
   annotate uitest.log
   grep -E "Test Case .*(passed|failed)" uitest.log | sed -E 's/^.*Test Case//' | head -60

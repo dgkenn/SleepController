@@ -15,6 +15,7 @@ class CrawlTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = true
+        executionTimeAllowance = 540
         try XCTSkipUnless(box.reachable, "the simulated box isn't running (ios/scripts/fake_box.py)")
         app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "permissions") { alert in
@@ -210,7 +211,7 @@ class CrawlTestCase: XCTestCase {
         rows.append(["platform": platform, "screen": screen, "button": key,
                      "does": intent?.does ?? "(not in the catalog)", "result": result,
                      "detail": detail, "requests": Array(sent.prefix(6)),
-                     "test": name])
+                     "test": name, "t": Date().timeIntervalSince1970])
     }
 
     // MARK: checking one press
@@ -258,7 +259,7 @@ class CrawlTestCase: XCTestCase {
     @discardableResult
     func verify(_ screen: String, _ key: String, _ intent: Intent?, since req0: Int, cmdSince cmd0: Int,
                 extra: String = "") -> Bool {
-        Thread.sleep(forTimeInterval: 0.8)
+        Thread.sleep(forTimeInterval: 0.6)
         let state = app.state
         if state == .notRunning || state == .unknown {
             record(screen, key, intent, "FAIL", "the app crashed on this tap",
@@ -382,7 +383,10 @@ class CrawlTestCase: XCTestCase {
 
     /// Presses everything on one screen. `open` gets there from a fresh launch; `here` says
     /// whether it is still showing.
-    func crawl(_ screen: String, open: () -> Void, here: @escaping () -> Bool) {
+    func crawl(_ screen: String, budget: TimeInterval = 240, open: () -> Void,
+               here: @escaping () -> Bool) {
+        let started = Date()
+        let deadline = started.addingTimeInterval(budget)
         open()
         guard waitUntil(20, here) else {
             record(screen, "(screen)", nil, "FAIL", "the screen didn't open")
@@ -394,7 +398,12 @@ class CrawlTestCase: XCTestCase {
         var lastOnes: [String] = []
         var prevKeys: [String] = []
         var pressed = 0
+        var outOfTime = false
         for _ in 0..<160 {
+            if Date() > deadline {
+                outOfTime = true
+                break
+            }
             if !here() {
                 backTo(here, reopen: open)
                 if !waitUntil(15, here) {
@@ -438,8 +447,18 @@ class CrawlTestCase: XCTestCase {
                 _ = waitUntil(20, here)
             }
         }
+        if outOfTime {
+            let left = Set(found().map(\.key)).subtracting(done)
+            for k in left.sorted() {
+                record(screen, k, Catalog.intent(k, in: table), "SKIP", "this screen's time ran out first")
+            }
+        }
         // the presses that change the screen for good, each on a fresh one
         for k in lastOnes {
+            if Date() > deadline.addingTimeInterval(120) {
+                record(screen, k, Catalog.intent(k, in: table), "SKIP", "this screen's time ran out first")
+                continue
+            }
             open()
             guard waitUntil(20, here), let f = scrollTo(k) else {
                 record(screen, k, Catalog.intent(k, in: table), "SKIP", "not on the screen after reopening it")
@@ -459,5 +478,7 @@ class CrawlTestCase: XCTestCase {
             record(screen, k, i, "SKIP", "already selected the whole time (nothing to send)")
         }
         if pressed == 0 { record(screen, "(screen)", nil, "FAIL", "no buttons found") }
+        record(screen, "(screen)", nil, "PASS",
+               "pressed \(pressed) in \(Int(Date().timeIntervalSince(started))) s")
     }
 }

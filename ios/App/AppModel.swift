@@ -82,6 +82,19 @@ final class AppModel {
     /// every button down for 5 s).
     private var pollFailures = 0
     private var dayTask: Task<Void, Never>?
+    private var lastShown: String?
+
+    /// What the widgets, the Live Activity and the Watch show, coarsely: the status itself
+    /// changes every poll (its timestamp, a sensor's decimals).
+    private static func shownKey(_ s: BedStatus) -> String {
+        func r(_ v: Double?, _ step: Double = 1) -> String {
+            guard let v, v.isFinite else { return "-" }
+            return String(Int((v / step).rounded()))
+        }
+        return [s.state ?? "", s.mode ?? "", "\(s.powerOn ?? true)", s.wake?.wakeTime ?? "",
+                "\(s.wakeAlert?.ringing ?? false)", s.wakeAlert?.snoozedUntil ?? "",
+                r(s.headingLevel), r(s.bedNow?.nowLevel, 5), r(s.room?.f)].joined(separator: "|")
+    }
 
     func refresh() async {
         guard loggedIn else { return }
@@ -90,7 +103,9 @@ final class AppModel {
         do {
             let s = try await api.status()
             guard gen == refreshGen else { return }
-            let changed = s != status
+            let shown = Self.shownKey(s)
+            let changed = shown != lastShown
+            lastShown = shown
             let changedWake = s.wake != status?.wake || s.wakeAlert != status?.wakeAlert
             status = s
             lastUpdated = Date()
