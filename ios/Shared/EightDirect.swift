@@ -69,7 +69,7 @@ public final class EightDirect {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try JSONSerialization.data(withJSONObject: b)
+        req.httpBody = try JSONSerialization.data(withJSONObject: JSONSafe.clean(b))
         let (data, code) = try await send(req)
         guard code == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -110,7 +110,7 @@ public final class EightDirect {
         req.setValue("Bearer \(s.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body { req.httpBody = try JSONSerialization.data(withJSONObject: body) }
+        if let body { req.httpBody = try JSONSerialization.data(withJSONObject: JSONSafe.clean(body)) }
         let (data, code) = try await send(req)
         if code == 401 { throw EightError.signedOut }
         guard (200..<300).contains(code) else { throw EightError.http(code) }

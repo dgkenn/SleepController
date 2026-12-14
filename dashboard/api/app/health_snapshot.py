@@ -433,6 +433,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "control": _control_block(repo),
         "hds": _hds_block(run_dir),
         "phone_alarm": _phone_alarm_block(repo),
+        "app_crashes": _app_crashes_block(repo),
         "apple_health": _apple_health_block(repo),
         "pod_raw": _pod_raw_block(repo),
         "sleep_automation": _automation_block(repo),
@@ -569,6 +570,16 @@ def _wake_light_block(repo) -> dict:
     except Exception as exc:
         out["error"] = type(exc).__name__
     return out
+
+
+def _app_crashes_block(repo) -> dict:
+    """The phone app's crashes (MetricKit, app.app_crashes): build, exception, signal and frame
+    offsets only -- enough to find the bug, nothing personal."""
+    try:
+        from app import app_crashes
+        return app_crashes.public_block(repo.conn)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
 
 
 def _phone_alarm_block(repo) -> dict:

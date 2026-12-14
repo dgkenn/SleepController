@@ -673,6 +673,29 @@ def room_climate_get(repo=Depends(repo_dep), user: str = AuthDep):
     return {"latest": cur, "feel": feel}
 
 
+class AppCrashBody(BaseModel):
+    platform: str = Field(default="iphone", max_length=12)
+    build: str = Field(default="", max_length=20)
+    os: str = Field(default="", max_length=40)
+    time: float | None = Field(default=None, allow_inf_nan=False)
+    exception: str = Field(default="", max_length=300)
+    reason: str = Field(default="", max_length=1000)
+    frames: list[str] = Field(default_factory=list, max_length=60)
+
+
+@app.post("/app/crash")
+def app_crash(body: AppCrashBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """A crash of the iPhone app, reported by it on the next launch (MetricKit)."""
+    from app import app_crashes
+    return app_crashes.record(repo.conn, body.model_dump())
+
+
+@app.get("/app/crashes")
+def app_crashes_list(repo=Depends(repo_dep), user: str = AuthDep):
+    from app import app_crashes
+    return {"crashes": app_crashes.recent(repo.conn)}
+
+
 @app.get("/review/weekly")
 def review_weekly(repo=Depends(repo_dep), user: str = AuthDep):
     """The last 7 nights vs the 4 weeks before, the disruptors that showed up, and one

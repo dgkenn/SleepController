@@ -98,8 +98,13 @@ final class PulseCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         if session.canAddOutput(out) { session.addOutput(out) }
         session.commitConfiguration()
         try dev.lockForConfiguration()
-        dev.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
-        dev.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
+        // an unsupported frame duration throws an Objective-C exception (a crash): only ask
+        // for 30 fps when the active format offers it
+        if dev.activeFormat.videoSupportedFrameRateRanges.contains(where: {
+            $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate }) {
+            dev.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
+            dev.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
+        }
         dev.unlockForConfiguration()
         device = dev
         frames.reset()

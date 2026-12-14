@@ -181,6 +181,13 @@ struct AboutSection: View {
             ShareLink(item: report) {
                 Label("Share diagnostics", systemImage: "square.and.arrow.up")
             }
+            let crashes = CrashReporter.shared.recent()
+            if !crashes.isEmpty {
+                ShareLink(item: crashes.map(\.summary).joined(separator: "\n\n")) {
+                    Label("Share \(crashes.count) recent crash\(crashes.count == 1 ? "" : "es")",
+                          systemImage: "exclamationmark.triangle")
+                }
+            }
         } header: { Text("About") } footer: {
             Text("Diagnostics contain no passwords or tokens: paste them into a chat when something is off.")
         }

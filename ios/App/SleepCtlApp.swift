@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // UI tests (a simulated box): no animations to wait out between presses
         if Store.testBox != nil { UIView.setAnimationsEnabled(false) }
         #endif
+        CrashReporter.shared.start()        // last run's crash, if any, with its cause
         AlarmNotifications.shared.configure()
         BackgroundRefresh.register()
         WatchBridge.shared.activate()
