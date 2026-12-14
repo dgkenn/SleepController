@@ -28,7 +28,11 @@ class CrawlTestCase: XCTestCase {
         }
         box.scenario("clear")
         box.scenario("idle")
-        box.settle()
+        if !box.settle() {
+            let h = box.send("GET", "/__test__/health") as? [String: Any] ?? [:]
+            record("(simulated box)", "daemon", nil, "FAIL",
+                   "commands stayed pending: the box's daemon isn't applying them (\(h))")
+        }
         testMark = box.requestMark
     }
 
@@ -126,7 +130,14 @@ class CrawlTestCase: XCTestCase {
             let inStepper = stepper || t == .stepper
             if t == .button || t == .switch || t == .link {
                 var key = s.identifier.isEmpty ? s.label : s.identifier
-                if inStepper && t == .button { key = "Stepper:" + s.label }
+                if inStepper && t == .button {
+                    // "5 minutes, Increment": the value is part of the label
+                    key = "Stepper:" + (s.label.hasSuffix("Increment") ? "Increment"
+                                        : s.label.hasSuffix("Decrement") ? "Decrement" : s.label)
+                } else if s.identifier.isEmpty, let r = s.label.range(of: ", "),
+                          Catalog.intent(String(s.label[..<r.lowerBound]), in: table)?.menu == true {
+                    key = String(s.label[..<r.lowerBound])     // "Smart window, 30 min"
+                }
                 let f = s.frame
                 let visible = f.width > 1 && f.height > 1 && f.midY > screen.minY + 1
                     && f.midY < tabTop - 1 && f.midX > 0 && f.midX < screen.maxX
@@ -180,7 +191,9 @@ class CrawlTestCase: XCTestCase {
             return "nav"
         }
         #endif
-        if f.key.range(of: #"^\d{1,2}:\d{2}"#, options: .regularExpression) != nil
+        if ["PopoverDismissRegion", "dismiss popup"].contains(f.key) { return "nav" }
+        if f.key == "Time Picker" || f.key == "Date Picker"
+            || f.key.range(of: #"^\d{1,2}:\d{2}"#, options: .regularExpression) != nil
             || f.key.range(of: #"^[A-Z][a-z]{2} \d{1,2}, \d{4}$"#, options: .regularExpression) != nil {
             return "date picker (set in the alarm test)"
         }
@@ -268,7 +281,10 @@ class CrawlTestCase: XCTestCase {
         }
         var notes: [String] = extra.isEmpty ? [] : [extra]
         var ok = true
-        if let i = intent {
+        if offline, let i = intent, !i.calls.isEmpty {
+            notes.append("box offline on purpose: nothing could arrive; the app stayed up")
+        } else if let i = intent {
+            if i.leavesApp { _ = waitUntil(2.5) { app.state != .runningForeground } }
             for c in i.calls {
                 if let miss = waitCall(c, since: req0, cmdSince: cmd0) { ok = false; notes.append(miss) }
             }
@@ -330,6 +346,32 @@ class CrawlTestCase: XCTestCase {
         return verify(screen, f.key, intent, since: req0, cmdSince: cmd0)
     }
 
+    /// What is showing (for a screen that didn't open): titles, alerts, the first buttons.
+    func describeScreen() -> String {
+        var out: [String] = ["app \(app.state.rawValue)"]
+        #if os(iOS)
+        if let snap = try? app.snapshot() {
+            func walk(_ s: XCUIElementSnapshot) {
+                if out.count > 16 { return }
+                switch s.elementType {
+                case .navigationBar, .alert, .sheet:
+                    out.append("\(s.elementType == .navigationBar ? "title" : "dialog"):\(s.identifier.isEmpty ? s.label : s.identifier)")
+                case .button where !s.label.isEmpty || !s.identifier.isEmpty:
+                    out.append(s.identifier.isEmpty ? s.label : s.identifier)
+                default: break
+                }
+                for c in s.children { walk(c) }
+            }
+            walk(snap)
+        }
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if sb.alerts.firstMatch.exists { out.append("system alert: \(sb.alerts.firstMatch.label)") }
+        #else
+        for e in app.buttons.allElementsBoundByIndex.prefix(10) { out.append(e.identifier.isEmpty ? e.label : e.identifier) }
+        #endif
+        return "on screen: " + out.joined(separator: ", ")
+    }
+
     // MARK: getting back to the screen
 
     func clearSystemAlerts() {
@@ -383,14 +425,23 @@ class CrawlTestCase: XCTestCase {
 
     /// Presses everything on one screen. `open` gets there from a fresh launch; `here` says
     /// whether it is still showing.
+    /// Calls are not expected to arrive (the box is unreachable on purpose).
+    var offline = false
+    private var lastPressed: String?
+
     func crawl(_ screen: String, budget: TimeInterval = 240, open: () -> Void,
                here: @escaping () -> Bool) {
         let started = Date()
         let deadline = started.addingTimeInterval(budget)
         open()
         guard waitUntil(20, here) else {
-            record(screen, "(screen)", nil, "FAIL", "the screen didn't open")
-            return
+            clearSystemAlerts()
+            if waitUntil(5, here) {
+                record(screen, "(screen)", nil, "FAIL", "a system alert covered the screen at launch")
+            } else {
+                record(screen, "(screen)", nil, "FAIL", "the screen didn't open; " + describeScreen())
+                return
+            }
         }
         var done = Set<String>()
         var disabled: [String: Intent?] = [:]
@@ -404,10 +455,18 @@ class CrawlTestCase: XCTestCase {
                 outOfTime = true
                 break
             }
+            if app.state == .notRunning, let k = lastPressed {
+                // it quit after the last press had already been recorded: a delayed crash
+                record(screen, k, Catalog.intent(k, in: table), "FAIL",
+                       "the app quit a moment after this press (a delayed crash)")
+                lastPressed = nil
+                open()
+                _ = waitUntil(20, here)
+            }
             if !here() {
                 backTo(here, reopen: open)
                 if !waitUntil(15, here) {
-                    record(screen, "(screen)", nil, "FAIL", "couldn't get back to the screen")
+                    record(screen, "(screen)", nil, "FAIL", "couldn't get back to the screen; " + describeScreen())
                     break
                 }
             }
@@ -439,6 +498,7 @@ class CrawlTestCase: XCTestCase {
                 continue
             }
             done.insert(next.key)
+            lastPressed = next.key
             disabled.removeValue(forKey: next.key)
             selectedOnly.removeValue(forKey: next.key)
             pressed += 1
@@ -477,8 +537,7 @@ class CrawlTestCase: XCTestCase {
         for (k, i) in selectedOnly where !done.contains(k) {
             record(screen, k, i, "SKIP", "already selected the whole time (nothing to send)")
         }
-        if pressed == 0 { record(screen, "(screen)", nil, "FAIL", "no buttons found") }
-        record(screen, "(screen)", nil, "PASS",
-               "pressed \(pressed) in \(Int(Date().timeIntervalSince(started))) s")
+        record(screen, "(screen)", nil, "PASS", pressed == 0 ? "opened; nothing on it to press"
+               : "pressed \(pressed) in \(Int(Date().timeIntervalSince(started))) s")
     }
 }

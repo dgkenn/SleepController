@@ -120,7 +120,11 @@ def build_app(dirpath: str):
     async def record(request: Request, call_next):
         body = await request.body()
         path = request.url.path
-        if request.method == "GET" and path == "/checkin/status" and force["checkin"]:
+        if request.method == "GET" and path == "/":
+            # the web dashboard lives on the real box's :3000; here, a stand-in page
+            from fastapi.responses import HTMLResponse
+            resp = HTMLResponse("<html><body><h1>Dashboard</h1><p>simulated box</p></body></html>")
+        elif request.method == "GET" and path == "/checkin/status" and force["checkin"]:
             resp = JSONResponse({"due": True, "date": datetime.now().date().isoformat()})
         elif request.method == "GET" and path == "/alerts/active" and force["alert"]:
             resp = JSONResponse({"active": [{"key": "uitest", "title": "Water tank low",
@@ -152,10 +156,18 @@ def build_app(dirpath: str):
 
     @app.get("/__test__/health")
     def t_health():
-        hb = os.path.join(ROOT, ".run", "daemon.heartbeat")
-        age = time.time() - os.path.getmtime(hb) if os.path.exists(hb) else None
         rt = _rows("SELECT updated FROM runtime_state WHERE id = 1")
-        return {"ok": True, "daemon_heartbeat_age_s": age, "runtime": rt}
+        age = None
+        try:
+            u = datetime.fromisoformat(rt[0]["updated"])
+            age = (datetime.now(u.tzinfo) - u).total_seconds()
+        except Exception:
+            pass
+        exits = ""
+        p = os.path.join(dirpath, "daemon_exits.log")
+        if os.path.exists(p):
+            exits = open(p).read()[-500:]
+        return {"ok": True, "daemon_tick_age_s": age, "daemon_exits": exits}
 
     @app.get("/__test__/requests")
     def t_requests(since: int = 0):
@@ -270,8 +282,11 @@ def up(dirpath: str, port: int, wait: bool = True) -> list:
             if api.poll() is not None:
                 raise SystemExit(f"API exited: see {dirpath}/api.log")
             time.sleep(1)
-    daemon = subprocess.Popen([sys.executable, me, "_daemon", "--dir", dirpath],
-                              stdout=logs[1], stderr=subprocess.STDOUT, cwd=ROOT)
+    def start_daemon():
+        return subprocess.Popen([sys.executable, "-u", me, "_daemon", "--dir", dirpath],
+                                stdout=logs[1], stderr=subprocess.STDOUT, cwd=ROOT)
+
+    daemon = start_daemon()
     # the daemon is up once it has applied a command
     _send("POST", f"http://127.0.0.1:{port}/tonight/mode", {"mode": "auto"})
     deadline = time.time() + 180
@@ -294,7 +309,19 @@ def up(dirpath: str, port: int, wait: bool = True) -> list:
             sys.exit(0)
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        while api.poll() is None and daemon.poll() is None:
+        restarts = 0
+        while api.poll() is None:
+            if daemon.poll() is not None:
+                # the daemon died: say so (the tests report it) and start it again
+                restarts += 1
+                with open(os.path.join(dirpath, "daemon_exits.log"), "a") as f:
+                    f.write(f"{datetime.now().isoformat()} daemon exited {daemon.returncode}; "
+                            f"restart {restarts}\n")
+                logs[1].write(f"\n===== daemon exited {daemon.returncode}; restart {restarts} =====\n")
+                logs[1].flush()
+                if restarts > 30:
+                    break
+                daemon = start_daemon()
             time.sleep(2)
         stop()
     return [api, daemon]

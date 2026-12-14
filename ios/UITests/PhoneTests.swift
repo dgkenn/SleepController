@@ -56,6 +56,7 @@ final class PhoneScreensTests: CrawlTestCase {
 
     func testHomeOffline() {
         // a box address that answers nothing: the offline card after a few missed polls
+        offline = true
         crawl("Home · bed computer offline", open: { [unowned self] in
             launch(boxURL: "http://localhost:9")
             tab("Home")
