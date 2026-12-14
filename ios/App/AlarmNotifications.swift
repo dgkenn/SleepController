@@ -128,6 +128,7 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     }
 
     static func parse(_ iso: String) -> Date? {
+        if let d = Hypnogram.date(iso) { return d }     // the shared parser: every shape the box sends
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = f.date(from: iso) { return d }

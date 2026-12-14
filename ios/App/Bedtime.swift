@@ -11,9 +11,11 @@ import HealthKit
 @MainActor
 enum Bedtime {
     static func start(sessionRunning: Bool) async throws {
-        await NightstandMonitor.shared.start()
-        startWatch()
+        // the bed first: the nightstand can sit on the microphone prompt, and the night must not
+        // wait for it (2026-12-14, found by the UI tests)
         if !sessionRunning { try await APIClient.shared.induce() }
+        startWatch()
+        await NightstandMonitor.shared.start()
     }
 
     static func wake() async throws {
