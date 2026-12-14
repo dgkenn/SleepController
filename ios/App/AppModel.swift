@@ -227,9 +227,14 @@ final class AppModel {
         }
     }
 
-    func submitCheckin(rested: Int) async {
-        await run("checkin") { try await self.api.checkin(rested: Double(rested) * 2) }
-        checkinDue = false
+    /// The morning survey: rested 1-5 (sent as 0-10), and whatever else was answered.
+    func submitCheckin(rested: Int, grogginess: Double?, awakenings: Int?, onset: String?,
+                       factors: [String: Bool]?) async {
+        await run("checkin") {
+            try await self.api.checkin(rested: Double(rested) * 2, grogginess: grogginess,
+                                       awakeningsFelt: awakenings, onsetFeel: onset, factors: factors)
+        }
+        if error == nil { checkinDue = false }
     }
 
     func setMode(_ mode: String) async { await run("mode") { try await self.api.setMode(mode) } }

@@ -140,45 +140,104 @@ struct SetupChecklist: View {
 
 // MARK: - morning
 
-/// "How rested?" on the phone too: the box's learners calibrate against these.
+/// The morning check-in: everything the box's learners read (wake tuning, the thermal wake
+/// ramp, felt-vs-measured, the ML reward and its confounders). Only "rested" is required.
 struct CheckinCard: View {
     @Environment(AppModel.self) private var model
-    @State private var sent: Int?
+    @State private var rested: Int?
+    @State private var groggy: Double?
+    @State private var wakes: Int?
+    @State private var onset: String?
+    @State private var factors: Set<String> = []
+    @State private var saved = false
+
+    private let chips: [(String, String)] = [("stress", "Stress"), ("late_work", "Worked late"),
+                                             ("alcohol", "Alcohol"), ("caffeine", "Late caffeine"),
+                                             ("illness", "Unwell"), ("travel", "Travel")]
 
     var body: some View {
-        if model.checkinDue || sent != nil {
+        if model.checkinDue || saved {
             Card {
                 SectionLabel(text: "Morning check-in")
-                if let n = sent {
-                    Label("Thanks: \(n) of 5 saved. Your bed learns from these.", systemImage: "checkmark.circle.fill")
+                if saved {
+                    Label("Saved. Your bed learns from every answer.", systemImage: "checkmark.circle.fill")
                         .font(.subheadline).foregroundStyle(Theme.good)
                 } else {
                     Text("How rested do you feel?").font(.headline)
                     HStack(spacing: 8) {
                         ForEach(1...5, id: \.self) { n in
-                            Button {
-                                Task {
-                                    await model.submitCheckin(rested: n)
-                                    if model.error == nil { sent = n }
-                                }
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text(["😫", "🥱", "😐", "🙂", "😄"][n - 1]).font(.title2)
-                                    Text("\(n)").font(.caption2).foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 56)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                            choice(["😫", "🥱", "😐", "🙂", "😄"][n - 1] + "\n\(n)", selected: rested == n) {
+                                rested = n
                             }
-                            .buttonStyle(.plain)
                         }
                     }
-                    .disabled(model.busy != nil)
-                    .sensoryFeedback(.success, trigger: sent)
-                    Text("1 exhausted · 5 great. It takes two seconds and it's what tells the bed whether a night actually worked.")
+                    question("Groggy on waking?")
+                    HStack(spacing: 8) {
+                        ForEach([("Clear", 1.0), ("A bit", 4.0), ("Very", 8.0)], id: \.0) { o in
+                            choice(o.0, selected: groggy == o.1) { groggy = o.1 }
+                        }
+                    }
+                    question("Wake-ups you remember")
+                    HStack(spacing: 8) {
+                        ForEach(0...3, id: \.self) { n in
+                            choice(n == 3 ? "3+" : "\(n)", selected: wakes == n) { wakes = n }
+                        }
+                    }
+                    question("Fell asleep")
+                    HStack(spacing: 8) {
+                        ForEach([("Quickly", "quick"), ("Normally", "normal"), ("Slowly", "slow")], id: \.1) { o in
+                            choice(o.0, selected: onset == o.1) { onset = o.1 }
+                        }
+                    }
+                    question("Anything unusual yesterday?")
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
+                              spacing: 8) {
+                        ForEach(chips, id: \.0) { c in
+                            choice(c.1, selected: factors.contains(c.0)) {
+                                if factors.contains(c.0) { factors.remove(c.0) } else { factors.insert(c.0) }
+                            }
+                        }
+                    }
+                    Button {
+                        guard let r = rested else { return }
+                        Task {
+                            // the chip set is sent only if one was touched: an untouched set
+                            // must not clear what the web card already recorded
+                            let f: [String: Bool]? = factors.isEmpty ? nil
+                                : Dictionary(uniqueKeysWithValues: chips.map { ($0.0, factors.contains($0.0)) })
+                            await model.submitCheckin(rested: r, grogginess: groggy, awakenings: wakes,
+                                                      onset: onset, factors: f)
+                            if model.error == nil { saved = true }
+                        }
+                    } label: {
+                        Text("Save").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent).tint(Theme.mid)
+                    .disabled(rested == nil || model.busy != nil)
+                    .sensoryFeedback(.success, trigger: saved)
+                    Text("Only \"rested\" is needed. The rest teaches the alarm and the bed what works for you.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private func question(_ t: String) -> some View {
+        Text(t).font(.subheadline.weight(.medium)).padding(.top, 2)
+    }
+
+    private func choice(_ label: String, selected: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.footnote.weight(selected ? .semibold : .regular))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(selected ? Theme.mid.opacity(0.35) : Color.white.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Theme.mid : .clear))
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: selected)
     }
 }
 

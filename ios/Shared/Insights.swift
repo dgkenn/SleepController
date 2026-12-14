@@ -101,6 +101,18 @@ public extension APIClient {
         (try decode(AlertsEnvelope.self, try await request("GET", "/alerts/active"))).active ?? []
     }
 
+    /// The full morning survey (POST /checkin). Everything but `rested` is optional; `factors`,
+    /// when sent, is the whole chip set (an unticked chip is a "no").
+    func checkin(rested: Double, grogginess: Double?, awakeningsFelt: Int?, onsetFeel: String?,
+                 factors: [String: Bool]?) async throws {
+        var body: [String: Any] = ["rested": max(0, min(10, rested))]
+        if let g = grogginess { body["grogginess"] = max(0, min(10, g)) }
+        if let a = awakeningsFelt { body["awakenings_felt"] = max(0, min(20, a)) }
+        if let o = onsetFeel { body["onset_feel"] = o }
+        if let f = factors { body["factors"] = f }
+        try await request("POST", "/checkin", json: body)
+    }
+
     func checkinStatus() async throws -> CheckinStatus {
         try decode(CheckinStatus.self, try await request("GET", "/checkin/status"))
     }

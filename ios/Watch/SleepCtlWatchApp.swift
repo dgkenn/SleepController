@@ -205,6 +205,8 @@ struct WatchCheckin: View {
     @AppStorage("mood.lastDate") private var moodDate = ""
     @State private var sending = false
     @State private var failed = false
+    /// Rested is tapped; grogginess is next (the alarm's wake tuning learns from it).
+    @State private var rested: Int?
 
     private var today: String {
         let f = DateFormatter()
@@ -221,15 +223,28 @@ struct WatchCheckin: View {
     var body: some View {
         if due {
             VStack(spacing: 4) {
-                Text("How rested?").font(.footnote)
-                HStack(spacing: 3) {
-                    ForEach(1...5, id: \.self) { n in
-                        Button("\(n)") { Task { await send(n) } }
-                            .font(.footnote.bold())
-                            .buttonStyle(.bordered)
+                if let r = rested {
+                    Text("Groggy on waking?").font(.footnote)
+                    HStack(spacing: 3) {
+                        ForEach([("Clear", 1.0), ("A bit", 4.0), ("Very", 8.0)], id: \.0) { o in
+                            Button(o.0) { Task { await send(r, grogginess: o.1) } }
+                                .font(.caption2.bold())
+                                .buttonStyle(.bordered)
+                        }
                     }
+                    Button("Skip") { Task { await send(r, grogginess: nil) } }
+                        .font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary)
+                } else {
+                    Text("How rested?").font(.footnote)
+                    HStack(spacing: 3) {
+                        ForEach(1...5, id: \.self) { n in
+                            Button("\(n)") { rested = n }
+                                .font(.footnote.bold())
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    Text("1 exhausted · 5 great").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                Text("1 exhausted · 5 great").font(.system(size: 10)).foregroundStyle(.secondary)
                 if failed {
                     Text("Couldn't reach the bed; try again.").font(.caption2).foregroundStyle(.orange)
                 }
@@ -257,11 +272,12 @@ struct WatchCheckin: View {
             && (5..<22).contains(Calendar.current.component(.hour, from: Date()))
     }
 
-    private func send(_ n: Int) async {
+    private func send(_ n: Int, grogginess: Double?) async {
         sending = true
         defer { sending = false }
         do {
-            try await APIClient.shared.checkin(rested: Double(n) * 2)
+            try await APIClient.shared.checkin(rested: Double(n) * 2, grogginess: grogginess,
+                                               awakeningsFelt: nil, onsetFeel: nil, factors: nil)
             lastDate = today
             failed = false
         } catch {
