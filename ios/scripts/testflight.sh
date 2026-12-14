@@ -57,12 +57,12 @@ xcodegen generate --spec project.yml || fail "xcodegen failed"
 
 # Push (alerts from the box) and Time Sensitive (they break through Focus) exist only in this
 # paid-account build: a free-account sideload of ci_build.sh's IPA can't sign them, so they are
-# added to the generated (git-ignored) entitlements here, not in project.yml. "production": the
-# archive is signed for App Store distribution (below), whose profiles carry production push.
+# added to the generated (git-ignored) entitlements here, not in project.yml. "development" is
+# what Xcode writes for the archive; exporting for App Store Connect re-signs it as production.
 ENT=App/SleepCtl.entitlements
 [ -f "$ENT" ] || fail "xcodegen did not write $ENT"
-/usr/libexec/PlistBuddy -c "Add :aps-environment string production" "$ENT" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :aps-environment production" "$ENT"
+/usr/libexec/PlistBuddy -c "Add :aps-environment string development" "$ENT" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :aps-environment development" "$ENT"
 /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.time-sensitive bool true" "$ENT" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :com.apple.developer.usernotifications.time-sensitive true" "$ENT"
 # HomeKit (the bedroom's thermostat / sensor: App/RoomSensors.swift), paid builds only as well.
@@ -74,40 +74,22 @@ errors() {   # $1 = log: the lines that explain a failed archive/export/upload, 
     | sed -e "s|$ROOT/||g" | awk '!seen[$0]++' | head -14 | awk '{printf "%s%%0A", $0}'
 }
 
-# 1. Archive UNSIGNED, then stamp each bundle with its own entitlements (ad-hoc signature).
-#    Automatic signing always archives for development first, and development profiles need a
-#    registered device on the team ("Your team has no devices"). The export below re-signs
-#    everything for App Store distribution in the cloud, taking the entitlements (HealthKit, the
-#    App Group, push, HomeKit) from these signatures; distribution profiles need no device.
+# 1. Archive, signed for development by Xcode's automatic signing (cloud). Needs at least one
+#    device registered on the team (developer.apple.com > Devices); the export below re-signs
+#    for App Store distribution. A signed archive carries the team the export signs in with.
 xcodebuild -project SleepCtl.xcodeproj -scheme SleepCtl -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$OUT/SleepCtl.xcarchive" \
-  -derivedDataPath build \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+  -derivedDataPath build "${AUTH[@]}" \
+  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="Apple Development" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   archive > "$OUT/archive.log" 2>&1
 status=$?
 tail -30 "$OUT/archive.log"
-[ $status -eq 0 ] || fail "archive failed:%0A$(errors "$OUT/archive.log")"
-A="$OUT/SleepCtl.xcarchive/Products/Applications/SleepCtl.app"
-stamp() {   # $1 bundle, $2 entitlements file
-  [ -d "$1" ] || fail "missing bundle $1"
-  [ -f "$2" ] || fail "missing entitlements $2"
-  codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements "$2" "$1" \
-    || fail "could not stamp $(basename "$1")"
-}
-# inside out: the Watch's widget, the Watch app, the phone's widget, then the app
-WATCH=$(ls -d "$A"/Watch/*.app 2>/dev/null | head -1)
-if [ -n "$WATCH" ]; then
-  for x in "$WATCH"/PlugIns/*.appex; do [ -d "$x" ] && stamp "$x" WatchWidgets/SleepCtlWatchWidgets.entitlements; done
-  stamp "$WATCH" Watch/SleepCtlWatch.entitlements
+if [ $status -ne 0 ]; then
+  grep -q "no devices from which to generate" "$OUT/archive.log" && \
+    fail "Apple needs one device on the team first: developer.apple.com > Certificates, Identifiers & Profiles > Devices > + (the iPhone's UDID), then run this again"
+  fail "archive failed:%0A$(errors "$OUT/archive.log")"
 fi
-for x in "$A"/PlugIns/*.appex; do [ -d "$x" ] && stamp "$x" Widgets/SleepCtlWidgets.entitlements; done
-stamp "$A" "$ENT"
-# An unsigned archive carries no team, and the export then fails to sign in ("team: (null)",
-# "Authentication failed"): record the team in the archive's metadata as a signed one would.
-AI="$OUT/SleepCtl.xcarchive/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :ApplicationProperties:Team string $APPLE_TEAM_ID" "$AI" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :ApplicationProperties:Team $APPLE_TEAM_ID" "$AI"
 echo "::notice::archived build $BUILD_NUMBER"
 
 # 2. What is inside (no team ID in the output: entitlement KEYS only).

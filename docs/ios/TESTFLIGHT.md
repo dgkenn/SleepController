@@ -37,6 +37,10 @@ logs and feedback screenshots on a `ci-reports` branch. This repository is **pub
    On an iPhone, to copy the `.p8` text: Files → long-press it → Rename to end in `.txt` → open →
    Select All → Copy. **Never paste any of these into a chat**; if one ends up there, revoke the
    key in App Store Connect and make a new one.
+3b. **One device.** Automatic signing archives for development first, which Apple only allows
+   with at least one device on the team: developer.apple.com → Certificates, Identifiers &
+   Profiles → Devices → **+** → iOS, a name, the iPhone's UDID (Sideloadly or the Apple Devices
+   app shows it; never commit it, the repository is public).
 4. **First build** (Claude pushes a `[testflight]` commit). It signs, and in doing so registers
    `com.dgkenn.homebase`, `.widgets`, `.watchkitapp` and `.watchkitapp.widgets` with HealthKit and the App Group. The
    upload then fails once with "no app record": that is expected.
