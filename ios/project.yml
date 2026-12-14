@@ -87,14 +87,14 @@ targets:
         UIBackgroundModes: [fetch, processing, audio]
         BGTaskSchedulerPermittedIdentifiers:
           - com.dgkenn.sleepctl.refresh
-        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+        SleepCtlAppGroup: group.com.dgkenn.homebase
     entitlements:
       path: App/SleepCtl.entitlements
       properties:
         com.apple.developer.healthkit: true
         com.apple.developer.healthkit.access: []
         com.apple.developer.healthkit.background-delivery: true
-        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+        com.apple.security.application-groups: [group.com.dgkenn.homebase]
     dependencies:
       - target: SleepCtlWidgets
       - target: SleepCtlWatch
@@ -123,11 +123,11 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+        SleepCtlAppGroup: group.com.dgkenn.homebase
     entitlements:
       path: Widgets/SleepCtlWidgets.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+        com.apple.security.application-groups: [group.com.dgkenn.homebase]
 
   SleepCtlWatch:
     type: application
@@ -151,7 +151,7 @@ targets:
         WKCompanionAppBundleIdentifier: com.dgkenn.homebase
         ITSAppUsesNonExemptEncryption: false
         WKBackgroundModes: [workout-processing, mindfulness]
-        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+        SleepCtlAppGroup: group.com.dgkenn.homebase
         NSMotionUsageDescription: >-
           SleepCtl measures your movement overnight so the bed can tell when you fall asleep
           and when you wake.
@@ -168,7 +168,7 @@ targets:
       properties:
         com.apple.developer.healthkit: true
         com.apple.developer.healthkit.access: []
-        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+        com.apple.security.application-groups: [group.com.dgkenn.homebase]
     dependencies:
       - target: SleepCtlWatchWidgets
 
@@ -194,11 +194,11 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-        SleepCtlAppGroup: group.com.dgkenn.sleepctl
+        SleepCtlAppGroup: group.com.dgkenn.homebase
     entitlements:
       path: WatchWidgets/SleepCtlWatchWidgets.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.dgkenn.sleepctl]
+        com.apple.security.application-groups: [group.com.dgkenn.homebase]
 
   SleepCtlKitTests:
     type: bundle.unit-test
