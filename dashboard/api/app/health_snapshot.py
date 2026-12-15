@@ -307,6 +307,12 @@ def _learning_block(repo) -> dict:
         out["experiments"] = auto_experiments.snapshot(repo)
     except Exception as exc:
         out["experiments"] = {"error": type(exc).__name__}
+    try:
+        # the cached nightly result, reduced to metric names, n, r/rho and verdicts
+        from sleepctl.learning import comfort_correlates
+        out["comfort_correlates"] = comfort_correlates.snapshot(repo.conn)
+    except Exception as exc:
+        out["comfort_correlates"] = {"error": type(exc).__name__}
     return out
 
 

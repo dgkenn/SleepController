@@ -69,3 +69,27 @@ The Pod's "room" sensor is in the bed system, not the room. On 2026-12-03/04 it 
 If the Hue bridge has a **motion sensor** (every one has a thermometer), the box finds it on its
 own and uses it as the bedroom temperature, ahead of the Pod's sensor and without the Pod's
 correction. Nothing to set up beyond the Hue pairing that is already done.
+
+## Which measurement explains your comfort? (analysis only)
+
+`GET /comfort/correlates` (`sleepctl/learning/comfort_correlates.py`) asks whether something
+other than the bed temperature explains what you find comfortable. It changes nothing on the bed.
+
+- **Candidates, per night:** the bed setting (water °F), the Pod's bed-surface reading, the room
+  (Pod, thermometer-corrected; HomeKit if stored), outside (`context.outdoor_temp_f`), your wrist
+  temperature (Apple sleeping wrist temperature), and the gaps: wrist − bed, wrist − room,
+  bed − room, bed − outside, and the bed corrected for the room (bed − 0.3 × (usual room − room)).
+- **Question 1, the temperature you choose** (`comfort_revealed`, overall and per phase): does
+  the room, the weather or your wrist explain why some nights you choose warmer? A one-variable
+  model is compared with one fixed comfort temperature. Bed readings are left out here: the bed
+  follows your choice, so they would explain it trivially.
+- **Question 2, cold vs warm nights** (your hand on the dial + the morning "too cold / just
+  right / too warm", via `room_comfort.comfort_errors`): does any measurement separate them
+  better than the bed setting alone, on the same nights?
+- **Honest with few nights:** every model is judged leave-one-night-out. A measurement is
+  called better only if it cuts that error by 10% or more AND the bootstrap 95% interval of its
+  rank correlation excludes zero. No statistics below 6 nights; two-variable models (e.g. bed +
+  room) only from 12. What is missing is listed ("No wrist temperature on N of M nights").
+- Runs at the nightly close-out and is cached in `settings_kv` (`comfort_correlates`, private).
+  The public health snapshot (`learning_program.comfort_correlates`) carries only metric names,
+  n, r/rho and verdicts: no nights, no temperatures.

@@ -5818,6 +5818,18 @@ class LiveDashboardDaemon:
                     # re-scored when Apple's stages arrive
                 except Exception as exc:
                     self._skip("autopilot update", exc)
+                try:
+                    # Which measurement best explains your comfort (analysis only; nothing
+                    # steers on it). Cached for /comfort/correlates' readers and the snapshot.
+                    from sleepctl.learning import comfort_correlates
+                    cc = comfort_correlates.refresh(self.repo.conn)
+                    self._log(f"comfort correlates: chosen-temp best "
+                              f"{(cc.get('chosen_temperature') or {}).get('best')}, "
+                              f"cold/warm best {(cc.get('comfort_error') or {}).get('best')} "
+                              f"({(cc.get('nights') or {}).get('chosen')} chosen / "
+                              f"{(cc.get('nights') or {}).get('comfort_error')} rated nights)")
+                except Exception as exc:
+                    self._skip("comfort correlates", exc)
                 self._emit_event("nightly", "info", "nightly_close_out",
                                  f"nightly close-out ran for {night_date}",
                                  {"night_date": night_date})

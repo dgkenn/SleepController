@@ -788,6 +788,16 @@ def felt_outcomes(repo=Depends(repo_dep), user: str = AuthDep):
     return felt.analyse(repo.conn)
 
 
+@app.get("/comfort/correlates")
+def comfort_correlates(repo=Depends(repo_dep), user: str = AuthDep):
+    """Which thermal measurement (bed setting, bed surface, room, outside, wrist, and the gaps
+    between them) best explains what you find comfortable: the temperature you choose, and the
+    nights you were cold vs warm. Leave-one-night-out validated; analysis only, it moves nothing
+    (sleepctl/learning/comfort_correlates.py)."""
+    from sleepctl.learning import comfort_correlates as cc
+    return cc.analyse(repo.conn)
+
+
 @app.get("/autopilot")
 def autopilot_status(repo=Depends(repo_dep), user: str = AuthDep):
     """Autopilot: on/off, tonight's offsets per phase, the best offsets so far and the evidence
