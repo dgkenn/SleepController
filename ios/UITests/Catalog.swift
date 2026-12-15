@@ -267,7 +267,9 @@ enum Catalog {
         "watch.track.start": Intent(does: "Away: tracks the night without the bed", last: true),
         "watch.track.stop": Intent(does: "Stops tracking", last: true),
         "Bed at home": Intent(does: "Away: the bed's dial and night buttons", opens: "watch.dial.plus"),
-        "Breathe": Intent(does: "Opens or starts slow breathing (6 a minute, haptics)"),
+        // It starts the evening's wind-down (and the bed's program) and opens its own screen:
+        // pressed after the others, so the evening's dial is judged on the evening it shows.
+        "Breathe": Intent(does: "Opens or starts slow breathing (6 a minute, haptics)", last: true),
         "Stop": Intent(does: "Stops breathing; logs it when 30 s or more"),
         "Warm the bed": Intent(does: "Breathing also starts the bed's fall-asleep warmth"),
         "watch.day.breathe": Intent(does: "Opens daytime breathing (2 min, no bed warmth)", opens: "Breathe"),
