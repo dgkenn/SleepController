@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if Store.testBox != nil { UIView.setAnimationsEnabled(false) }
         #endif
         CrashReporter.shared.start()        // last run's crash, if any, with its cause
+        PerfProbe.start()                   // UI tests only (debug + a simulated box)
         AlarmNotifications.shared.configure()
         BackgroundRefresh.register()
         WatchBridge.shared.activate()

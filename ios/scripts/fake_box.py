@@ -240,6 +240,19 @@ def build_app(dirpath: str):
             repo.conn.close()
         return {"ok": True, "name": name}
 
+    perf: dict = {}
+
+    @app.post("/__test__/perf")
+    async def t_perf_post(request: Request):
+        """The app's own measurements (debug builds): main-thread stalls, view re-renders."""
+        perf.clear()
+        perf.update(await request.json())
+        return {"ok": True}
+
+    @app.get("/__test__/perf")
+    def t_perf_get():
+        return dict(perf)
+
     @app.post("/__test__/report")
     async def t_report(request: Request):
         """The UI tests' results, one row per button (written next to the database)."""

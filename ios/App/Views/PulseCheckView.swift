@@ -13,6 +13,7 @@ struct PulseCheckView: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = PerfProbe.render("PulseCheckView")
         Form {
             Section {
                 Text("Cover the back camera and its light with a fingertip, lightly, and keep still for a minute. Lying or sitting, before coffee.")

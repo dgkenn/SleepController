@@ -11,6 +11,7 @@ import WatchConnectivity
 struct ConnectionPill: View {
     @Environment(AppModel.self) private var model
     var body: some View {
+        let _ = PerfProbe.render("ConnectionPill")
         TimelineView(.periodic(from: .now, by: 15)) { tl in
             let info = state
             let text = info.text
@@ -53,6 +54,7 @@ struct ConnectionPill: View {
 struct AlertsBanner: View {
     @Environment(AppModel.self) private var model
     var body: some View {
+        let _ = PerfProbe.render("AlertsBanner")
         ForEach(model.alerts) { a in
             Label(a.text.replacingOccurrences(of: "Bed alert: ", with: ""),
                   systemImage: "exclamationmark.octagon.fill")
@@ -106,6 +108,7 @@ struct SetupChecklist: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.render("SetupChecklist")
         let list = items
         let done = list.filter(\.done).count
         if !hidden && done < list.count && model.status != nil {
@@ -157,6 +160,7 @@ struct CheckinCard: View {
                                              ("illness", "Unwell"), ("travel", "Travel")]
 
     var body: some View {
+        let _ = PerfProbe.render("CheckinCard")
         if model.checkinDue || saved {
             Card {
                 SectionLabel(text: "Morning check-in")
@@ -252,6 +256,7 @@ struct ReadinessRing: View {
     let score: Double
     let call: String
     var body: some View {
+        let _ = PerfProbe.render("ReadinessRing")
         let color: Color = call == "Ready" ? Theme.good : call == "Easy day" ? .orange : Theme.mid
         ZStack {
             Circle().stroke(Color.white.opacity(0.08), lineWidth: 9)
@@ -270,6 +275,7 @@ struct LastNightCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = PerfProbe.render("LastNightCard")
         let ns = model.recentNights
         let last = ns.filter { $0.date != nil }.max { ($0.date ?? "") < ($1.date ?? "") }
         if let n = last, let total = n.totalSleepMin {
@@ -315,6 +321,7 @@ struct Delta: View {
     let format: String
     let higherIsBetter: Bool
     var body: some View {
+        let _ = PerfProbe.render("Delta")
         let good = (diff >= 0) == higherIsBetter
         Text(String(format: format, diff))
             .font(.caption.weight(.semibold))
@@ -337,6 +344,7 @@ struct WindDownCard: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.render("WindDownCard")
         let items = WindDown.items(today: model.today, alarmSet: model.status?.wake?.wakeTime != nil,
                                    now: Date())
         let done = items.filter { $0.auto ?? ticked.contains($0.id) }.count
@@ -389,6 +397,7 @@ struct AlarmCard: View {
     @State private var editing = false
 
     var body: some View {
+        let _ = PerfProbe.render("AlarmCard")
         let s = model.status
         let w = s?.wake
         Button { editing = true } label: {
@@ -438,6 +447,7 @@ struct AlarmEditor: View {
     @State private var vibration = 50
 
     var body: some View {
+        let _ = PerfProbe.render("AlarmEditor")
         NavigationStack {
             Form {
                 DatePicker("Wake at", selection: $time, displayedComponents: .hourAndMinute)

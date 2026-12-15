@@ -16,6 +16,7 @@ struct TonightView: View {
     private let strengths = [(0, "Off"), (20, "Low"), (50, "Medium"), (100, "High")]
 
     var body: some View {
+        let _ = PerfProbe.render("TonightView")
         NavigationStack {
             Form {
                 if let e = model.error { Section { ErrorBanner(text: e) } }

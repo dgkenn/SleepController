@@ -4,6 +4,7 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = PerfProbe.render("RootView")
         if model.loggedIn {
             // Five tabs: a sixth hides Settings under "More". The web dashboard is in Sleep.
             TabView {
@@ -28,6 +29,7 @@ struct LoginView: View {
     @State private var address = Store.shared.localURL
 
     var body: some View {
+        let _ = PerfProbe.render("LoginView")
         NavigationStack {
             Form {
                 Section {

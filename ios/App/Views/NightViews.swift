@@ -17,6 +17,7 @@ struct NightHomeView: View {
     @State private var confirmAwake = false
 
     var body: some View {
+        let _ = PerfProbe.render("NightHomeView")
         let s = model.status
         let shown = model.shownLevel
         let canChange = model.shownPower && model.shownMode != "view"
@@ -90,6 +91,7 @@ struct CantSleepView: View {
     @State private var cooled = false
 
     var body: some View {
+        let _ = PerfProbe.render("CantSleepView")
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 step(1, "Breathe slowly", "Six breaths a minute for a few minutes calms the heart.") {
@@ -147,6 +149,7 @@ struct BreatheView: View {
     private let inS = 4.0, outS = 6.0
 
     var body: some View {
+        let _ = PerfProbe.render("BreatheView")
         let ink = night ? NightInk.text : Theme.moon
         VStack(spacing: 28) {
             Spacer()

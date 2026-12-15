@@ -15,6 +15,7 @@ struct TodayView: View {
     private let moods: [(String, Double)] = [("😣", -1), ("🙁", -0.5), ("😐", 0), ("🙂", 0.5), ("😄", 1)]
 
     var body: some View {
+        let _ = PerfProbe.render("TodayView")
         NavigationStack {
             Form {
                 Section {
@@ -115,6 +116,7 @@ struct TravelView: View {
     }()
 
     var body: some View {
+        let _ = PerfProbe.render("TravelView")
         Form {
             Section {
                 Stepper(value: $hours, in: -12...12, step: 1) {

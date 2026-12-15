@@ -15,6 +15,7 @@ struct Card<Content: View>: View {
 struct SectionLabel: View {
     let text: String
     var body: some View {
+        let _ = PerfProbe.render("SectionLabel")
         Text(text.uppercased())
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
@@ -25,6 +26,7 @@ struct SectionLabel: View {
 struct ErrorBanner: View {
     let text: String
     var body: some View {
+        let _ = PerfProbe.render("ErrorBanner")
         Label(text, systemImage: "exclamationmark.triangle.fill")
             .font(.footnote)
             .foregroundStyle(.orange)

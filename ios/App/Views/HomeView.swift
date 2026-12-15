@@ -7,6 +7,7 @@ struct HomeView: View {
     @State private var showFull = false
 
     var body: some View {
+        let _ = PerfProbe.render("HomeView")
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 60)) { tl in
                 let phase = DayContext.phase(now: tl.date,
@@ -80,6 +81,7 @@ struct OfflineCard: View {
     @State private var eight = EightModel.shared
 
     var body: some View {
+        let _ = PerfProbe.render("OfflineCard")
         Card {
             Label("Bed computer is off or out of reach", systemImage: "wifi.slash")
                 .font(.headline)
@@ -156,6 +158,7 @@ struct SnoozeCard: View {
     let alert: WakeAlert?
 
     var body: some View {
+        let _ = PerfProbe.render("SnoozeCard")
         let mins = alert?.snoozeMin ?? 9
         let ringing = alert?.ringing == true
         Card {
@@ -222,6 +225,7 @@ struct SnoozeCard: View {
 struct MorningLightCard: View {
     @Environment(AppModel.self) private var model
     var body: some View {
+        let _ = PerfProbe.render("MorningLightCard")
         TimelineView(.periodic(from: .now, by: 60)) { tl in
             if AlarmWindow.morningLightOn(wokeAt: model.wokeAt, now: tl.date),
                model.lightsOffAt.map({ $0 < (model.wokeAt ?? .distantPast) }) ?? true {
@@ -248,6 +252,7 @@ struct DialCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = PerfProbe.render("DialCard")
         let s = model.status
         let on = model.shownPower
         let canChange = on && model.shownMode != "view"
@@ -337,6 +342,7 @@ struct DialCard: View {
 struct HoldLine: View {
     @Environment(AppModel.self) private var model
     var body: some View {
+        let _ = PerfProbe.render("HoldLine")
         TimelineView(.periodic(from: .now, by: 30)) { tl in
             if (model.status?.mode ?? "auto") == "auto", let until = model.holdUntil, until > tl.date {
                 Label("Your setting holds until \(until.formatted(date: .omitted, time: .shortened)), then Autopilot takes over (and learns from it).",
@@ -357,6 +363,7 @@ struct ThermalArc: View {
     private let sweep = 270.0
 
     var body: some View {
+        let _ = PerfProbe.render("ThermalArc")
         GeometryReader { g in
             let size = min(g.size.width, g.size.height)
             let r = size / 2 - 10
@@ -405,6 +412,7 @@ struct DialButton: View {
     let enabled: Bool
     let action: () -> Void
     var body: some View {
+        let _ = PerfProbe.render("DialButton")
         let hotter = symbol == "plus"
         let tint = hotter ? Theme.hotter : Theme.colder
         Label(hotter ? "Hotter" : "Colder", systemImage: hotter ? "arrow.up" : "arrow.down")
@@ -425,6 +433,7 @@ struct MiniStat: View {
     let sub: String
     var tint: Color = .primary
     var body: some View {
+        let _ = PerfProbe.render("MiniStat")
         VStack(spacing: 2) {
             Text(title.uppercased()).font(.caption2).foregroundStyle(.secondary)
             Text(value).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
@@ -439,6 +448,7 @@ struct MiniStat: View {
 struct SessionCard: View {
     @Environment(AppModel.self) private var model
     var body: some View {
+        let _ = PerfProbe.render("SessionCard")
         let s = model.status
         Card {
             if s?.isSessionRunning ?? false {
@@ -480,6 +490,7 @@ struct SessionCard: View {
 struct NightstandLine: View {
     private var mon: NightstandMonitor { NightstandMonitor.shared }
     var body: some View {
+        let _ = PerfProbe.render("NightstandLine")
         if mon.running {
             let c = mon.counts
             Text("Nightstand sensors on · snores \(c["snore"] ?? 0) · sounds \(c["noise_spike"] ?? 0)"

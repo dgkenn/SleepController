@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var nudges: NudgeSettings?
 
     var body: some View {
+        let _ = PerfProbe.render("SettingsView")
         NavigationStack {
             Form {
                 Section {
@@ -115,6 +116,7 @@ struct EightSleepSection: View {
     @State private var password = ""
 
     var body: some View {
+        let _ = PerfProbe.render("EightSleepSection")
         Section {
             if eight.signedIn {
                 Label("Signed in. The Home screen can steer the bed when the computer is off.",
@@ -172,6 +174,7 @@ struct AboutSection: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.render("AboutSection")
         Section {
             LabeledContent("Version", value: version)
             LabeledContent("Bed computer", value: model.boxUnreachable ? "can't reach" : "connected")

@@ -8,6 +8,7 @@ struct HealthView: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = PerfProbe.render("HealthView")
         Form {
             Section {
                 Text("Your Watch's sleep stages, heart rate, HRV, breathing rate, blood oxygen and wrist temperature go to your bed's computer on their own: when Health gets new data, when you open the app, and in the background.")

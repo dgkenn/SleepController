@@ -9,6 +9,7 @@ struct DashboardView: View {
     @State private var reloadToken = 0
 
     var body: some View {
+        let _ = PerfProbe.render("DashboardView")
         NavigationStack {
             WebDashboard(url: Self.dashboardURL(path: path), reloadToken: reloadToken)
                 .ignoresSafeArea(edges: .bottom)

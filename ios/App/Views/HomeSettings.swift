@@ -8,6 +8,7 @@ struct HomeAndBedroomSection: View {
     @State private var roomResult: String?
 
     var body: some View {
+        let _ = PerfProbe.render("HomeAndBedroomSection")
         Section {
             if homeSet {
                 LabeledContent("Home", value: "set")

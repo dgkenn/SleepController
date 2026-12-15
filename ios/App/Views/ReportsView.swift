@@ -31,6 +31,7 @@ struct ReportsView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.render("ReportsView")
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -153,6 +154,7 @@ struct ReportsView: View {
 struct TrendTiles: View {
     let trends: [Trend]
     var body: some View {
+        let _ = PerfProbe.render("TrendTiles")
         if !trends.isEmpty {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 ForEach(trends) { t in
@@ -184,6 +186,7 @@ struct TrendTiles: View {
 struct NightRow: View {
     let night: NightBrief
     var body: some View {
+        let _ = PerfProbe.render("NightRow")
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(day).font(.subheadline.weight(.medium))

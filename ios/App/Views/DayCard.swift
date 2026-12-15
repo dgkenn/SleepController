@@ -8,6 +8,7 @@ struct DayCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = PerfProbe.render("DayCard")
         TimelineView(.periodic(from: .now, by: 60)) { tl in
             let t = model.today
             let phase = DayContext.phase(now: tl.date, sessionRunning: model.status?.isSessionRunning ?? false,

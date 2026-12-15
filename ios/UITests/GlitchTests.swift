@@ -26,6 +26,20 @@ final class PhoneGlitchTests: CrawlTestCase {
         return Double(s)
     }
 
+    /// What the app measured about itself (debug builds; App/PerfProbe.swift): main-thread
+    /// stalls and the views that re-rendered most. Recorded as an information row.
+    private func perfRow(_ label: String) {
+        Thread.sleep(forTimeInterval: 6)          // one more report from the app
+        let p = box.send("GET", "/__test__/perf") as? [String: Any] ?? [:]
+        let renders = (p["renders"] as? [String: Int] ?? [:]).sorted { $0.value > $1.value }
+        let top = renders.prefix(12).map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+        let pings = p["pings"] as? Int ?? 0
+        let busy = p["main_busy_ms"] as? Int ?? 0
+        record(flow, "measured: \(label)", nil, "PASS",
+               "main thread: \(p["stalls_over_100ms"] ?? "?") stalls >100 ms, longest \(p["max_stall_ms"] ?? "?") ms, "
+               + "avg answer \(pings > 0 ? busy / pings : 0) ms over \(pings) checks | renders: \(top)")
+    }
+
     private func nudges(since: Int) -> [FakeBox.Request] {
         box.requests(since: since).filter { $0.path == "/tonight/temp/nudge" }
     }
@@ -50,6 +64,7 @@ final class PhoneGlitchTests: CrawlTestCase {
         let s = Date().timeIntervalSince(t0)
         check("opens with a usable dial within 8 s (simulator, cold)", ok && s < 8,
               String(format: "%.1f s", s))
+        perfRow("after launch")
     }
 
     /// The bug from 2026-12-14: quick taps in the night were dropped whole, the dial showed the
@@ -145,5 +160,6 @@ final class PhoneGlitchTests: CrawlTestCase {
         }
         check("tabs switch within 1.5 s while polling", slow.isEmpty,
               times.map { String(format: "%.1f", $0) }.joined(separator: " / ") + (slow.isEmpty ? "" : " slow: " + slow.joined(separator: ", ")))
+        perfRow("after 20 s idle + 6 tab switches")
     }
 }

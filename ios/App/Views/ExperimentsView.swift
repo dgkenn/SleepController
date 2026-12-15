@@ -12,6 +12,7 @@ struct ExperimentsView: View {
     @State private var busy = false
 
     var body: some View {
+        let _ = PerfProbe.render("ExperimentsView")
         Form {
             if let r = running {
                 Section("Running") {

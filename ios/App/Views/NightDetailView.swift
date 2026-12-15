@@ -21,6 +21,7 @@ struct NightDetailView: View {
     }
 
     var body: some View {
+        let _ = PerfProbe.render("NightDetailView")
         let totals = Hypnogram.totals(segs)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -192,6 +193,7 @@ struct SleepWindowCard: View {
     @State private var showTips = false
 
     var body: some View {
+        let _ = PerfProbe.render("SleepWindowCard")
         if let a = advice, let tib = a.recommendedTibMin, (a.eligibleNights ?? 0) > 0 {
             Card {
                 SectionLabel(text: "Sleep window coach")
