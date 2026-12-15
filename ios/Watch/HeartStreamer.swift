@@ -22,6 +22,12 @@ import WatchKit
 ///                 comes from the box (`capture.bcg_every_s` in the /watch/ingest reply): every few
 ///                 minutes before the alarm and after an awakening, rarely otherwise.
 ///
+/// On the wrist? watchOS has no wrist-detection API for apps, so `WristCheck` decides it from the
+/// session itself (no heart rate for 10 min and nothing moving) and every window carries it as
+/// `worn`: off the wrist, the box keeps the windows as not worn instead of reading a Watch on the
+/// nightstand as a sleeper lying deeply still, the 5 Hz motion and heartbeat windows pause, and
+/// the nightstand phone's sonar takes over (docs/NIGHT_SENSORS.md).
+///
 /// Started by "Going to sleep" on the Watch, or from the iPhone's bedtime action
 /// (`HKHealthStore.startWatchApp` -> `WatchAppDelegate.handle(_:)`). "I'm up" keeps it going for
 /// 3 more minutes (`stopAfterGettingUp`) so the box sees you get out of bed: the heart rate's
@@ -40,6 +46,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     var error: String?
     /// "I'm up": still streaming until then, for the stand test.
     var endingAt: Date?
+    /// On the wrist (`WristCheck`); false: no heart rate and no movement for 10 min.
+    var worn = true
     /// Seconds between wrist heartbeat windows (0 = none), set by the box.
     var bcgEverySeconds: Double = 600
     var bcgWindows = 0
@@ -73,6 +81,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     private var batched: CMBatchedSensorManager?
     private let bcgBuffer = BCGBuffer()
     private var stopTask: Task<Void, Never>?
+    private var wrist = WristCheck()
 
     func authorize() async throws {
         let hr = HKQuantityType(.heartRate)
@@ -105,6 +114,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             try await b.beginCollection(at: now)
             running = true
             error = nil
+            wrist = WristCheck(now: now)
+            worn = true
             startMotion()
         } catch {
             self.error = error.localizedDescription
@@ -227,16 +238,22 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     private func closeWindow() {
         let xyz = buffer.drain()
         let mags = xyz.map { ($0.0 * $0.0 + $0.1 * $0.1 + $0.2 * $0.2).squareRoot() }
-        appendLowRate(xyz)
         defer { maybeStartBCG() }
         var sample: [String: Any] = [:]
+        var pim: Double?
         if mags.count >= 10 {
             let c = Actigraphy.counts(magnitudes: mags)
             lastPIM = c.pim
+            pim = c.pim
             sample["acc"] = c.json(fs: Self.sampleHz)
         }
-        if let bpm = lastBPM { sample["hr"] = (bpm * 10).rounded() / 10 }
+        if running { worn = wrist.window(pim: pim, at: Date()) }
+        // off the wrist the 5 Hz motion is a table's, not breathing: not sent
+        if worn { appendLowRate(xyz) } else { dropLowRate() }
+        // ...and the last heart rate is stale: not sent either
+        if worn, let bpm = lastBPM { sample["hr"] = (bpm * 10).rounded() / 10 }
         guard !sample.isEmpty else { return }
+        sample["worn"] = worn
         // when this window was measured: a 30-s batch (or a backlog) lands where it belongs
         sample["t"] = (Date().timeIntervalSince1970 * 10).rounded() / 10
         pending.append(sample)
@@ -307,6 +324,11 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         }
     }
 
+    private func dropLowRate() {
+        lfT0 = nil
+        lfValues.removeAll(keepingCapacity: true)
+    }
+
     private func flushLowRate() {
         defer { lfT0 = nil; lfValues.removeAll(keepingCapacity: true) }
         guard let t0 = lfT0, lfValues.count >= 3 * Int(Self.lfHz) * 10 else { return }
@@ -325,7 +347,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     // MARK: wrist heartbeats (ballistocardiography)
 
     private func maybeStartBCG() {
-        guard running, !bcgRunning, endingAt == nil, bcgEverySeconds > 0,
+        guard running, worn, !bcgRunning, endingAt == nil, bcgEverySeconds > 0,
               CMBatchedSensorManager.isAccelerometerSupported,
               let pim = lastPIM, pim <= Self.stillPIM else { return }
         if let last = lastBCG, Date().timeIntervalSince(last) < bcgEverySeconds { return }
@@ -411,7 +433,11 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         guard collectedTypes.contains(hr),
               let q = workoutBuilder.statistics(for: hr)?.mostRecentQuantity() else { return }
         let bpm = q.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-        Task { @MainActor in self.lastBPM = bpm }
+        Task { @MainActor in
+            self.lastBPM = bpm
+            self.wrist.heartRate(at: Date())
+            self.worn = true
+        }
     }
 }
 

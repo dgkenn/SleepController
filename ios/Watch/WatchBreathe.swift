@@ -9,8 +9,12 @@ import WatchKit
 struct WatchBreatheView: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
-    @State private var minutes = 5
-    @State private var warmBed = true
+    /// The daytime form (the stress prompt, Watch/WatchStressCoach.swift): 2 minutes, never the
+    /// bed's warmth, logged as "daytime".
+    let daytime: Bool
+    let trigger: String?
+    @State private var minutes: Int
+    @State private var warmBed: Bool
     @State private var running = false
     @State private var inhale = true
     @State private var started: Date?
@@ -20,6 +24,13 @@ struct WatchBreatheView: View {
     @State private var done: String?
 
     private let inS = 4.0, outS = 6.0
+
+    init(daytime: Bool = false, trigger: String? = nil) {
+        self.daytime = daytime
+        self.trigger = trigger
+        _minutes = State(initialValue: daytime ? 2 : 5)
+        _warmBed = State(initialValue: !daytime)
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -38,7 +49,9 @@ struct WatchBreatheView: View {
             } else {
                 if let d = done { Text(d).font(.footnote) }
                 Stepper("\(minutes) min", value: $minutes, in: 2...15)
-                Toggle("Warm the bed", isOn: $warmBed).font(.footnote)
+                if !daytime {
+                    Toggle("Warm the bed", isOn: $warmBed).font(.footnote)
+                }
                 Button("Breathe") { start() }.tint(.indigo)
                 Text("6 breaths a minute: 4 s in, 6 s out.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -56,7 +69,7 @@ struct WatchBreatheView: View {
         let s = WKExtendedRuntimeSession()      // keeps going with the wrist down
         s.start()
         session = s
-        if warmBed && !(model.status?.isSessionRunning ?? false) {
+        if warmBed && !daytime && !(model.status?.isSessionRunning ?? false) {
             Task { await model.induce() }       // the bed's fall-asleep warmth starts now
         }
         let end = Date().addingTimeInterval(Double(minutes) * 60)
@@ -89,7 +102,9 @@ struct WatchBreatheView: View {
         done = String(format: "%.0f min done", mins)
         Task {
             try? await APIClient.shared.breathing(minutes: (mins * 10).rounded() / 10, rate: 6,
-                                                  hrStart: hr0, hrEnd: hr1)
+                                                  hrStart: hr0, hrEnd: hr1,
+                                                  context: daytime ? "daytime" : "wind_down",
+                                                  trigger: trigger ?? "manual")
             await WatchBreathe.saveMindful(start: s, end: Date())
         }
     }

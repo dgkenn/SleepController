@@ -25,6 +25,7 @@ struct SleepCtlWatchApp: App {
 struct WatchHomeView: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
+    @State private var coach = WatchStressCoach.shared
 
     var body: some View {
         NavigationStack {
@@ -58,6 +59,12 @@ struct WatchHomeView: View {
                 }
             }
             .navigationTitle("Bed")
+            // the daytime stress prompt's "Breathe 2 min" (no bed warmth)
+            .sheet(isPresented: $coach.showBreathe) {
+                WatchBreatheView(daytime: true, trigger: "stress_prompt")
+                    .environment(model)
+                    .environment(heart)
+            }
         }
     }
 }
@@ -173,7 +180,9 @@ struct WatchSleepControls: View {
     var body: some View {
         VStack(spacing: 6) {
             if heart.running {
-                Text("Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? ""))
+                Text(heart.worn
+                     ? "Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? "")
+                     : "Off your wrist? No heart rate for 10 min")
                     .font(.caption2)
                 Button("Stop heart rate") { Task { await heart.stopByUser() } }.tint(.gray)
                     .accessibilityIdentifier("watch.heart.stop")
@@ -211,6 +220,15 @@ struct WatchSleepControls: View {
 final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
         Task { @MainActor in await HeartStreamer.shared.start() }
+    }
+
+    /// Daytime stress breathing (Watch/WatchStressCoach.swift): notifications + HR observer.
+    func applicationDidFinishLaunching() {
+        Task { @MainActor in WatchStressCoach.shared.activate() }
+    }
+
+    func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
+        Task { @MainActor in WatchStressCoach.shared.handle(backgroundTasks) }
     }
 }
 
