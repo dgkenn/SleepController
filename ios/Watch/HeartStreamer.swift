@@ -113,6 +113,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
 
     /// Ends the session and throws the workout away: it is a measurement, not exercise.
     func stop() async {
+        stopping = true
+        defer { stopping = false }
         stopTask?.cancel(); stopTask = nil; endingAt = nil
         stopBCG()
         stopMotion()
@@ -133,6 +135,31 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     /// stopped it yourself tonight, and at most once a minute.
     private var userStoppedAt: Date?
     private var lastAutoStart: Date = .distantPast
+    /// Set while stop() runs: an end we asked for is not "the session died".
+    private var stopping = false
+    private var restarts: [Date] = []
+
+    /// The session ended or failed without anyone stopping it (the night of 2026-12-14 lost the
+    /// Watch's last 50 minutes that way): tidy up and start again, unless you stopped it
+    /// yourself or it keeps dying (at most 4 restarts an hour).
+    private func sessionDied(_ why: String) {
+        guard !stopping, endingAt == nil else { return }
+        error = "stream ended (\(why)); restarting"
+        stopBCG()
+        stopMotion()
+        session = nil
+        builder = nil
+        running = false
+        if let u = userStoppedAt, Date().timeIntervalSince(u) < 12 * 3600 { return }
+        restarts = restarts.filter { Date().timeIntervalSince($0) < 3600 }
+        guard restarts.count < 4 else { return }
+        restarts.append(Date())
+        Task { [weak self] in
+            await self?.upload()
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await self?.start()
+        }
+    }
 
     func startIfNightNeedsIt(_ st: BedStatus) {
         guard st.needsWatchStream, !running, endingAt == nil,
@@ -360,14 +387,19 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession,
                                     didChangeTo toState: HKWorkoutSessionState,
                                     from fromState: HKWorkoutSessionState, date: Date) {
-        Task { @MainActor in self.running = toState == .running }
+        Task { @MainActor in
+            self.running = toState == .running
+            if toState == .ended || toState == .stopped, workoutSession === self.session {
+                self.sessionDied(toState == .ended ? "ended" : "stopped")
+            }
+        }
     }
 
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
         let text = error.localizedDescription
         Task { @MainActor in
-            self.error = text
             self.running = false
+            if workoutSession === self.session { self.sessionDied(text) } else { self.error = text }
         }
     }
 
