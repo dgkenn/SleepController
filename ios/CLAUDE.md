@@ -76,6 +76,7 @@ ios/
     DayCoach.swift            the day's endpoints + models: nap coach (+ arm), shower window, work-room air (POST /room/climate with room), monthly report
     StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
     DayPlan.swift             the morning's day plan + energy headline (in /watch/today), GET /day/energy, EnergyMath (chart times, pure)
+    NightCoverage.swift       whole-night coverage (pure, tested): WristCheck (Watch on the wrist?) and PhoneFallback (when the nightstand phone stands in for the Watch)
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
@@ -86,7 +87,7 @@ ios/
     HealthLog.swift           the app's own Health entries: caffeine, drinks, mood (State of Mind, iOS 18)
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
-    NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only); 1 Hz loudness + 19 kHz sonar (no-Watch nights) -> POST /signals/ingest
+    NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only); 1 Hz loudness + 19 kHz sonar (whenever the box says the Watch isn't covering the night) -> POST /signals/ingest; also auto-started by AppModel (foreground only) on a night without the Watch
     Bedtime.swift             one bedtime routine (Home button, Siri, Shortcuts/NFC, Action button): nightstand + Watch + bed; App Intents
     LiveNight.swift           starts/updates/ends the night Live Activity; uploads its push token (the box updates it overnight)
     WakeAlarm.swift           iOS 26 AlarmKit alarm (I'm awake / Snooze to the box); #if canImport(AlarmKit), else notifications
@@ -121,7 +122,7 @@ ios/
   Watch/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?" + mood (State of Mind); launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
-    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows -> POST /signals/ingest (docs/BIOSIGNALS.md); keeps going 3 min after "I'm up" for the stand test
+    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts (+ `worn`, WristCheck) -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows -> POST /signals/ingest (docs/BIOSIGNALS.md), paused off the wrist; keeps going 3 min after "I'm up" for the stand test
     WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
     WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes; daytime form (2 min, no bed)
     WatchStressCoach.swift    daytime stress prompt: HR observer (background delivery) + refresh task -> StressCheck -> notification -> daytime breathing
@@ -138,4 +139,5 @@ ios/
     DayContextTests.swift     the day's phases, bedtimes after midnight, the /watch/today payload
     StressCheckTests.swift    the daytime stress check's rules; the day endpoints' JSON
     DayPlanTests.swift        the day plan in /watch/today, energy chart times after midnight, clipped spans
+    NightCoverageTests.swift  off-the-wrist verdict, when the phone stands in for the Watch
 ```

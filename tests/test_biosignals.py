@@ -85,6 +85,30 @@ def test_sonar_echo_gives_breathing_when_there_is_no_watch():
     assert abs(rb["rate_bpm"] - 12.0) < 1.5
 
 
+def test_sonar_still_gives_breathing_when_the_wrist_trace_is_flat():
+    """A Watch off the wrist (or on its charger) still sends a flat wrist trace: the sonar the
+    phone runs on those nights must not be shadowed by it (fix #5, full-night coverage)."""
+    c = _conn()
+    rate = 5.0
+    n = int(300 * rate)
+    rng = np.random.default_rng(2)
+    flat = np.column_stack([0.1 + rng.normal(0, 0.00002, n), -0.2 + rng.normal(0, 0.00002, n),
+                            -0.97 + rng.normal(0, 0.00002, n)]).ravel().tolist()
+    srate = 10.0
+    sn = int(300 * srate)
+    t = np.arange(sn) / srate
+    phi = 0.6 * np.sin(2 * math.pi * 12.0 / 60.0 * t)
+    vals = np.column_stack([0.30 + 0.02 * np.cos(phi + 0.4),
+                            0.20 + 0.02 * np.sin(phi + 0.4)]).ravel().tolist()
+    bs.record_chunks(c, [{"kind": "wrist_acc_lf", "t0": T_NOW - 300, "rate_hz": rate,
+                          "channels": 3, "values": flat},
+                         {"kind": "sonar", "t0": T_NOW - 300, "rate_hz": srate, "channels": 2,
+                          "values": vals}], now=NOW)
+    rb = bs.recent_breathing(c, now=T_NOW, minutes=5)
+    assert rb is not None and rb["source"] == "sonar"
+    assert abs(rb["rate_bpm"] - 12.0) < 1.5
+
+
 def test_breathing_pause_becomes_a_night_event_once():
     c = _conn()
     lo = T_NOW - 900

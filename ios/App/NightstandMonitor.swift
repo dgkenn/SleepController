@@ -20,14 +20,19 @@ import SoundAnalysis
 /// Also sends two signal streams to `POST /signals/ingest` (docs/BIOSIGNALS.md), still never audio:
 ///   audio_level   the room's loudness once a second -- snoring that stops, silence, then a gasp
 ///                 is a breathing pause, worked out on the box;
-///   sonar         on nights the Watch isn't worn (the box says so in its reply): the speaker
+///   sonar         whenever the Watch isn't covering the night -- not worn, off the wrist, or
+///                 silent for 5 min (the box says so in its reply, and turns it off again once
+///                 the Watch is back): the speaker
 ///                 plays an inaudible 19 kHz tone and the microphone hears its echo; chest motion
 ///                 moves the echo's phase, so breathing shows up from a meter away. Sent as the
 ///                 echo's in-phase/quadrature pair, 10 times a second. Off in Settings if you
 ///                 (or a pet) can hear it.
 ///
 /// Runs with the "audio" background mode while the night lasts; stops on "I'm awake", or by
-/// itself after 14 hours. Needs the phone on its charger.
+/// itself after 14 hours. Needs the phone on its charger. Started by the bedtime routine, and by
+/// the app itself when it is open during a night the Watch isn't covering
+/// (`AppModel.coverNightIfNeeded`, `PhoneFallback`): iOS starts the microphone only from the
+/// foreground.
 @MainActor
 @Observable
 final class NightstandMonitor {
@@ -43,6 +48,13 @@ final class NightstandMonitor {
     static var sonarAllowed: Bool {
         get { UserDefaults.standard.object(forKey: "sonarAllowed") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "sonarAllowed") }
+    }
+
+    /// When the sensors were last stopped ("I'm awake", 14 h): the app doesn't start them again
+    /// by itself right after (`PhoneFallback.afterStopSeconds`).
+    static var stoppedAt: Date? {
+        get { UserDefaults.standard.object(forKey: "nightstand.stopped.at") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "nightstand.stopped.at") }
     }
 
     static let uploadEverySeconds = 60.0
@@ -129,6 +141,9 @@ final class NightstandMonitor {
         error = nil
         loop?.cancel()
         loop = Task { [weak self] in
+            // the box's word on the sonar at once (on while the Watch isn't covering the night),
+            // not a minute from now
+            await self?.upload()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(Self.uploadEverySeconds * 1_000_000_000))
                 guard let self else { return }
@@ -147,6 +162,7 @@ final class NightstandMonitor {
     }
 
     func stop() async {
+        Self.stoppedAt = Date()
         guard running else { return }
         loop?.cancel(); loop = nil
         sonarOn = false

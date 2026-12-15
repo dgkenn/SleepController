@@ -240,36 +240,43 @@ def _sonar_trace(i: List[float], q: List[float]) -> List[float]:
     return list(a @ vt[0])
 
 
-def _breath_input(conn, lo: float, hi: float):
+def _breath_input(conn, lo: float, hi: float, kinds=("wrist_acc_lf", "sonar")):
     """(t0, rate, channels for sleepctl.signals.respiration, kind): wrist motion (3 axes) if
-    there is any in [lo, hi], else the phone's sonar as one trace; or None."""
-    st = _stitch(chunks(conn, "wrist_acc_lf", lo, hi), lo, hi)
-    if st and st[2] and st[2][0]:
-        return st[0], st[1], st[2], "wrist_acc_lf"
-    st = _stitch(chunks(conn, "sonar", lo, hi), lo, hi)
-    if st and st[2] and st[2][0]:
-        t0, rate, ch = st
-        return t0, rate, [_sonar_trace(ch[0], ch[1])], "sonar"
+    there is any in [lo, hi], else the phone's sonar as one trace; or None. ``kinds`` limits
+    (and orders) the inputs tried."""
+    for kind in kinds:
+        st = _stitch(chunks(conn, kind, lo, hi), lo, hi)
+        if not (st and st[2] and st[2][0]):
+            continue
+        if kind == "sonar":
+            t0, rate, ch = st
+            return t0, rate, [_sonar_trace(ch[0], ch[1])], "sonar"
+        return st[0], st[1], st[2], kind
     return None
 
 
 def recent_breathing(conn, now: Optional[float] = None, minutes: float = 3.0) -> Optional[dict]:
     """The latest breathing window from the wrist (else the sonar): ``{"t", "rate_bpm", "cv",
-    "quality", "source"}`` or None. For the controller's live respiration input."""
+    "quality", "source"}`` or None. For the controller's live respiration input.
+
+    The wrist is tried first; when it gives no clean window (a Watch off the wrist or on its
+    charger sends a flat trace, an old build kept sending it) the phone's sonar still can --
+    the nights the Watch misses are the nights the sonar runs (services.sonar_directive)."""
     from sleepctl.signals import respiration
     now = now or datetime.now(timezone.utc).timestamp()
-    bi = _breath_input(conn, now - minutes * 60, now)
-    if not bi:
-        return None
-    t0, rate, ch, kind = bi
-    if len(ch[0]) < rate * 60:
-        return None
-    wins = respiration.breathing_windows(t0, rate, *ch)
-    good = [w for w in wins if w.get("rate_bpm") and (w.get("quality") or 0) >= MIN_QUALITY]
-    if good and now - good[-1]["t"] <= 180:
-        w = good[-1]
-        return {"t": w["t"], "rate_bpm": w["rate_bpm"], "cv": w.get("cv"),
-                "quality": w.get("quality"), "source": kind}
+    for kind in ("wrist_acc_lf", "sonar"):
+        bi = _breath_input(conn, now - minutes * 60, now, kinds=(kind,))
+        if not bi:
+            continue
+        t0, rate, ch, kind = bi
+        if len(ch[0]) < rate * 60:
+            continue
+        wins = respiration.breathing_windows(t0, rate, *ch)
+        good = [w for w in wins if w.get("rate_bpm") and (w.get("quality") or 0) >= MIN_QUALITY]
+        if good and now - good[-1]["t"] <= 180:
+            w = good[-1]
+            return {"t": w["t"], "rate_bpm": w["rate_bpm"], "cv": w.get("cv"),
+                    "quality": w.get("quality"), "source": kind}
     return None
 
 

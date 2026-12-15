@@ -227,6 +227,15 @@ def build_night_export(repo, night_date: str) -> dict:
     first_ts = rows[0]["ts"] if rows else None
     last_ts = rows[-1]["ts"] if rows else None
 
+    # ---- 1b. which sensors covered the night (Watch / phone fallback / nothing) -----------
+    # 2026-12-15: the Watch streamed only 01:37-06:28 of a 23:00-07:21 night and nothing said
+    # so. Minutes with a worn Watch, with the nightstand phone, with neither, and the gaps.
+    try:
+        from app import night_coverage
+        out["signal_coverage"] = night_coverage.for_night(conn, night_date)
+    except Exception as exc:
+        out["signal_coverage_error"] = repr(exc)
+
     # ---- 2. reconstructed architecture + Perfect Sleep Index ------------------------------
     try:
         night = reconstruct_night_summary(repo, night_date)

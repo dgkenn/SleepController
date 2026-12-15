@@ -495,7 +495,7 @@ struct NightstandLine: View {
         if mon.running {
             let c = mon.counts
             Text("Nightstand sensors on · snores \(c["snore"] ?? 0) · sounds \(c["noise_spike"] ?? 0)"
-                 + " · pickups \(c["pickup"] ?? 0)" + (mon.sonarOn ? " · sonar breathing" : ""))
+                 + " · pickups \(c["pickup"] ?? 0)" + (mon.sonarOn ? " · sonar breathing (standing in for the Watch)" : ""))
                 .font(.caption2).foregroundStyle(.secondary)
         } else if let e = mon.error {
             Text(e).font(.caption2).foregroundStyle(.orange)

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import WidgetKit
 
 /// The app's live state: the bed's status, polled every few seconds while the app is open, and
@@ -123,6 +124,23 @@ final class AppModel {
         Bedtime.startWatch()
     }
 
+    /// A night the Watch isn't covering (not sending for 5 min, or off the wrist): the nightstand
+    /// phone listens instead, its sonar for breathing (`PhoneFallback`). Only while the app is
+    /// in the foreground -- iOS starts the microphone nowhere else; once started, the audio
+    /// background mode keeps it going through the night. The box switches the sonar off again
+    /// once the Watch is back.
+    static func coverNightIfNeeded(_ s: BedStatus) {
+        let mon = NightstandMonitor.shared
+        let key = "nightstand.auto.at"
+        let last = Store.shared.defaults.object(forKey: key) as? Date
+        guard UIApplication.shared.applicationState == .active,
+              PhoneFallback.shouldListen(sessionRunning: s.isSessionRunning, watch: s.watchStream,
+                                         listening: mon.running, lastAttempt: last,
+                                         stoppedAt: NightstandMonitor.stoppedAt) else { return }
+        Store.shared.defaults.set(Date(), forKey: key)
+        Task { await mon.start() }
+    }
+
     func refresh() async {
         guard loggedIn else { return }
         refreshGen &+= 1
@@ -144,6 +162,7 @@ final class AppModel {
             boxUnreachable = false
             confirmOptimistic(s)
             Self.kickWatchIfNeeded(s)
+            Self.coverNightIfNeeded(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
             if changed {
                 // only when something changed: every 5 s this reloaded every widget, rewrote the

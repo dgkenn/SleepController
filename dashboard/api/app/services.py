@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from sleepctl.benchmarks import NightMode, perfect_sleep_index
@@ -290,21 +291,39 @@ WATCH_LIVE_S = 180.0
 def _watch_stream(repo) -> dict:
     """Is the Apple Watch's overnight stream arriving (POST /watch/ingest)? The phone and the
     Watch read this: a night running without it makes them start the Watch's stream (a night
-    begun on the box, the Pod or the web never told the Watch, 2026-12-14)."""
+    begun on the box, the Pod or the web never told the Watch, 2026-12-14), and the nightstand
+    phone covers for it (its sonar, ``sonar_directive``).
+
+    ``worn`` is the Watch's own word (``note_watch_worn``): False while it says it is off the
+    wrist. Windows it sent off the wrist are not "live" -- a Watch on the nightstand measures
+    nothing about the sleeper -- and ``age_s`` is the age of the last worn window."""
+    worn = None
+    try:
+        off = bridge.read_wearable_off_arm(repo.conn, source="apple_watch")
+        worn = False if off else None
+    except Exception:
+        pass
     try:
         cut = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         ts = None
-        for table in ("sensor_samples", "actigraphy"):     # heart rate, or movement alone
-            row = repo.conn.execute(f"SELECT MAX(ts) FROM {table} WHERE ts >= ? AND source = ?",
-                                    (cut, "apple_watch")).fetchone()
+        for table, worn_only in (("sensor_samples", " AND COALESCE(not_worn, 0) = 0"),
+                                 ("actigraphy", "")):     # heart rate, or movement alone
+            sql = f"SELECT MAX(ts) FROM {table} WHERE ts >= ? AND source = ?"
+            try:
+                row = repo.conn.execute(sql + worn_only, (cut, "apple_watch")).fetchone()
+            except sqlite3.OperationalError:              # a table without the not_worn column
+                row = repo.conn.execute(sql, (cut, "apple_watch")).fetchone()
             if row and row[0] and (ts is None or str(row[0]) > str(ts)):
                 ts = row[0]
         if not ts:
-            return {"live": False, "age_s": None}
+            return {"live": False, "age_s": None, "worn": worn}
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(ts))).total_seconds()
-        return {"live": age < WATCH_LIVE_S, "age_s": round(age)}
+        if worn is None and age < WATCH_LIVE_S:
+            worn = True
+        return {"live": age < WATCH_LIVE_S and worn is not False, "age_s": round(age),
+                "worn": worn}
     except Exception:
-        return {"live": False, "age_s": None}
+        return {"live": False, "age_s": None, "worn": worn}
 
 
 def build_status(repo) -> dict:
@@ -2273,6 +2292,44 @@ def _record_wearable_link(repo, state: str, streams: list, source: str = "verity
         f"the Polar app isn't connected to it.", now)
 
 
+def note_watch_worn(repo, worn: bool, source: str = "apple_watch") -> bool:
+    """The Apple Watch's own word on whether it is on the wrist (``worn`` in each /watch/ingest
+    window; ios/Shared/NightCoverage.swift ``WristCheck``: no heart rate for 10 min and nothing
+    moved). Kept in the Watch's OWN link record only (``wearable_link:<source>``), read back by
+    ``bridge.read_wearable_off_arm(..., source=...)`` in ``ingest_hr``: its windows are stored as
+    not worn, so a Watch lying on the nightstand is not read as a sleeper lying deeply still.
+
+    Deliberately NOT the shared record the daemon reads to end a session on a band's charger
+    report: the phone relaunches the Watch app every 10 min on a night without it, and a Watch
+    on its charger at bedtime would then have ended the night. Returns True when the state
+    changed. Never raises."""
+    key = f"{_WEARABLE_LINK_KEY}:{source}"
+    try:
+        prev = _kv_get_json(repo, key) or {}
+        now = datetime.now(timezone.utc)
+        was_off = prev.get("state") in ("charging", "off_arm")
+        if worn:
+            if not was_off:
+                return False
+            _kv_set_json(repo, key, {"state": "connected", "streams": list(prev.get("streams") or []),
+                                     "ts": now.isoformat(), "source": source})
+        else:
+            _kv_set_json(repo, key, {"state": "off_arm", "streams": [], "ts": now.isoformat(),
+                                     "source": source, "why": "watch reports it is off the wrist"})
+            if was_off:
+                return False            # a refresh: stays fresh while the Watch keeps saying so
+        try:
+            code = "watch_on_wrist" if worn else "watch_off_wrist"
+            repo.log_event("sensor", "info", code,
+                           "Apple Watch back on the wrist" if worn
+                           else "Apple Watch off the wrist (no heart rate, nothing moving)", {})
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
 def _push_wearable_link(repo, kind: str, title: str, body: str, now: datetime) -> None:
     try:
         last = _kv_get_json(repo, _WEARABLE_LINK_PUSH_KEY) or {}
@@ -2811,6 +2868,23 @@ def ingest_hr(repo, payload: dict) -> dict:
                 sample_ts = datetime.fromtimestamp(min(t, now_s), timezone.utc).isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         sample_ts = None
+    # The Watch says it is OFF THE WRIST (``worn: false``, see ``note_watch_worn``): whatever its
+    # accelerometer measured is a table's stillness, not a sleeper's, and any heart rate is stale.
+    # Kept as a not-worn row (the night's coverage counts it), never as actigraphy or live HR.
+    if payload.get("worn") is False:
+        bridge.append_sensor_sample(repo.conn, {
+            "hr": None, "hrv": None, "movement": None, "source": source, "ts": sample_ts,
+            "fs": None, "n_samples": 0, "hr_frozen": False, "not_worn": True,
+            "quality_reason": "watch reports it is off the wrist"})
+        try:
+            card = bridge.read_cardiac_sample(repo.conn)
+            # blank only this sensor's own (now stale) heart rate, never another band's
+            if card and card.get("source") == source and card.get("hr") is not None:
+                bridge.write_cardiac_sample(repo.conn, {"hr": None, "hrv": None, "source": source})
+        except Exception:
+            pass
+        return {"ok": True, "source": source, "ingested": 1, "not_worn": True, "usable": False,
+                "quality_reason": "watch reports it is off the wrist"}
     if hr is None and hrv is None:
         # Accelerometer-only batches are real data: PPI takes ~25 s to warm up after a connect
         # and the ACC frames from those seconds were being thrown away as "no usable hr/rr".
@@ -2888,6 +2962,13 @@ def ingest_hr(repo, payload: dict) -> dict:
     # shared link key marked Watch samples "not worn" and could end the night).
     if off and str(off.get("source") or "") not in ("", str(source)):
         off = None
+    # ...and the Watch's own record (its "off the wrist" lives only there), unless this very
+    # window says it is worn again.
+    if not off and str(source) == "apple_watch" and payload.get("worn") is not True:
+        try:
+            off = bridge.read_wearable_off_arm(repo.conn, source=str(source))
+        except Exception:
+            off = None
     if off and not quality["not_worn"]:
         quality = {**quality, "not_worn": True, "usable": False,
                    "reason": f"band reports {off['state']} -- not worn"}
@@ -3708,6 +3789,17 @@ def build_morning_report(repo) -> dict:
         headline = f"{verdict}: {report.get('headline', 'see /diag')}"
 
     body_lines = [f"System: {verdict}", f"Last night: {sleep_summary}"]
+    coverage = None
+    try:
+        nights = repo.recent_nights(1)
+        if nights:
+            from app import night_coverage
+            coverage = night_coverage.for_night(repo.conn, str(nights[-1].date))
+            line = night_coverage.sentence(coverage)
+            if line:
+                body_lines.append(f"Sensors: {line}")
+    except Exception:
+        coverage = None
     if verdict != "HEALTHY" and report.get("primary_remedy"):
         body_lines.append(f"Fix: {report['primary_remedy']}")
 
@@ -3716,6 +3808,7 @@ def build_morning_report(repo) -> dict:
         "headline": headline,
         "body": "\n".join(body_lines),
         "night": night,
+        "coverage": coverage,
         "generated_at": report.get("generated_at"),
     }
 
@@ -4575,6 +4668,13 @@ def morning_card(repo, audit: dict | None = None, now: datetime | None = None) -
                                              check=check)
     except Exception:
         out["readiness"] = None
+    if night is not None:
+        # minutes with the Watch, with the phone standing in, with neither (night_coverage)
+        try:
+            from app import night_coverage
+            out["coverage"] = night_coverage.for_night(repo.conn, str(night.date))
+        except Exception:
+            out["coverage"] = None
     if night is not None and out.get("why"):
         # the night's breathing, pauses and positions from the new signals
         try:
@@ -4591,6 +4691,14 @@ def morning_card(repo, audit: dict | None = None, now: datetime | None = None) -
                 extra_bits.append(f"you changed position {ns['turns']} times")
             if extra_bits:
                 out["why"]["sentence"] += " " + "; ".join(extra_bits).capitalize() + "."
+        except Exception:
+            pass
+        # which sensors covered the night: a Watch that missed hours is said, with the gap
+        try:
+            from app import night_coverage
+            line = night_coverage.sentence(out.get("coverage"))
+            if line:
+                out["why"]["sentence"] += " " + line
         except Exception:
             pass
         # stale air (HomeKit CO2)
@@ -4617,14 +4725,25 @@ BCG_EVERY_DEFAULT_S = 600
 BCG_EVERY_KEY_S = 180
 
 
+#: The phone's sonar takes over once the Watch has not covered the night for this long (fix #5,
+#: 2026-12-15: the Watch streamed only 01:37-06:28 of a 23:00-07:21 night).
+SONAR_AFTER_WATCH_GAP_S = 300.0
+
+
 def sonar_directive(repo) -> bool:
     """Whether the nightstand phone should run its sonar (an inaudible 19 kHz tone whose echo
-    shows breathing): only in a night session the Watch isn't covering -- no wrist motion
-    received in the last 10 minutes. docs/BIOSIGNALS.md."""
+    shows breathing): in a night session whenever the Watch isn't covering it -- no worn Watch
+    window for 5 min (``_watch_stream``: off the wrist counts as not covering), or no wrist
+    motion (the breathing input) in the last 10 minutes. Back off once the Watch is live again.
+    docs/BIOSIGNALS.md."""
     try:
         rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
         if str(rt.get("state") or "").lower() not in _LA_PHASES:
             return False
+        ws = _watch_stream(repo)
+        age = ws.get("age_s")
+        if ws.get("worn") is False or age is None or float(age) > SONAR_AFTER_WATCH_GAP_S:
+            return True
         from sleepctl.learning import biosignals
         biosignals.ensure_schema(repo.conn)
         r = repo.conn.execute("SELECT MAX(t0) FROM signal_chunks WHERE kind = 'wrist_acc_lf'"

@@ -52,6 +52,28 @@ Ultra's Action button running that shortcut. It starts the nightstand sensors, l
 app into its overnight session (`HKHealthStore.startWatchApp`), and starts the bed's bedtime curve.
 "I'm awake" stops them; the nightstand monitor also stops by itself after 14 h.
 
+## Covering the whole night (2026-12-15)
+
+The Watch streamed only 01:37-06:28 of a 23:00-07:21 night. Three things now close and show gaps:
+
+- **Off the wrist.** watchOS gives apps no wrist detection, so the Watch decides from its own
+  session (`ios/Shared/NightCoverage.swift` `WristCheck`): no heart rate for 10 min AND no real
+  movement in those 10 min is "off the wrist"; only a heart rate puts it back on. Every window
+  carries `worn`. Off the wrist, `/watch/ingest` stores the windows as not worn (no actigraphy, no
+  live heart rate), so a Watch on the nightstand is never read as a sleeper lying deeply still;
+  `/status.watch_stream` says `worn: false, live: false`. This lives in the Watch's own link
+  record (`wearable_link:apple_watch`), not the shared one the daemon ends a session on.
+- **The phone stands in.** The nightstand phone's sonar runs whenever the Watch isn't covering
+  the night (no worn window for 5 min, off the wrist, or no wrist motion for 10 min:
+  `services.sonar_directive`) and stops once it is back. The bedtime routine always starts the
+  phone's sensors; on a night started elsewhere, opening the app starts them (iOS allows the
+  microphone to start only in the foreground). The sonar's breathing reaches the live stage even
+  when a flat wrist trace is also arriving (`biosignals.recent_breathing` falls back to it).
+- **Gaps are visible.** `app/night_coverage.py`: minutes with the Watch, with the phone, with
+  neither, off the wrist, and the longest gaps -- in the night export (`signal_coverage`), the
+  morning card (`coverage`, and a sentence when the Watch missed 15 min or more) and the morning
+  report.
+
 ## Limits
 
 - Apple gives third-party apps no live blood oxygen, wrist temperature or ECG: those arrive in

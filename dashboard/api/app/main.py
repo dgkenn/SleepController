@@ -1099,12 +1099,21 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
     """Apple Watch overnight heart rate + motion (ios/Watch/HeartStreamer.swift). Each window
     goes through the same ingest as the Verity's (``services.ingest_hr``, source
     ``apple_watch``): data-quality guards, actigraphy counts for the wake detector, the stager,
-    sleep-onset signals. Docs: docs/NIGHT_SENSORS.md."""
+    sleep-onset signals. A window with ``"worn": false`` (the Watch is off the wrist) is kept as
+    a not-worn row only. Docs: docs/NIGHT_SENSORS.md."""
     _bcg_auth(request, token)
     global _hds_last_link
     import time as _time
+    # On the wrist? Each window carries the Watch's own verdict (``worn``; older builds send
+    # none). The batch's latest one is the Watch's state now: off the wrist, its windows are
+    # stored as not worn (services.note_watch_worn) and the "connected" refresh is held back.
+    worn_now = None
+    for smp in body.samples:
+        if isinstance(smp, dict) and isinstance(smp.get("worn"), bool):
+            worn_now = smp["worn"]
+    changed = services.note_watch_worn(repo, worn_now) if worn_now is not None else False
     now = _time.monotonic()
-    if now - _hds_last_link >= _HDS_LINK_EVERY_S:
+    if worn_now is not False and (changed or now - _hds_last_link >= _HDS_LINK_EVERY_S):
         services.ingest_hr(repo, {"link": "connected", "source": "apple_watch",
                                   "streams": ["HR + motion (Apple Watch app)"]})
         _hds_last_link = now
@@ -1123,7 +1132,9 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
             payload["acc"] = smp["acc"]
         if isinstance(smp.get("t"), (int, float)):
             payload["t"] = float(smp["t"])          # when the window was measured (unix s)
-        if len(payload) == 1 or set(payload) == {"source", "t"}:
+        if isinstance(smp.get("worn"), bool):
+            payload["worn"] = smp["worn"]
+        if "hr" not in payload and "acc" not in payload and payload.get("worn") is not False:
             bad += 1
             continue
         out = services.ingest_hr(repo, payload)

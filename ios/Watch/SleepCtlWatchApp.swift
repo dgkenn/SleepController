@@ -180,7 +180,9 @@ struct WatchSleepControls: View {
     var body: some View {
         VStack(spacing: 6) {
             if heart.running {
-                Text("Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? ""))
+                Text(heart.worn
+                     ? "Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? "")
+                     : "Off your wrist? No heart rate for 10 min")
                     .font(.caption2)
                 Button("Stop heart rate") { Task { await heart.stopByUser() } }.tint(.gray)
                     .accessibilityIdentifier("watch.heart.stop")

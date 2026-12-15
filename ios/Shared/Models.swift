@@ -73,9 +73,10 @@ public struct BedStatus: Codable, Equatable, Sendable {
 
     /// A night is running but no heart rate / movement is coming from the Watch: the phone and
     /// the Watch start the stream themselves (a night begun on the box, the Pod or the web
-    /// never told the Watch).
+    /// never told the Watch). Not while the Watch says it is off the wrist: its stream is
+    /// running, relaunching it changes nothing (the nightstand phone covers instead).
     public var needsWatchStream: Bool {
-        isSessionRunning && watchStream?.live == false
+        isSessionRunning && watchStream?.live == false && watchStream?.worn != false
     }
 
     /// The level the bed is heading to (what the dial shows), best source first.
@@ -140,4 +141,6 @@ public enum JSON {
 public struct WatchStream: Codable, Equatable, Sendable {
     public var live: Bool?
     public var ageS: Double?
+    /// The Watch's own word (`WristCheck`): false while it says it is off the wrist.
+    public var worn: Bool?
 }
