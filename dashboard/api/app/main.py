@@ -3104,6 +3104,18 @@ def diag_bundle(token: str = "", format: str = "", lines: int = 150, repo=Depend
     return PlainTextResponse(render_bundle_text(data))
 
 
+@app.get("/diag/comfort-correlates")
+def diag_comfort_correlates(token: str = "", repo=Depends(repo_dep)):
+    """The comfort-correlates ranking (which measurement explains what you find comfortable),
+    computed now, for an operator with DIAG_TOKEN. Aggregates only: the per-night table stays
+    behind the dashboard login (GET /comfort/correlates)."""
+    _diag_gate(token)
+    from sleepctl.learning import comfort_correlates as cc
+    out = cc.analyse(repo.conn)
+    out.pop("per_night", None)
+    return out
+
+
 @app.get("/diag/playbook")
 def diag_playbook(token: str = "", repo=Depends(repo_dep)):
     """The known-issue playbook (id, symptom, likely_cause, fix, auto_fixable) -- the full

@@ -63,3 +63,11 @@ def test_comfort_correlates_snapshot_block_is_aggregate_only(tmp_path):
     text = json.dumps(block)
     assert block["nights_chosen"] == 10
     assert "2026-10" not in text and "per_night" not in text and "_f" not in text
+
+
+def test_diag_comfort_correlates_is_token_gated_and_has_no_per_night_table(client, monkeypatch):
+    from app import main
+    monkeypatch.setattr(main, "_diag_gate", lambda token: None)
+    r = client.get("/diag/comfort-correlates?token=x")
+    assert r.status_code == 200
+    assert "per_night" not in r.json()
