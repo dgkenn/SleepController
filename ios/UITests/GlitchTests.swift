@@ -38,6 +38,19 @@ final class PhoneGlitchTests: CrawlTestCase {
         record(flow, "measured: \(label)", nil, "PASS",
                "main thread: \(p["stalls_over_100ms"] ?? "?") stalls >100 ms, longest \(p["max_stall_ms"] ?? "?") ms, "
                + "avg answer \(pings > 0 ? busy / pings : 0) ms over \(pings) checks | renders: \(top)")
+        stuckRows(label, p)
+    }
+
+    /// Where the main thread was each time it was stuck > 0.7 s (the app samples its own stack).
+    private func stuckRows(_ label: String, _ p: [String: Any]) {
+        let where_ = (p["stuck_in"] as? [String: Int] ?? [:]).sorted { $0.value > $1.value }
+        guard !where_.isEmpty else { return }
+        record(flow, "stuck in (\(label))", nil, "PASS",
+               where_.prefix(8).map { "\($0.value)× \($0.key)" }.joined(separator: " || "))
+        let stacks = p["stacks"] as? [[String]] ?? []
+        for (i, st) in stacks.suffix(3).enumerated() {
+            record(flow, "stuck stack \(i + 1) (\(label))", nil, "PASS", st.joined(separator: " <- "))
+        }
     }
 
     /// 20 s in which the test does not touch the app (every look at the screen walks the app's
@@ -55,6 +68,7 @@ final class PhoneGlitchTests: CrawlTestCase {
               !w.isEmpty && longest < 250 && avg < 60,
               String(format: "%d windows: %.0f stalls >100 ms, longest %.0f ms, avg %.0f ms over %.0f checks",
                      w.count, stalls, longest, avg, checks))
+        if longest >= 250 { stuckRows(label, p) }
     }
 
     private func nudges(since: Int) -> [FakeBox.Request] {
