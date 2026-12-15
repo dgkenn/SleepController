@@ -10,6 +10,9 @@ enum PerfProbe {
     private static var renders: [String: Int] = [:]
     private static var pings = 0, stalls = 0, maxMs = 0.0, busyMs = 0.0
     private static var started = false
+    /// 5-s windows: [unix time, checks, stalls > 100 ms, longest ms, total ms]
+    private static var windows: [[Double]] = []
+    private static var winStart = (pings: 0, stalls: 0, busy: 0.0), winMax = 0.0
 
     static func start() {
         guard let base = Store.testBox, !started else { return }
@@ -27,6 +30,7 @@ enum PerfProbe {
                 busyMs += ms
                 if ms > 100 { stalls += 1 }
                 maxMs = max(maxMs, ms)
+                winMax = max(winMax, ms)
                 lock.unlock()
                 Thread.sleep(forTimeInterval: 0.05)
             }
@@ -50,8 +54,14 @@ enum PerfProbe {
 
     private static func post(_ base: String) {
         lock.lock()
+        windows.append([Date().timeIntervalSince1970, Double(pings - winStart.pings),
+                        Double(stalls - winStart.stalls), winMax, busyMs - winStart.busy])
+        if windows.count > 60 { windows.removeFirst(windows.count - 60) }
+        winStart = (pings, stalls, busyMs)
+        winMax = 0
         let body: [String: Any] = ["renders": renders, "pings": pings, "stalls_over_100ms": stalls,
-                                   "max_stall_ms": Int(maxMs), "main_busy_ms": Int(busyMs)]
+                                   "max_stall_ms": Int(maxMs), "main_busy_ms": Int(busyMs),
+                                   "windows": windows]
         lock.unlock()
         guard let url = URL(string: base + "/__test__/perf"),
               let data = try? JSONSerialization.data(withJSONObject: body) else { return }

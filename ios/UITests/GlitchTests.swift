@@ -40,6 +40,23 @@ final class PhoneGlitchTests: CrawlTestCase {
                + "avg answer \(pings > 0 ? busy / pings : 0) ms over \(pings) checks | renders: \(top)")
     }
 
+    /// 20 s in which the test does not touch the app (every look at the screen walks the app's
+    /// accessibility tree on its main thread): what the app's main thread does on its own.
+    private func quietRow(_ label: String) {
+        let t0 = Date().timeIntervalSince1970
+        Thread.sleep(forTimeInterval: 26)
+        let t1 = Date().timeIntervalSince1970
+        let p = box.send("GET", "/__test__/perf") as? [String: Any] ?? [:]
+        let w = (p["windows"] as? [[Double]] ?? []).filter { $0.count == 5 && $0[0] > t0 + 5 && $0[0] <= t1 + 1 }
+        let checks = w.reduce(0) { $0 + $1[1] }, stalls = w.reduce(0) { $0 + $1[2] }
+        let longest = w.map { $0[3] }.max() ?? 0, total = w.reduce(0) { $0 + $1[4] }
+        let avg = checks > 0 ? total / checks : 0
+        check("quiet 20 s (\(label)): the main thread answers fast on its own",
+              !w.isEmpty && longest < 250 && avg < 60,
+              String(format: "%d windows: %.0f stalls >100 ms, longest %.0f ms, avg %.0f ms over %.0f checks",
+                     w.count, stalls, longest, avg, checks))
+    }
+
     private func nudges(since: Int) -> [FakeBox.Request] {
         box.requests(since: since).filter { $0.path == "/tonight/temp/nudge" }
     }
@@ -65,6 +82,11 @@ final class PhoneGlitchTests: CrawlTestCase {
         check("opens with a usable dial within 8 s (simulator, cold)", ok && s < 8,
               String(format: "%.1f s", s))
         perfRow("after launch")
+        quietRow("Home, day")
+        tab("Sleep")
+        quietRow("Sleep tab")
+        tab("Today")
+        quietRow("Today tab")
     }
 
     /// The bug from 2026-12-14: quick taps in the night were dropped whole, the dial showed the
