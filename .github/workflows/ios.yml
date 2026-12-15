@@ -55,6 +55,12 @@ jobs:
       max-parallel: 2
       matrix:
         include:
+          # quick first: is it glitchy? (ios/UITests/GlitchTests.swift)
+          - shard: glitch
+            mode: uitest
+            kit: "1"
+            only: "PhoneGlitchTests"
+            limit: 40
           - shard: iphone
             mode: uitest
             kit: "1"
