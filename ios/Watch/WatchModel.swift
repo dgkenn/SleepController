@@ -131,6 +131,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
             error = nil
             pollFailures = 0
             confirmOptimistic(st)
+            HeartStreamer.shared.startIfNightNeedsIt(st)
             WristAlarm.shared.update(ringing: st.wakeAlert?.ringing == true,
                                      snoozed: st.wakeAlert?.snoozedUntil != nil)
         } catch {

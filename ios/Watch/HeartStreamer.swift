@@ -128,6 +128,26 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         running = false
     }
 
+    /// The app is open during a night the box isn't getting the Watch's data for: start the
+    /// stream (a night begun on the box, the Pod or the web never launched it). Not after you
+    /// stopped it yourself tonight, and at most once a minute.
+    private var userStoppedAt: Date?
+    private var lastAutoStart: Date = .distantPast
+
+    func startIfNightNeedsIt(_ st: BedStatus) {
+        guard st.needsWatchStream, !running, endingAt == nil,
+              Date().timeIntervalSince(lastAutoStart) > 60 else { return }
+        if let u = userStoppedAt, Date().timeIntervalSince(u) < 12 * 3600 { return }
+        lastAutoStart = Date()
+        Task { await start() }
+    }
+
+    /// The "Stop heart rate" / "Stop tracking" buttons: no automatic restart tonight.
+    func stopByUser() async {
+        userStoppedAt = Date()
+        await stop()
+    }
+
     /// "I'm up" / "I'm awake": keep measuring while you get out of bed, then stop.
     func stopAfterGettingUp(seconds: Double = 180) {
         guard running else { return }

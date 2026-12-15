@@ -189,7 +189,7 @@ struct WatchSleepControls: View {
             if heart.running {
                 Text("Sending heart rate" + (heart.lastBPM.map { " · \(Int($0)) bpm" } ?? ""))
                     .font(.caption2)
-                Button("Stop heart rate") { Task { await heart.stop() } }.tint(.gray)
+                Button("Stop heart rate") { Task { await heart.stopByUser() } }.tint(.gray)
                     .accessibilityIdentifier("watch.heart.stop")
             } else {
                 Button("Going to sleep") {

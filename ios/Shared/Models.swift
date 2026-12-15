@@ -66,8 +66,17 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var bedNow: BedNow?
     public var room: RoomInfo?
     public var wakeAlert: WakeAlert?
+    /// Is the Watch's overnight stream arriving at the box (GET /status `watch_stream`)?
+    public var watchStream: WatchStream?
 
     public init() {}
+
+    /// A night is running but no heart rate / movement is coming from the Watch: the phone and
+    /// the Watch start the stream themselves (a night begun on the box, the Pod or the web
+    /// never told the Watch).
+    public var needsWatchStream: Bool {
+        isSessionRunning && watchStream?.live == false
+    }
 
     /// The level the bed is heading to (what the dial shows), best source first.
     public var headingLevel: Double? {
@@ -126,4 +135,9 @@ public enum JSON {
         e.keyEncodingStrategy = .convertToSnakeCase
         return e
     }()
+}
+
+public struct WatchStream: Codable, Equatable, Sendable {
+    public var live: Bool?
+    public var ageS: Double?
 }

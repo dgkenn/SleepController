@@ -260,7 +260,7 @@ private struct TrackSleepButton: View {
     @Environment(HeartStreamer.self) private var heart
     var body: some View {
         if heart.running {
-            Button("Stop tracking") { Task { await heart.stop() } }.tint(.gray)
+            Button("Stop tracking") { Task { await heart.stopByUser() } }.tint(.gray)
                 .accessibilityIdentifier("watch.track.stop")
         } else {
             Button("Track my sleep") { Task { await heart.start() } }.tint(.indigo)

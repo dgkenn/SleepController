@@ -96,6 +96,16 @@ final class AppModel {
                 r(s.headingLevel), r(s.bedNow?.nowLevel, 5), r(s.room?.f)].joined(separator: "|")
     }
 
+    /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min).
+    static func kickWatchIfNeeded(_ s: BedStatus) {
+        guard s.needsWatchStream else { return }
+        let key = "watch.kick.at"
+        let last = Store.shared.defaults.object(forKey: key) as? Date ?? .distantPast
+        guard Date().timeIntervalSince(last) > 600 else { return }
+        Store.shared.defaults.set(Date(), forKey: key)
+        Bedtime.startWatch()
+    }
+
     func refresh() async {
         guard loggedIn else { return }
         refreshGen &+= 1
@@ -116,6 +126,7 @@ final class AppModel {
             if error != nil && busy == nil { error = nil }
             boxUnreachable = false
             confirmOptimistic(s)
+            Self.kickWatchIfNeeded(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
             if changed {
                 // only when something changed: every 5 s this reloaded every widget, rewrote the

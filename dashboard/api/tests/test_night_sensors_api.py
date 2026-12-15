@@ -142,3 +142,11 @@ def test_an_unknown_reason_is_recorded_as_unexplained(auth_client):
 def test_the_watch_batch_reply_carries_the_alarm(auth_client):
     out = auth_client.post("/watch/ingest", json={"samples": [{"hr": 60}]}).json()
     assert "alarm" in out           # None when no daemon has published; the dict otherwise
+
+
+def test_status_says_whether_the_watch_stream_is_live(auth_client):
+    """The phone and the Watch start the Watch's stream when a night runs without it."""
+    r = auth_client.post("/watch/ingest", json={"samples": [{"hr": 58, "acc": _ACC}]})
+    assert r.status_code == 200, r.text
+    ws = auth_client.get("/status").json().get("watch_stream")
+    assert ws and ws["live"] is True and ws["age_s"] is not None and ws["age_s"] < 60

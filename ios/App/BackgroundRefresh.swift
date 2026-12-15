@@ -15,6 +15,7 @@ enum BackgroundRefresh {
             let work = Task {
                 if let s = try? await APIClient.shared.status() {
                     AlarmNotifications.shared.sync(with: s)
+                    await MainActor.run { AppModel.kickWatchIfNeeded(s) }
                 }
                 await HealthSync.shared.sync()
                 await RoomSensors.shared.sync()       // the bedroom from HomeKit

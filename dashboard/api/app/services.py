@@ -282,6 +282,26 @@ def _checkin_insights(payload: dict, night, psi: dict) -> list:
 
 
 # ----------------------------------------------------------------------- status
+def _watch_stream(repo) -> dict:
+    """Is the Apple Watch's overnight stream arriving (POST /watch/ingest)? The phone and the
+    Watch read this: a night running without it makes them start the Watch's stream (a night
+    begun on the box, the Pod or the web never told the Watch, 2026-12-14)."""
+    try:
+        cut = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        ts = None
+        for table in ("sensor_samples", "actigraphy"):     # heart rate, or movement alone
+            row = repo.conn.execute(f"SELECT MAX(ts) FROM {table} WHERE ts >= ? AND source = ?",
+                                    (cut, "apple_watch")).fetchone()
+            if row and row[0] and (ts is None or str(row[0]) > str(ts)):
+                ts = row[0]
+        if not ts:
+            return {"live": False, "age_s": None}
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(ts))).total_seconds()
+        return {"live": age < 180, "age_s": round(age)}
+    except Exception:
+        return {"live": False, "age_s": None}
+
+
 def build_status(repo) -> dict:
     rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
     nights = repo.recent_nights(1)
@@ -311,6 +331,7 @@ def build_status(repo) -> dict:
         "wake_alert": extra.get("wake_alert"),                     # ringing / snoozed
         "simple_control": bool(extra.get("simple_control")),       # docs/SIMPLE_MODE.md
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
+        "watch_stream": _watch_stream(repo),                       # is the Watch sending?
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
