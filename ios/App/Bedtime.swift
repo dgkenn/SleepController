@@ -11,8 +11,13 @@ import HealthKit
 @MainActor
 enum Bedtime {
     static func start(sessionRunning: Bool) async throws {
-        await NightstandMonitor.shared.start()
+        // The bed first: the nightstand's start waits on the microphone permission sheet and a
+        // round trip to the box, and "Going to sleep" waited on both before the bed's program
+        // began (2026-12-15 UI lanes: no POST /tonight/induce while the sheet was up).
         startWatch()
+        if Store.testBox == nil {               // under the UI tests the sheet covers the app
+            Task { await NightstandMonitor.shared.start() }
+        }
         if !sessionRunning { try await APIClient.shared.induce() }
     }
 
