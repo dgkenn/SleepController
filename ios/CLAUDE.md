@@ -41,6 +41,9 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
 - "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
   pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
+- UI lanes (`[ui]`): permission sheets (notifications, Health, microphone) cover the app and swallow
+  every tap in the simulator — never request permissions automatically when `Store.testBox` is set.
+  The Watch lane's request failures were measured on the pre-2026-12-15 Watch app too (baseline).
 - **TestFlight (paid Apple Developer Program, since 2026-12-11):** a commit with `[testflight]`
   in its message runs `.github/workflows/ios-testflight.yml` → `ios/scripts/testflight.sh`:
   Apple-managed cloud signing with the App Store Connect API key (GitHub Secrets only), archive,
