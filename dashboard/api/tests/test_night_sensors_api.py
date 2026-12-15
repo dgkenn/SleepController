@@ -150,3 +150,38 @@ def test_status_says_whether_the_watch_stream_is_live(auth_client):
     assert r.status_code == 200, r.text
     ws = auth_client.get("/status").json().get("watch_stream")
     assert ws and ws["live"] is True and ws["age_s"] is not None and ws["age_s"] < 60
+
+
+def test_a_still_sleeping_watch_wearer_is_not_called_not_worn(auth_client):
+    """The Watch carries no beat intervals: 'no RR + still' must not blank its heart rate."""
+    from app import services
+    from app.db import get_repo
+    repo = get_repo()
+    try:
+        assert services._ppi_expected(repo, "apple_watch") is False
+    finally:
+        repo.close()
+
+
+def test_a_verity_on_its_charger_does_not_mark_the_watch_off(auth_client):
+    from app import bridge, services
+    from app.db import get_repo
+    repo = get_repo()
+    try:
+        services._record_wearable_link(repo, "charging", [], source="verity")
+        off = bridge.read_wearable_off_arm(repo.conn)
+        assert off and off["source"] == "verity"
+    finally:
+        repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'wearable_link%'")
+        repo.conn.commit()
+        repo.close()
+    still = {**_ACC, "pim": 0.2}
+    r = auth_client.post("/watch/ingest", json={"samples": [{"hr": 52, "acc": still}]})
+    assert r.status_code == 200, r.text
+    repo = get_repo()
+    try:
+        row = repo.conn.execute("SELECT hr, not_worn FROM sensor_samples WHERE source = 'apple_watch' "
+                                "ORDER BY ts DESC LIMIT 1").fetchone()
+    finally:
+        repo.close()
+    assert row["hr"] == 52 and not row["not_worn"]

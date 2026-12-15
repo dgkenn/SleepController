@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sleepctl.adapters.base import PodSensorSource
@@ -68,7 +68,13 @@ class SimulatedWearableSource(RealtimeWearableSource):
 RESP_MIN_CONF_FOR_FRAME = 0.5
 
 
-def fuse_sample(frame: SensorFrame, sample, max_age_s: float = 30.0) -> bool:
+#: How old a wearable sample may be and still be "now". The Watch uploads every 30 s, so its
+#: newest sample is up to ~30 s old plus transit: a 30 s limit dropped the Watch's heart rate on
+#: every late upload, and the data-quality hold then skipped staging (2026-12-15 audit).
+WEARABLE_MAX_AGE_S = 75.0
+
+
+def fuse_sample(frame: SensorFrame, sample, max_age_s: float = WEARABLE_MAX_AGE_S) -> bool:
     """Overlay a fresh wearable ``sample`` onto ``frame`` in place (HR / movement / HRV +
     freshness). Returns True if the overlay happened. Shared by ``FusedPodSensorSource`` and the
     live daemon so both fuse identically. Unknown/stale sample -> no change, returns False."""
@@ -97,6 +103,17 @@ def fuse_sample(frame: SensorFrame, sample, max_age_s: float = 30.0) -> bool:
         frame.respiratory_rate_source = getattr(sample, "respiratory_rate_source", None)
     prior = frame.data_age_seconds
     frame.data_age_seconds = age if prior is None else min(prior, age)
+    # The frame's clock follows the freshest physiology. The Pod frame carries its last trends
+    # fetch time, which stays frozen when that fetch fails: the live stagers read it as "now"
+    # and froze their label (2026-12-15 audit).
+    if sample.heart_rate is not None or sample.movement is not None:
+        fresh = datetime.now() - timedelta(seconds=float(age))
+        ts = getattr(frame, "timestamp", None)
+        try:
+            if ts is None or (ts.tzinfo is None and fresh > ts):
+                frame.timestamp = fresh
+        except TypeError:
+            pass
     return True
 
 

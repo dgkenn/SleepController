@@ -1052,7 +1052,13 @@ class EightSleepDirectClient:
         sample_dt = _parse_iso(self._physiology.get("sample_time"))
         if sample_dt is None or self._physiology.get("heart_rate") is None:
             return None
-        return (now_utc - sample_dt).total_seconds() < 600
+        age = (now_utc - sample_dt).total_seconds()
+        if age < 600:
+            return True
+        # The trends feed runs 30-40 min behind: a sample 10-60 min old says nothing about now.
+        # Reporting False there switched off the Watch's fusion and the live stage whenever the
+        # live feed was quiet (2026-12-15 audit). Only a gap past an hour reads as out of bed.
+        return False if age > 3600 else None
 
     def read_frame(self) -> SensorFrame:
         """Build a SensorFrame from the cached device + physiology reads (no network call)."""

@@ -688,3 +688,15 @@ class TestReadOnly:
         assert client.read_only is False
         _run(client._request("PUT", f"{APP_API_URL}/users/u1/temperature", json_body={}))
         assert client._session.calls == 1
+
+
+def test_presence_from_lagging_trends_is_unknown_not_out_of_bed():
+    """Trends run 30-40 min behind: 10-60 min old says nothing about now (it switched off the
+    Watch's fusion and the live stage)."""
+    from datetime import datetime, timedelta, timezone
+    from sleepctl.adapters.eightsleep_direct import EightSleepDirectClient
+    c = EightSleepDirectClient.__new__(EightSleepDirectClient)
+    now = datetime.now(timezone.utc)
+    for age_min, want in ((5, True), (35, None), (90, False)):
+        c._physiology = {"heart_rate": 55, "sample_time": (now - timedelta(minutes=age_min)).isoformat()}
+        assert c._presence(now) is want, age_min

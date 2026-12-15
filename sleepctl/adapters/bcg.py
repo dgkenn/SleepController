@@ -101,7 +101,7 @@ class BridgeWearableSource(RealtimeWearableSource):
     authoritative ``hr``/``hrv`` (``live_cardiac`` — e.g. a Polar Verity Sense). Each field is
     gated by its own freshness, so a lone phone, a lone strap, or both together all work."""
 
-    def __init__(self, repo, max_age_s: float = 30.0) -> None:
+    def __init__(self, repo, max_age_s: float = 75.0) -> None:     # wearable.WEARABLE_MAX_AGE_S
         self.repo = repo
         self.max_age_s = max_age_s
 

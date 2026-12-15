@@ -2149,11 +2149,18 @@ PPI_RECENT_RR_S = 60 * 60.0
 def _ppi_expected(repo, source: str) -> bool:
     """Should beat intervals be arriving from this band right now?
 
+    Never for the Apple Watch: its stream carries no beat intervals (its wrist heartbeat
+    windows come every few minutes, by design), and watchOS stops reporting heart rate itself
+    when the Watch is off the wrist. "No RR + still" blanked a sleeping wearer's heart rate as
+    "not worn" (2026-12-15 audit).
+
     True when the forwarder's link report lists a PPI stream, or when any RR interval landed
     in the last ``PPI_RECENT_RR_S``. Otherwise the band is streaming heart rate without PPI --
     the forwarder's fallback when the PMD PPI start is refused -- and "no RR" is simply what a
     worn, sleeping band looks like in that mode, not a sign it is off the arm. Never raises
     (an unreadable answer is True: the old, stricter behaviour)."""
+    if str(source) == "apple_watch":
+        return False
     try:
         for key in (f"{_WEARABLE_LINK_KEY}:{source}", _WEARABLE_LINK_KEY):
             rec = _kv_get_json(repo, key)
@@ -2829,6 +2836,10 @@ def ingest_hr(repo, payload: dict) -> dict:
     try:
         off = bridge.read_wearable_off_arm(repo.conn)
     except Exception:
+        off = None
+    # ...its OWN word: a Verity on its charger says nothing about the Watch on the wrist (the
+    # shared link key marked Watch samples "not worn" and could end the night).
+    if off and str(off.get("source") or "") not in ("", str(source)):
         off = None
     if off and not quality["not_worn"]:
         quality = {**quality, "not_worn": True, "usable": False,

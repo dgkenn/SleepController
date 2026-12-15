@@ -110,13 +110,15 @@ def beat_times(batches: Sequence[Tuple[float, Sequence[float]]]) -> List[float]:
 
 
 def rr_batches(conn, lo_unix: float, hi_unix: float) -> List[Tuple[float, List[float]]]:
-    """``rr_intervals`` rows in [lo, hi] as ``(unix, [rr_ms...])``, one source (the newest)."""
+    """``rr_intervals`` rows in [lo, hi] as ``(unix, [rr_ms...])``, one source: the one with the
+    most beats in the span (a continuous strap over a sparse late upload)."""
     from datetime import timezone
     a = datetime.fromtimestamp(lo_unix, timezone.utc).isoformat()
     b = datetime.fromtimestamp(hi_unix, timezone.utc).isoformat()
     try:
         latest = conn.execute("SELECT source FROM rr_intervals WHERE ts >= ? AND ts <= ? "
-                              "ORDER BY id DESC LIMIT 1", (a, b)).fetchone()
+                              "GROUP BY source ORDER BY SUM(COALESCE(n, 0)) DESC, MAX(id) DESC "
+                              "LIMIT 1", (a, b)).fetchone()
         if latest is None:
             return []
         rows = conn.execute("SELECT ts, rr_ms FROM rr_intervals WHERE ts >= ? AND ts <= ? "

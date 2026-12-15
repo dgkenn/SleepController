@@ -241,11 +241,12 @@ def recent_rr_intervals(conn: sqlite3.Connection, minutes: float = 45.0,
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=float(minutes))).isoformat()
         # ONE source at a time. Two receivers on the band both post beat intervals (PPI from the
         # PMD holder, RR from the generic service on the standby), and the same beats counted
-        # twice would halve every HRV feature's timescale. The receiver that wrote the newest
-        # batch is the series; the other is redundancy for when it stops.
+        # twice would halve every HRV feature's timescale. The source with the most beats in the
+        # window is the series (the newest-wins rule let a sparse late upload -- Apple's HRV
+        # series, a 30-s wrist window -- displace a continuous strap; 2026-12-15 audit).
         latest = conn.execute(
-            "SELECT source FROM rr_intervals WHERE ts >= ? ORDER BY id DESC LIMIT 1",
-            (cutoff,)).fetchone()
+            "SELECT source FROM rr_intervals WHERE ts >= ? GROUP BY source "
+            "ORDER BY SUM(COALESCE(n, 0)) DESC, MAX(id) DESC LIMIT 1", (cutoff,)).fetchone()
         src = latest["source"] if latest is not None else None
         # NEWEST rows when the cap bites (DESC, then reversed): an ASC LIMIT would silently
         # drop the most recent beats, which are the ones every consumer is asking about.
@@ -442,11 +443,13 @@ def sensor_history_series(conn: sqlite3.Connection, minutes: float = 45.0,
     out = {"hr": [], "activity": [], "activity_units": None, "excluded": 0}
     try:
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=float(minutes))).isoformat()
+        # the NEWEST max_rows, oldest first: ASC + LIMIT cut the newest when phone + Verity +
+        # Watch overflowed the cap, and the stager then saw no heart rate near now
         rows = conn.execute(
             "SELECT ts, hr, movement, hr_frozen, not_worn FROM sensor_samples"
-            " WHERE ts >= ? ORDER BY ts ASC LIMIT ?",
+            " WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
             (cutoff, int(max_rows)),
-        ).fetchall()
+        ).fetchall()[::-1]
         excluded = 0
         for r in rows:
             ts = r["ts"]
@@ -707,7 +710,7 @@ def read_wearable_off_arm(conn: sqlite3.Connection, max_age_s: float = WEARABLE_
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(rec.get("ts")))).total_seconds()
         if age < 0 or age > max_age_s:
             return None
-        return {"state": rec["state"], "age_s": round(age, 1)}
+        return {"state": rec["state"], "age_s": round(age, 1), "source": rec.get("source")}
     except Exception:
         return None
 

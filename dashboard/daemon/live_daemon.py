@@ -2558,7 +2558,12 @@ class LiveDashboardDaemon:
         if frame is not None:
             try:
                 off = bridge.read_wearable_off_arm(self.repo.conn)
-                if off and float(off.get("age_s") or 0.0) >= self._OFF_ARM_MIN_AGE_S:
+                # only the band that is steering: a Verity on its charger must not end a night
+                # the Watch is measuring (2026-12-15 audit)
+                steering = str(getattr(frame, "hr_source", None) or "")
+                mine = not off or not off.get("source") or not steering \
+                    or str(off.get("source")) == steering
+                if off and mine and float(off.get("age_s") or 0.0) >= self._OFF_ARM_MIN_AGE_S:
                     frame.wearable_off_arm = True
             except Exception as exc:
                 self._skip("wearable off-arm state", exc)
