@@ -1463,10 +1463,16 @@ def comfort_cal_cancel(repo=Depends(repo_dep), user: str = AuthDep):
 
 @app.get("/control/comfort-cal")
 def comfort_cal_status(repo=Depends(repo_dep), user: str = AuthDep):
-    """Live comfort-sweep state + the saved comfort profile."""
+    """Live comfort-sweep state + the saved comfort profile + the band actually in force
+    (the saved one moved by the morning anchor and re-centred on your own choices)."""
     rt = bridge.read_runtime_state(repo.conn)
+    try:
+        from sleepctl.learning.comfort_in_force import band_in_force
+        in_force = band_in_force(repo)
+    except Exception:
+        in_force = None
     return {"comfort_cal": (rt.get("extra") or {}).get("comfort_cal"),
-            "profile": repo.get_comfort_profile()}
+            "profile": repo.get_comfort_profile(), "in_force": in_force}
 
 
 class ComfortBandBody(BaseModel):

@@ -801,23 +801,31 @@ def _check_comfort_band_pinning(repo) -> dict:
     Pinning is not itself a bug; a genuinely hot night should ride the cool edge. It is a signal
     that the band and the thermal intents disagree, and that the band is the thing deciding the
     night. Which way to move it is the user's call, so this reports and does not act.
+
+    When the band in force was set from the sleeper's OWN choices (``comfort_revealed``; see
+    ``sleepctl.learning.comfort_in_force``), sitting at its warm edge is their preference being
+    honoured: reported as info, never as advice to lower anything. Sitting at its cold floor
+    still warns -- that is the controller holding the bed under what they choose.
     """
+    # Judge the night against the band the controller actually ran: the one the daemon
+    # recorded when it attached it (the sweep moved by the comfort anchor, then re-centred on
+    # what you have been choosing in bed), else the stored band moved by the anchor. Judging
+    # the stored summer sweep instead "warned" on 2026-12-14 that 100% of a night spent on the
+    # sleeper's own 80-85 F band sat at a 73 F ceiling, and told a cold sleeper to go colder.
     try:
-        prof = repo.conn.execute(
-            "SELECT neutral_f, cool_edge_f, warm_edge_f FROM comfort_profile "
-            "ORDER BY id DESC LIMIT 1").fetchone()
+        from sleepctl.learning.comfort_in_force import band_in_force
+        band = band_in_force(repo)
     except Exception as exc:
         return _check("comfort_band", "Comfort-band pinning", "info",
                       f"no comfort profile readable ({exc!r})", None)
-    if not prof or prof[1] is None or prof[2] is None:
+    if not band or band.get("cool_edge_f") is None or band.get("warm_edge_f") is None:
         return _check("comfort_band", "Comfort-band pinning", "info",
                       "no personal comfort band learned yet", None)
-    _neutral, cool_edge, warm_edge = float(prof[0] or 0), float(prof[1]), float(prof[2])
-    # The controller steers the band shifted by the comfort anchor (the sweep's reading moved
-    # by the morning reviews); judge the night against the band it actually ran.
-    anchor = _comfort_anchor_offset(repo, _neutral)
-    if anchor:
-        _neutral, cool_edge, warm_edge = _neutral + anchor, cool_edge + anchor, warm_edge + anchor
+    _neutral = float(band.get("neutral_f") or 0)
+    cool_edge, warm_edge = float(band["cool_edge_f"]), float(band["warm_edge_f"])
+    # Your own choices set this band (comfort_revealed): its edges are your preference, not a
+    # learned limit, and the stored sweep's edges are not what sets them.
+    yours = bool(band.get("user_chosen"))
     try:
         row = repo.conn.execute(
             "SELECT night_date FROM raw_samples WHERE night_date IS NOT NULL "
@@ -873,6 +881,24 @@ def _check_comfort_band_pinning(repo) -> dict:
     at_lo = sum(1 for t in temps if t <= lo_thr)
     at_hi = sum(1 for t in temps if t >= hi_thr)
     n = len(temps)
+    if yours and at_lo / n >= 0.8:
+        return _check(
+            "comfort_band", "Comfort-band pinning", "warn",
+            f"{night}: {at_lo}/{n} maintenance ticks ({100*at_lo/n:.0f}%) sat at the COLD floor "
+            f"({lo:.1f}F) of the band set from your own choices (neutral {_neutral:.1f}F, "
+            f"band {cool_edge:.1f}-{warm_edge:.1f}F) -- the controller held the bed below the "
+            f"temperature you have been choosing",
+            "if you are waking cold, the cooling intents (deep bias / settle) are pulling the "
+            "bed under your own choice; setting it warmer in bed moves the band with you. The "
+            "stored sweep's cool_edge_f does not set this floor")
+    if yours and at_hi / n >= 0.8:
+        # Not a fault: the bed ran as warm as you have chosen. Reported so the pinning is
+        # visible, never as a reason to lower anything.
+        return _check("comfort_band", "Comfort-band pinning", "info",
+                      f"{night}: {at_hi}/{n} maintenance ticks ({100*at_hi/n:.0f}%) sat at the "
+                      f"warm edge ({hi:.1f}F) of the band set from your own choices (neutral "
+                      f"{_neutral:.1f}F, band {cool_edge:.1f}-{warm_edge:.1f}F) -- your "
+                      f"preference in force, not a ceiling overriding it", None)
     if at_lo / n >= 0.8:
         return _check(
             "comfort_band", "Comfort-band pinning", "warn",
@@ -891,7 +917,8 @@ def _check_comfort_band_pinning(repo) -> dict:
                       f"if you are waking hot, lower warm_edge_f (currently {warm_edge:.1f}F)")
     return _check("comfort_band", "Comfort-band pinning", "ok",
                   f"{night}: commands ranged {min(temps):.1f}-{max(temps):.1f}F inside the "
-                  f"{lo:.1f}-{hi:.1f}F band without pinning to an edge", None)
+                  f"{lo:.1f}-{hi:.1f}F band{' set from your own choices' if yours else ''} "
+                  f"without pinning to an edge", None)
 
 
 #: Samples an excursion may last and still be a spike (a bad read) rather than a setpoint step.
@@ -2220,16 +2247,6 @@ def _check_calibration(repo) -> dict:
                   "in bed: POST /diag/action/self-test, then the comfort sweep from the "
                   "dashboard; log a check-in each morning (`sleepctl checkin`). Fix the water "
                   "loop first — both in-bed batteries need a loop that can move heat.")
-
-
-def _comfort_anchor_offset(repo, measured_neutral_f: float) -> float:
-    """The offset the daemon applies to the stored comfort band (0.0 when unavailable)."""
-    try:
-        from sleepctl.config import AppConfig
-        from sleepctl.learning.comfort_feedback import comfort_anchor
-        return float(comfort_anchor(repo, AppConfig.default(), measured_neutral_f)["offset_f"])
-    except Exception:
-        return 0.0
 
 
 def _settle_cooling_allowed() -> bool:

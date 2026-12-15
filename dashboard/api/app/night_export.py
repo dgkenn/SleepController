@@ -324,6 +324,16 @@ def build_night_export(repo, night_date: str) -> dict:
                     prof = None
                 break
         out["comfort_profile"] = prof
+        # ...and the band the controller actually steered by (the stored one moved by the
+        # morning anchor and re-centred on your own choices). The cool-edge exposure below is
+        # judged against it: against the summer sweep a night on your own 80-85 F band reads as
+        # "never near the cool edge" when it may have sat on it all night.
+        try:
+            from sleepctl.learning.comfort_in_force import band_in_force
+            in_force = band_in_force(repo)
+        except Exception:
+            in_force = None
+        out["comfort_band_in_force"] = in_force
         from sleepctl.controller.calibration import level_to_fahrenheit
 
         levels = [(r["ts"], r["commanded_level"], r["controller_state"])
@@ -337,7 +347,10 @@ def build_night_export(repo, night_date: str) -> dict:
                 "maintenance_mean_f": round(sum(temps) / len(temps), 1),
                 "maintenance_max_f": round(max(temps), 1),
             })
-            cool_edge = (prof or {}).get("cool_edge_f") if isinstance(prof, dict) else None
+            cool_edge = ((in_force or {}).get("cool_edge_f") if isinstance(in_force, dict)
+                         else None)
+            if cool_edge is None and isinstance(prof, dict):
+                cool_edge = prof.get("cool_edge_f")
             if cool_edge is not None:
                 near = sum(1 for t in temps if t <= float(cool_edge) + 1.0)
                 exposure["minutes_within_1F_of_cool_edge"] = near

@@ -1666,6 +1666,61 @@ def test_a_night_held_at_neutral_is_not_pinned_at_the_ceiling():
     assert c["status"] == "warn" and "WARM ceiling" in c["detail"]
 
 
+def _with_band_in_force(repo, cool, neutral, warm, chosen=True):
+    """What the daemon records when it attaches a band (sleepctl.learning.comfort_in_force)."""
+    from sleepctl.learning import comfort_in_force
+    repo.conn.execute("CREATE TABLE IF NOT EXISTS settings_kv (key TEXT PRIMARY KEY, value TEXT)")
+    comfort_in_force.record(repo.conn, {"cool_edge_f": cool, "neutral_f": neutral,
+                                        "warm_edge_f": warm, "revealed": chosen,
+                                        "source": "revealed_choices" if chosen else "sweep"})
+    return repo
+
+
+def test_a_night_on_your_own_chosen_band_is_not_judged_against_the_stored_sweep():
+    """2026-12-14 shape (synthetic numbers): the stored sweep is 67.0 / 69.0 / 69.5 (ceiling 73 F
+    after the anchor and allowance) but the bed ran the band re-centred on the sleeper's own
+    choices. Warm commands inside THAT band are not 'pinned at the WARM ceiling', and nothing
+    may tell a cold sleeper to lower warm_edge_f."""
+    from app.diagnostics import _check_comfort_band_pinning
+    levels = [_lvl(f) for f in (79.0, 80.0, 81.0, 82.0)] * 25
+    stored_only = _ComfortRepo(67.0, 69.5, levels, neutral=69.0)
+    assert _check_comfort_band_pinning(stored_only)["status"] == "warn"   # the old misreading
+    c = _check_comfort_band_pinning(_with_band_in_force(
+        _ComfortRepo(67.0, 69.5, levels, neutral=69.0), 78.0, 80.0, 83.0))
+    assert c["status"] == "ok", c["detail"]
+    assert "your own choices" in c["detail"]
+    assert "warm_edge_f" not in (c["remedy"] or "")
+
+
+def test_sitting_at_the_warm_edge_of_your_own_band_is_info_not_advice_to_go_colder():
+    from app.diagnostics import _check_comfort_band_pinning
+    c = _check_comfort_band_pinning(_with_band_in_force(
+        _ComfortRepo(67.0, 69.5, [_lvl(83.0)] * 100, neutral=69.0), 78.0, 80.0, 83.0))
+    assert c["status"] == "info", c["detail"]
+    assert "your own choices" in c["detail"] and "WARM ceiling" not in c["detail"]
+    assert not c["remedy"]
+
+
+def test_the_cold_floor_of_your_own_band_still_warns_without_blaming_the_sweep():
+    """The controller holding the bed BELOW what you choose is still worth a warning."""
+    from app.diagnostics import _check_comfort_band_pinning
+    c = _check_comfort_band_pinning(_with_band_in_force(
+        _ComfortRepo(67.0, 69.5, [_lvl(78.0)] * 100, neutral=69.0), 78.0, 80.0, 83.0))
+    assert c["status"] == "warn" and "COLD floor" in c["detail"]
+    assert "your own choices" in c["detail"]
+    assert "raise cool_edge_f" not in (c["remedy"] or "")
+
+
+def test_a_recorded_band_not_from_your_choices_keeps_the_ceiling_warning():
+    """Only the sleeper's own band is exempt: a learned ceiling is still reported as one."""
+    from app.diagnostics import _check_comfort_band_pinning
+    c = _check_comfort_band_pinning(_with_band_in_force(
+        _ComfortRepo(67.0, 69.5, [_lvl(73.0)] * 100, neutral=69.0), 68.0, 70.0, 70.5,
+        chosen=False))
+    assert c["status"] == "warn" and "WARM ceiling" in c["detail"]
+    assert "warm_edge_f (currently 70.5F)" in c["remedy"]
+
+
 class _DecisionsRepo:
     def __init__(self, rows, night="2026-09-07"):
         import sqlite3

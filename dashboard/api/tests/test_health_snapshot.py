@@ -284,6 +284,23 @@ def test_the_controller_block_publishes_the_thermal_anchors_in_force(repo):
     assert "comfort_band" in c
 
 
+def test_the_controller_block_publishes_the_comfort_band_actually_in_force(repo):
+    """2026-12-14: the snapshot showed the stored sweep band while the bed ran the band set from
+    the sleeper's own choices. The band in force leads; the stored row stays visible beside it.
+    Synthetic numbers."""
+    from sleepctl.learning import comfort_in_force
+    repo.save_comfort_profile({"neutral_f": 61.0, "cool_edge_f": 59.0, "warm_edge_f": 61.5,
+                               "ratings": [], "source": "sweep"})
+    comfort_in_force.record(repo.conn, {"cool_edge_f": 75.0, "neutral_f": 77.0,
+                                        "warm_edge_f": 80.0, "source": "revealed_choices",
+                                        "revealed": True})
+    c = health_snapshot.build_health_snapshot(repo)["controller"]
+    assert c["comfort_band"]["neutral_f"] == 77.0 and c["comfort_band"]["warm_edge_f"] == 80.0
+    assert c["comfort_band"]["source"] == "revealed_choices"
+    assert c["comfort_band"]["user_chosen"] is True
+    assert c["comfort_band_stored"]["warm_edge_f"] == 61.5
+
+
 def test_the_controller_block_says_whether_steering_may_act_tonight(repo):
     snap = health_snapshot.build_health_snapshot(repo)
     sp = snap["controller"]["steering_policy"]

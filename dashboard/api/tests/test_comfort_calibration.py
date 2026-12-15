@@ -32,7 +32,19 @@ def test_last_nights_manual_choice_recentres_tonights_neutral_and_band():
         band = ctl.comfort_profile
         assert band["warm_edge_f"] >= rev["neutral_f"] + 3.0
         assert band["cool_edge_f"] == round(rev["neutral_f"] - 2.0, 2)
+        # The band is labelled as yours, and PERSISTED, so the health check and snapshot judge
+        # the night against it rather than against the stored sweep (2026-12-14).
+        from sleepctl.learning import comfort_in_force
+        assert band["source"] == "revealed_choices"
+        rec = comfort_in_force.load(conn)
+        assert rec and rec["user_chosen"] is True
+        assert (rec["cool_edge_f"], rec["neutral_f"], rec["warm_edge_f"]) == (
+            band["cool_edge_f"], band["neutral_f"], band["warm_edge_f"])
+        # the stored sweep row is not overwritten with the output
+        stored = repo.get_comfort_profile()
+        assert stored is None or stored.get("source") != "revealed_choices"
     finally:
         conn.execute(f"DELETE FROM state_history WHERE id IN ({','.join('?' * len(ids))})", ids)
         conn.execute("DELETE FROM settings_kv WHERE key = ?", (cr.KV_KEY,))
+        conn.execute("DELETE FROM settings_kv WHERE key = 'comfort_band_in_force'")
         conn.commit()

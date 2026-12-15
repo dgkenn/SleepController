@@ -606,11 +606,22 @@ def _controller_block(repo) -> dict:
         } if sp is not None else None)
     except Exception as exc:
         out["learned_setpoints"] = {"error": repr(exc)}
+    # The band the controller is STEERING against (the sweep moved by the morning anchor and
+    # re-centred on your own choices), not the stored sweep row: on 2026-12-14 this block showed
+    # the summer 67.0-69.5 F band while the bed ran the user's own 80-85 F one. The stored row
+    # stays visible as ``comfort_band_stored`` -- it is the input, not what is in force.
     try:
-        prof = repo.get_comfort_profile() or {}
-        out["comfort_band"] = {k: prof.get(k) for k in ("cool_edge_f", "neutral_f", "warm_edge_f", "source")}
+        from sleepctl.learning.comfort_in_force import band_in_force
+        band = band_in_force(repo) or {}
+        out["comfort_band"] = {k: band.get(k) for k in (
+            "cool_edge_f", "neutral_f", "warm_edge_f", "source", "user_chosen", "computed_at")}
     except Exception as exc:
         out["comfort_band"] = {"error": repr(exc)}
+    try:
+        prof = repo.get_comfort_profile() or {}
+        out["comfort_band_stored"] = {k: prof.get(k) for k in ("cool_edge_f", "neutral_f", "warm_edge_f", "source")}
+    except Exception as exc:
+        out["comfort_band_stored"] = {"error": repr(exc)}
     try:
         # Whether in-night steering is allowed to ACT tonight, and why. Through 2026-09-07 the
         # steerer judged 136 ticks a night and actuated none; nothing off-site said which gate.

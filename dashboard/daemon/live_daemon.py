@@ -590,6 +590,7 @@ class LiveDashboardDaemon:
             except Exception as exc:
                 self._skip("comfort-band correction", exc)
             comfort = self.repo.get_comfort_profile()
+            sweep = dict(comfort) if isinstance(comfort, dict) else None
             if comfort and comfort.get("neutral_f") is not None:
                 # The sweep's neutral was measured awake; the sleeper's mornings say where it
                 # sits asleep. Re-anchor the whole band on that (bounded, logged, reversible
@@ -637,7 +638,12 @@ class LiveDashboardDaemon:
                     comfort["neutral_f"] = round(new_n, 2)
                     comfort["cool_edge_f"] = round(new_n - 2.0, 2)
                     comfort["warm_edge_f"] = round(new_n + max(3.0, late + 0.5), 2)
-                    comfort.setdefault("source", "revealed_choices")
+                    # The band is now YOURS, whatever it started from: say so. (setdefault
+                    # kept the sweep's "evidence_corrected_2026-08-28" on a band re-centred on
+                    # 82 F, so every reader took your choice for the summer sweep.)
+                    if comfort.get("source") and comfort.get("source") != "revealed_choices":
+                        comfort["base_source"] = comfort.get("source")
+                    comfort["source"] = "revealed_choices"
                     comfort["revealed"] = True
                     controller.thermal.set_measured_neutral(float(comfort["neutral_f"]))
                     self._log(f"comfort: neutral {model_n:.1f}F -> {new_n:.1f}F ({why}); "
@@ -653,6 +659,16 @@ class LiveDashboardDaemon:
             # cool/warm edges the comfort sweep exists to produce were being computed, stored,
             # and then ignored.
             controller.set_comfort_profile(comfort)
+            # ...and PERSIST what was attached. Only the controller used to know it, so the
+            # health check, the snapshot and the dashboard judged nights against the summer
+            # sweep's 67-69.5 F band while the bed ran your own 80-85 F one -- and advised
+            # "lower warm_edge_f" to a cold sleeper (2026-12-14). Recorded separately: the
+            # sweep row stays the input the anchor and the blend start from.
+            try:
+                from sleepctl.learning import comfort_in_force
+                comfort_in_force.record(self.repo.conn, comfort, base=sweep)
+            except Exception as exc:
+                self._skip("comfort band record", exc)
             controller.set_settle_nudge(learn_settle_nudge(self.repo, self.cfg))
             # Habitual wake (median of recent mornings) anchors the late-phase warmth on nights
             # with no alarm -- three of the last four. It never arms an alarm.

@@ -129,7 +129,8 @@ def main() -> int:
         for k in sorted(c):
             bar = "#" * max(1, int(40 * c[k] / max(c.values())))
             print(f"    {k:3d} F  {c[k]:5d}  {bar}")
-        prof = d.get("comfort_profile") or {}
+        # the band the controller steered by, when the export carries it; else the stored one
+        prof = d.get("comfort_band_in_force") or d.get("comfort_profile") or {}
         lo, hi = prof.get("cool_edge_f"), prof.get("warm_edge_f")
         if lo is not None and hi is not None:
             band_lo, band_hi = float(lo) - 0.5, float(hi) + 0.5

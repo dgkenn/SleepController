@@ -3099,6 +3099,21 @@ def insights_parameters(repo) -> dict:
                 "source": comfort.get("source") or "comfort_cal", "confidence": None, "version": None,
                 "what": "Coolest/warmest temperatures you still rated comfortable.",
             })
+    try:
+        from sleepctl.learning.comfort_in_force import band_in_force
+        in_force = band_in_force(repo)
+    except Exception:
+        in_force = None
+    if in_force and in_force.get("recorded"):
+        rows.append({
+            "name": "comfort_band_in_force_f",
+            "value": [in_force.get("cool_edge_f"), in_force.get("neutral_f"),
+                      in_force.get("warm_edge_f")],
+            "source": in_force.get("source") or "comfort_cal", "confidence": None,
+            "version": None,
+            "what": ("The band the bed is steering by tonight (cool / neutral / warm): the "
+                     "sweep moved by your mornings and re-centred on what you choose in bed."),
+        })
 
     baseline = repo.get_resting_baseline()
     if baseline:
@@ -4496,7 +4511,8 @@ def morning_card(repo, audit: dict | None = None, now: datetime | None = None) -
         cool = float(rev["neutral_f"]) - 2.0
     else:
         try:
-            cool = (repo.get_comfort_profile() or {}).get("cool_edge_f")
+            from sleepctl.learning.comfort_in_force import band_in_force
+            cool = (band_in_force(repo) or {}).get("cool_edge_f")
         except Exception:
             cool = None
     note = None
