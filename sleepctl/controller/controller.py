@@ -8,6 +8,7 @@ I/O or persistence — the runtime loop acts on the returned Decision.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -77,6 +78,23 @@ class SleepController:
         self.bed_exit_detector = BedExitDetector()
         # Structural plausibility on the hypnogram -- see controller/hypnogram.py.
         self.hypnogram = HypnogramConstraint()
+        # Staging chain additions (controller.stage_prior, controller.deep_signature): late
+        # Eight Sleep stages, the live stager's own class shares, the deep signature, and the
+        # personal staging profile (learning.personal_staging; the daemon sets it).
+        from sleepctl.controller.deep_signature import DeepSignature
+        from sleepctl.controller.stage_prior import PodStageHistory, ShareTracker
+        self.pod_stages = PodStageHistory()
+        self.stage_shares = ShareTracker()
+        self.deep_sig = DeepSignature()
+        self.personal_staging = None
+        self._stage_weak = False
+        self._stage_probs = None
+        self._stage_refine = None
+        self._stage_ledger: dict = {}
+        self._ledger_start = None
+        self._stage_context = None
+        self.last_backfill = None
+        self.last_steer_gate = None
         self.last_bed_exit = None
         self.last_bed_entry_block = None
         self.bed_exit_events: list = []
@@ -422,6 +440,327 @@ class SleepController:
             return
         self._recovered_physio_at = ts
 
+    # ------------------------------------------------------------ staging chain additions
+    #: Stage sources from the prior hypnogram / a stale nowcast with no live physiology.
+    WEAK_STAGE_SOURCES = ("prior", "nowcast")
+
+    def set_personal_staging(self, profile) -> None:
+        """The personal staging profile (``learning.personal_staging``): transition matrix,
+        cycle length, deep/REM shares, which of personal / population is in use."""
+        self.personal_staging = dict(profile) if profile else None
+
+    def _staging_profile(self) -> dict:
+        return self.personal_staging or {}
+
+    def _target_shares(self, now, minutes_since_onset, cfg) -> dict:
+        """This sleeper's sleep-stage shares (consensus, shrunk; adult norms without), nudged
+        by tonight's context when ``stage_context_priors`` is on."""
+        from sleepctl.controller.stage_prior import NORM_SHARES, context_multipliers
+        shares = dict(self._staging_profile().get("shares") or NORM_SHARES)
+        if getattr(cfg.tunables, "stage_context_priors", True):
+            ctx = getattr(self, "_stage_context", None)
+            mult = context_multipliers(
+                now=now, minutes_since_onset=minutes_since_onset,
+                sleep_debt_min=getattr(self, "wake_debt_min", 0.0),
+                caffeine=getattr(ctx, "caffeine", None), alcohol=getattr(ctx, "alcohol", None),
+                bed_temp_f=getattr(self, "_stage_bed_temp_f", None))
+            shares = {c: float(shares.get(c, 0.0)) * mult.get(c, 1.0) for c in shares}
+            tot = sum(shares.values()) or 1.0
+            shares = {c: v / tot for c, v in shares.items()}
+        return shares
+
+    def _ingest_pod_stages(self, frame, now, cfg) -> None:
+        """Eight Sleep's (late) stage segments -> tonight's history; new ones backfill the
+        accrued architecture. Never raises."""
+        if not getattr(cfg.tunables, "stage_nowcast_enabled", True):
+            return
+        segs = getattr(frame, "pod_stage_segments", None)
+        if not segs:
+            return
+        try:
+            new = self.pod_stages.ingest(segs, self._sleep_onset_time)
+            if new:
+                self._backfill_architecture(new, now)
+        except Exception:
+            pass
+
+    def _ledger_note(self, now, stage, dt) -> None:
+        """Per-minute record of what the accrual credited, so a late Eight Sleep stage can
+        REPLACE it (``_backfill_architecture``) rather than be added on top."""
+        key = {SleepStage.DEEP: "deep", SleepStage.REM: "rem",
+               SleepStage.LIGHT: "light"}.get(stage)
+        if key is None:
+            return
+        m = int(now.timestamp() // 60)
+        if self._ledger_start is None:
+            self._ledger_start = now - timedelta(minutes=dt)
+        cell = self._stage_ledger.setdefault(m, {})
+        cell[key] = cell.get(key, 0.0) + dt
+        if len(self._stage_ledger) > 1200:
+            for k in sorted(self._stage_ledger)[:len(self._stage_ledger) - 1200]:
+                self._stage_ledger.pop(k, None)
+
+    def _backfill_architecture(self, new_segments, now) -> None:
+        """Rewrite the accrued deep/REM/light minutes with Eight Sleep's stages where they now
+        exist. Only minutes this process accrued itself (after ``_ledger_start``, after onset,
+        up to now) are rewritten, so a restored total is never double-counted."""
+        onset = self._sleep_onset_time
+        if onset is None or self._ledger_start is None or not new_segments:
+            return
+        lo = max(min(a for a, _, _ in new_segments), onset, self._ledger_start)
+        hi = min(max(b for _, b, _ in new_segments), now)
+        if hi <= lo:
+            return
+        buckets = {"deep": "_arch_deep_min", "rem": "_arch_rem_min", "light": "_arch_light_min"}
+        delta = {"deep": 0.0, "rem": 0.0, "light": 0.0}
+        m0, m1 = int(lo.timestamp() // 60), int(hi.timestamp() // 60)
+        segs = [(a.timestamp(), b.timestamp(), st) for a, b, st in self.pod_stages.segments
+                if b > lo and a < hi]
+        lo_u, hi_u = lo.timestamp(), hi.timestamp()
+        for m in range(m0, m1 + 1):
+            a_m, b_m = max(m * 60.0, lo_u), min((m + 1) * 60.0, hi_u)
+            if b_m <= a_m:
+                continue
+            cov = {}
+            for a, b, st in segs:
+                ov = min(b, b_m) - max(a, a_m)
+                if ov > 0:
+                    cov[st] = cov.get(st, 0.0) + ov / 60.0
+            if not cov:
+                continue
+            old = self._stage_ledger.get(m, {})
+            for k, v in old.items():
+                delta[k] = delta.get(k, 0.0) - v
+            newcell = {k: v for k, v in cov.items() if k in buckets}
+            for k, v in newcell.items():
+                delta[k] += v
+            self._stage_ledger[m] = newcell
+        for k, attr in buckets.items():
+            if delta[k]:
+                setattr(self, attr, max(0.0, float(getattr(self, attr, 0.0)) + delta[k]))
+        self.last_backfill = {"at": now.isoformat(timespec="seconds"),
+                              "segments": len(new_segments),
+                              "deep_delta_min": round(delta["deep"], 1),
+                              "rem_delta_min": round(delta["rem"], 1),
+                              "light_delta_min": round(delta["light"], 1)}
+
+    def _refine_estimate(self, est, frame, now, mso, cfg):
+        """The live estimate with probabilities: label-shift toward this sleeper's shares,
+        then fused with the late-Eight-Sleep nowcast. Returns ``(est, probs)``; the label only
+        changes among SLEEP stages, and only when it was the stager's own argmax (an override
+        -- autonomic, evidence -- is never re-decided here); AWAKE is never touched."""
+        from sleepctl.controller import stage_prior as sp
+        probs = sp.probs_of(est)
+        if not probs:
+            return est, None
+        t = cfg.tunables
+        stage, conf, src = est[0], est[1], est[2]
+        raw = dict(probs)
+        if mso is None:
+            # Before onset nothing is re-decided (the onset detector reads these labels).
+            return sp.Est(stage, conf, src, raw), raw
+        self.stage_shares.observe(raw)
+        refined = dict(raw)
+        notes = []
+        if getattr(t, "stage_class_prior_correction", True):
+            target = self._target_shares(now, mso, cfg)
+            model = self.stage_shares.share() or self._staging_profile().get("ours_share")
+            if model:
+                shifted = sp.prior_shift(refined, target, model)
+                if shifted != refined:
+                    refined = shifted
+                    notes.append("prior_shift")
+        nc = None
+        if getattr(t, "stage_nowcast_enabled", True) and self.pod_stages.segments:
+            prof = self._staging_profile()
+            nc = sp.nowcast(self.pod_stages, now, self._sleep_onset_time,
+                            cycle_min=float(prof.get("cycle_min") or sp.CYCLE_MIN),
+                            shares=prof.get("shares"),
+                            trans=prof.get("trans") if prof.get("in_use") == "personal" else None)
+            if nc is not None:
+                w = float(getattr(t, "stage_nowcast_weight", 1.0)) * math.exp(
+                    -nc[1] / max(1.0, float(getattr(t, "stage_nowcast_tau_min", 45.0))))
+                refined = sp.fuse(refined, nc[0], w)
+                notes.append("nowcast")
+        self._stage_refine = {"raw": {k: round(v, 3) for k, v in raw.items()},
+                              "nowcast_age_min": None if nc is None else round(nc[1], 1),
+                              "notes": notes}
+        key = sp.stage_key(stage)
+        if key in sp.SLEEP_CLASSES and key == sp.argmax(raw, sp.SLEEP_CLASSES):
+            new_key = sp.argmax(refined, sp.SLEEP_CLASSES)
+            if new_key != key:
+                # ``source`` keeps the estimator's name (fixed vocabulary); the relabel is
+                # recorded in the stage telemetry instead.
+                cap = float(getattr(t, "est_model_conf_cap", 0.7))
+                self._stage_refine["relabelled"] = f"{key}->{new_key}"
+                return (sp.Est(sp.key_stage(new_key), round(min(refined[new_key], cap), 3),
+                               src, refined), refined)
+        return sp.Est(stage, conf, src, refined), refined
+
+    def _fill_weak_stage(self, frame, now, cfg) -> bool:
+        """NEVER UNKNOWN IN SESSION. After onset, in bed, in MAINTENANCE or the wake window,
+        a tick with no stage at all (no live heart rate, no fresh Pod stage) is labelled from
+        the late-Eight-Sleep nowcast or, without one, the prior hypnogram -- adjusted by
+        whatever physiology exists (movement, breathing, the Pod's breathing rate and
+        toss-and-turn) and tonight's context. Confidence <= 0.35 and ``stage_weak``: it is
+        recorded and accrued, and every actuation path reads it as UNKNOWN, exactly as before.
+        Before onset, out of bed and in wake recovery it stays UNKNOWN."""
+        if frame.stage is not SleepStage.UNKNOWN or getattr(frame, "stage_weak", False):
+            return False
+        if not getattr(cfg.tunables, "stage_prior_fill", True):
+            return False
+        onset = self._sleep_onset_time
+        if (onset is None or now < onset or frame.presence is False
+                or self.sm.state not in (ControllerState.MAINTENANCE,
+                                         ControllerState.WAKE_WINDOW)):
+            return False
+        try:
+            from sleepctl.controller import stage_prior as sp
+            mso = (now - onset).total_seconds() / 60.0
+            prof = self._staging_profile()
+            cyc = float(prof.get("cycle_min") or sp.CYCLE_MIN)
+            shares = self._target_shares(now, mso, cfg)
+            src, nc = "prior", None
+            if getattr(cfg.tunables, "stage_nowcast_enabled", True) and self.pod_stages.segments:
+                nc = sp.nowcast(self.pod_stages, now, onset, cycle_min=cyc, shares=shares,
+                                trans=prof.get("trans") if prof.get("in_use") == "personal" else None)
+            if nc is not None:
+                p, src = nc[0], "nowcast"
+            else:
+                anchor, k = self.pod_stages.cycle_anchor(onset)
+                anchor = anchor or onset
+                p = sp.cycle_prior((now - anchor).total_seconds() / 60.0, cycle_index0=k,
+                                   cycle_min=cyc, shares=shares)
+                if getattr(cfg.tunables, "stage_context_priors", True):
+                    ctx = getattr(self, "_stage_context", None)
+                    p = sp.apply_multipliers(p, sp.context_multipliers(
+                        now=now, minutes_since_onset=mso,
+                        sleep_debt_min=getattr(self, "wake_debt_min", 0.0),
+                        caffeine=getattr(ctx, "caffeine", None),
+                        alcohol=getattr(ctx, "alcohol", None), bed_temp_f=frame.bed_temp_f))
+            br = getattr(self, "_breathing", None) or {}
+            cv = None
+            try:
+                if br.get("cv") is not None and abs(now.timestamp() - float(br.get("t"))) <= 180:
+                    cv = float(br["cv"])
+            except Exception:
+                cv = None
+            from sleepctl.controller.deep_signature import _resp_sd
+            p = sp.weak_evidence(p, movement=frame.movement, breath_cv=cv,
+                                 resp_sd=_resp_sd(frame, getattr(self, "_recent_frames", None)),
+                                 tnt=getattr(frame, "pod_tnt", None),
+                                 awake_movement=float(cfg.tunables.est_stage_awake_movement))
+            key = "awake" if (src == "nowcast" and p.get("awake", 0.0) >= 0.5) \
+                else sp.argmax(p, sp.SLEEP_CLASSES)
+            stage = sp.key_stage(key)
+            conf = round(min(sp.WEAK_CONF_CAP, p.get(key, 0.0)), 3)
+        except Exception:
+            return False
+        frame.stage, frame.stage_confidence = stage, conf
+        frame.stage_source = src
+        frame.stage_weak = True
+        frame.stage_probs = p
+        self._stage_probs = p
+        self._stage_source = src
+        self._stage_estimated = True
+        self._stage_weak = True
+        try:
+            self.hypnogram.observe(stage, now, cfg)
+        except Exception:
+            pass
+        return True
+
+    def _weak_masked(self, frame):
+        """The frame actuation reads: a weak (prior / nowcast) stage reads as UNKNOWN, so the
+        bed, the steering and the wake orchestrator behave exactly as they did with none."""
+        if not getattr(frame, "stage_weak", False):
+            return frame
+        import copy
+        f = copy.copy(frame)
+        f.stage, f.stage_confidence = SleepStage.UNKNOWN, None
+        return f
+
+    def _maintenance_frame(self, frame, cfg):
+        """Maintenance's stage-driven intents (label mode: DEEP -> deep-bias cool, REM -> REM
+        warm) need ``p(stage) >= steer_min_stage_prob`` when probabilities exist; below it the
+        stage reads UNKNOWN (hold). Without probabilities: unchanged."""
+        f = self._weak_masked(frame)
+        p = getattr(frame, "stage_probs", None)
+        if f is not frame or not p or frame.stage not in (SleepStage.DEEP, SleepStage.REM):
+            return f
+        from sleepctl.controller.stage_prior import stage_key
+        if p.get(stage_key(frame.stage), 0.0) >= float(getattr(cfg.tunables, "steer_min_stage_prob", 0.5)):
+            return frame
+        import copy
+        g = copy.copy(frame)
+        g.stage, g.stage_confidence = SleepStage.UNKNOWN, None
+        return g
+
+    def _gate_steer_by_probs(self, steer, frame, cfg):
+        """Stage-driven maneuvers need the stage they rely on to be probable. Only ever turns a
+        maneuver into ``hold``; without probabilities (or on a weak stage, which already reads
+        UNKNOWN as before) the verdict is returned unchanged."""
+        p = getattr(frame, "stage_probs", None)
+        if not p or getattr(frame, "stage_weak", False) or steer is None:
+            return steer
+        t = cfg.tunables
+        thr = float(getattr(t, "steer_min_stage_prob", 0.5))
+        need = {"deepen": "light", "rem_warm": "light", "defend_deep": "deep",
+                "defend_rem": "rem"}.get(steer.maneuver)
+        if need is None:
+            return steer
+        pv = float(p.get(need, 0.0))
+        awake = float(p.get("awake", 0.0))
+        blocked = pv < thr or (steer.maneuver == "deepen"
+                               and awake >= float(getattr(t, "steer_max_awake_prob", 0.3)))
+        self.last_steer_gate = {"maneuver": steer.maneuver, "p": round(pv, 3),
+                                "p_awake": round(awake, 3), "passed": not blocked}
+        if not blocked:
+            return steer
+        from dataclasses import replace
+        return replace(steer, maneuver="hold",
+                       reason=f"{steer.maneuver} withheld: p({need}) {pv:.2f} < {thr:.2f}"
+                       if pv < thr else f"{steer.maneuver} withheld: p(awake) {awake:.2f}")
+
+    def _deepen_scale(self, frame, deepen, cfg) -> float:
+        """Magnitude of the deep-bias cool by confidence: min(1, p / steer_prob_full) of the
+        stage it acts on (light for an actuated deepen, deep for label-mode deep). 1.0 without
+        probabilities -- exactly as before -- and never above 1."""
+        p = getattr(frame, "stage_probs", None)
+        if not p or getattr(frame, "stage_weak", False):
+            return 1.0
+        full = max(1e-3, float(getattr(cfg.tunables, "steer_prob_full", 0.7)))
+        if deepen:
+            v = p.get("light", 0.0)
+        elif frame.stage is SleepStage.DEEP:
+            v = p.get("deep", 0.0)
+        else:
+            return 1.0
+        return max(0.0, min(1.0, float(v) / full))
+
+    def _safe_staging_summary(self):
+        try:
+            return self.staging_chain_summary()
+        except Exception:
+            return None
+
+    def staging_chain_summary(self) -> dict:
+        """Per-tick staging telemetry (no stage minutes or times beyond this tick)."""
+        prof = self._staging_profile()
+        p = self._stage_probs
+        return {
+            "probs": {k: round(v, 3) for k, v in p.items()} if p else None,
+            "weak": bool(self._stage_weak),
+            "refine": self._stage_refine,
+            "pod_history": self.pod_stages.summary(getattr(self, "_last_tick_now", None)),
+            "backfill": self.last_backfill,
+            "deep_signature": self.deep_sig.summary(),
+            "transitions": prof.get("in_use", "population"),
+            "transitions_nights": prof.get("n_nights", 0),
+            "steer_gate": self.last_steer_gate,
+            "deepen_scale": round(float(getattr(self.thermal, "deepen_scale", 1.0)), 3),
+        }
+
     def _hold_stage(self, est, cfg):
         """Hysteresis on the ESTIMATED stage: a new sleep stage must persist before it is adopted.
 
@@ -733,6 +1072,29 @@ class SleepController:
     ) -> Decision:
         cfg = self.cfg
         objective = self._objective(context)
+        # Per-tick staging state (controller.stage_prior); reset before any early return.
+        self._stage_estimated = False
+        self._stage_weak = False
+        self._stage_probs = None
+        self._stage_refine = None
+        self._stage_context = context
+        self._recent_frames = recent
+        self._last_tick_now = now
+        self._stage_bed_temp_f = frame.bed_temp_f
+        self.last_steer_gate = None
+        # Eight Sleep's late stages: into tonight's history, and backfilled into the
+        # architecture the steering reads (fails soft: nothing changes without them). At the
+        # top of the tick: the no-heart-rate paths return early and need it most.
+        self._ingest_pod_stages(frame, now, cfg)
+        try:
+            frame.stage_probs = None
+            frame.stage_weak = False
+        except Exception:
+            pass
+        try:
+            self.thermal.deepen_scale = 1.0
+        except Exception:
+            pass
         required_wake = context.required_wake_time if context else None
         current_f = frame.bed_temp_f if frame.bed_temp_f is not None else self._last_target_f
         self._absorb_clock_step(now)
@@ -1075,6 +1437,13 @@ class SleepController:
                 # until the resting baseline is learned, which disables that test on its own.
                 resting_hr=(self.resting_baseline or {}).get("hr"))
             if est is not None:
+                # Probabilities, the class-prior correction and the late-Eight-Sleep nowcast
+                # (controller.stage_prior). Fails soft to the stager's own label.
+                probs = None
+                try:
+                    est, probs = self._refine_estimate(est, frame, now, mso, cfg)
+                except Exception:
+                    probs = None
                 # The phone and the Watch: a pickup or talking is awake, snoring is asleep,
                 # regular wrist / sonar breathing is NREM (controller.stage_evidence).
                 try:
@@ -1086,9 +1455,24 @@ class SleepController:
                 # Structural constraints FIRST, then hysteresis -- so the damping operates on
                 # labels that are physiologically possible rather than smoothing impossible
                 # ones into a confident, impossible average.
+                # The direct deep signature / REM doubt (controller.deep_signature).
+                if getattr(cfg.tunables, "deep_signature_enabled", True):
+                    try:
+                        sig = self.deep_sig.assess(frame, recent, cfg, sleep_hr_base,
+                                                   sleep_hrv_base, getattr(self, "_breathing", None),
+                                                   now_unix=now.timestamp())
+                        est = self.deep_sig.apply(est, sig)
+                    except Exception:
+                        pass
                 est = constrain(est, now, cfg, self.hypnogram, self._sleep_onset_time)
                 est = self._hold_stage(est, cfg)
-                frame.stage, frame.stage_confidence, self._stage_source = est
+                frame.stage, frame.stage_confidence, self._stage_source = est[0], est[1], est[2]
+                try:
+                    from sleepctl.controller.stage_prior import reconcile as _reconcile
+                    self._stage_probs = _reconcile(probs, frame.stage, frame.stage_confidence)
+                    frame.stage_probs = self._stage_probs
+                except Exception:
+                    self._stage_probs = None
                 # Carried on the frame so the wake voter can tell a label the accelerometer
                 # produced from independent stager evidence (WakeDetector._votes).
                 frame.stage_source = self._stage_source
@@ -1400,6 +1784,9 @@ class SleepController:
             else 0.0
         )
 
+        # --- never UNKNOWN in session: the weak prior / nowcast stage (recorded, not steered)
+        self._fill_weak_stage(frame, now, cfg)
+
         # --- accrue the realized architecture (drives in-night steering) -------
         if self._sleep_onset_time is not None and frame.presence is not False:
             self._accrue_architecture(now, frame.stage)
@@ -1408,8 +1795,8 @@ class SleepController:
             # transitions and its confidence grows with them, so observing only during the wake
             # window left it with an empty history, a generic bout estimate and pinned-low
             # confidence -- i.e. an uninformed trajectory prediction exactly when it matters.
-            self.wake_orch.observe_stage(now, frame.stage)
-        self.last_cycle_state = self.wake_orch.cycle_state(now, frame.stage)
+            self.wake_orch.observe_stage(now, self._weak_masked(frame).stage)
+        self.last_cycle_state = self.wake_orch.cycle_state(now, self._weak_masked(frame).stage)
 
         # --- pick thermal intent per state -------------------------------------
         self.should_wake = False
@@ -1460,7 +1847,11 @@ class SleepController:
                 self._last_settle_at = now
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
             self._settle_release = self._should_release_settle(now, cfg)
-            intent = self.maintenance.step(frame, objective,
+            try:
+                self.thermal.deepen_scale = self._deepen_scale(frame, deepen, cfg)
+            except Exception:
+                self.thermal.deepen_scale = 1.0
+            intent = self.maintenance.step(self._maintenance_frame(frame, cfg), objective,
                                            preempt_cool=preempting,
                                            keep_light=self.session_keep_light, deepen=deepen,
                                            release=self._settle_release)
@@ -1500,7 +1891,7 @@ class SleepController:
             stale = (frame.data_age_seconds is not None
                      and frame.data_age_seconds > self.cfg.tunables.telemetry_stale_seconds)
             action = self.wake_orch.evaluate(
-                now, frame, recent, required_wake,
+                now, self._weak_masked(frame), recent, required_wake,
                 hr_base=sleep_hr_base, hrv_base=sleep_hrv_base, data_stale=stale,
                 debt_min=self.wake_debt_min, window_min=wake_window_min,
                 fixed_window=self.wake_window_explicit)
@@ -1928,7 +2319,8 @@ class SleepController:
         self._stage_pending = None
         self._stage_pending_n = 0
         self._stage_hold_suppressed = 0
-        for part in ("onset_detector", "wake_orch", "bed_exit_detector", "hypnogram"):
+        for part in ("onset_detector", "wake_orch", "bed_exit_detector", "hypnogram",
+                     "pod_stages", "stage_shares", "deep_sig"):
             try:
                 getattr(self, part).reset()
             except Exception:
@@ -2599,10 +2991,12 @@ class SleepController:
         steer = self.steering.evaluate(
             minutes_since_onset=mso, est_sleep_min=est,
             deep_min_so_far=self._arch_deep_min, rem_min_so_far=self._arch_rem_min,
-            current_stage=frame.stage, targets=self.night_targets, risk_low=risk_low,
+            current_stage=self._weak_masked(frame).stage, targets=self.night_targets,
+            risk_low=risk_low,
             minutes_to_wake=mins_to_wake, wake_window_min=self.effective_wake_window_min(),
             available_min=self.available_sleep_min(required_wake),
             latched=bool(self._deepen_active))
+        steer = self._gate_steer_by_probs(steer, frame, cfg)
         self.last_steer = steer
         # PERSISTENCE: a fresh deficit verdict has to hold for ``steer_deepen_persist_min``
         # before it becomes a maneuver. Once latched, the evaluator's hysteresis keeps it.
@@ -2881,6 +3275,8 @@ class SleepController:
     def _reset_architecture(self) -> None:
         self._arch_deep_min = self._arch_rem_min = self._arch_light_min = 0.0
         self._arch_last_ts = None
+        self._stage_ledger = {}
+        self._ledger_start = None
         self._deepen_active = False
         self._deficit_since = None
         self.last_steer = None
@@ -2918,6 +3314,7 @@ class SleepController:
                     self._arch_rem_min += dt
                 elif stage is SleepStage.LIGHT:
                     self._arch_light_min += dt
+                self._ledger_note(now, stage, dt)
         self._arch_last_ts = now
 
     def steering_summary(self) -> dict:
@@ -3207,6 +3604,16 @@ class SleepController:
         # when they didn't change the outcome this tick.
         dq = data_quality or self.last_data_quality
         gr = guardrail or self.last_guardrail
+        # NEVER UNKNOWN IN SESSION, on the early-return paths too (the no-heart-rate curve, the
+        # data holds): every decision that reaches here has already been made, so the weak
+        # stage is recorded (and accrued, once per tick) without touching it.
+        try:
+            if self._fill_weak_stage(frame, now, self.cfg):
+                if (self._sleep_onset_time is not None and frame.presence is not False
+                        and self._arch_last_ts != now):
+                    self._accrue_architecture(now, frame.stage)
+        except Exception:
+            pass
         log_payload = {
             "stage": frame.stage.value if frame.stage is not None else None,
             "stage_confidence": frame.stage_confidence,
@@ -3292,6 +3699,7 @@ class SleepController:
             },
             "hypnogram": (self.hypnogram.summary()
                           if getattr(self, "hypnogram", None) is not None else None),
+            "stage_chain": self._safe_staging_summary(),
         }
         return Decision(
             timestamp=now,

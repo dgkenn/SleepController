@@ -800,6 +800,23 @@ class LiveDashboardDaemon:
                               f"({self._hmm_priors.get('n_nights', 0)} nights)")
             except Exception as exc:
                 self._skip("staging personalisation", exc)
+            # Personal architecture from the CONSENSUS nights (learning.personal_staging):
+            # transitions + cycle length (switched on after enough nights, shrunk toward the
+            # population) and the deep/REM share the live label-shift correction aims at. The
+            # consensus matrix replaces the self-labelled blend above when it is in use (that
+            # one learns from our own labels, a feedback loop). Counts only in the log.
+            try:
+                from sleepctl.controller.state_estimator import _get_stager
+                from sleepctl.learning.personal_staging import refresh as _ps_refresh
+                stager = _get_stager()
+                prof = _ps_refresh(self.repo.conn, getattr(stager, "hmm", None) or None)
+                controller.set_personal_staging(prof)
+                if stager is not None and prof.get("in_use") == "personal":
+                    stager.set_personal_hmm(prof["trans"], prof.get("prior"))
+                self._log(f"staging transitions: {prof.get('in_use', 'population')} "
+                          f"({prof.get('n_nights', 0)} consensus nights)")
+            except Exception as exc:
+                self._skip("personal staging profile", exc)
             # EEG-headband calibration (learning.eeg_calibration): fitted on imported scored
             # nights and stored enabled only when it beat the unadjusted stager on held-out
             # nights. Applied last, so its ground-truth transitions supersede the self-labelled
@@ -5403,6 +5420,8 @@ class LiveDashboardDaemon:
         if not la:
             return
         st = frame.stage.value if getattr(frame, "stage", None) else None
+        if getattr(frame, "stage_weak", False):
+            st = None        # a prior / nowcast guess is not what the sleeper was woken from
         if st and st.lower() not in ("awake", "unknown"):
             self._wake_last_stage = st
 

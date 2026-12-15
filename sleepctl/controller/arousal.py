@@ -126,7 +126,10 @@ class ArousalDetector:
                 score += 0.12
                 signals.append("resp_irregular")
         # Stage regression / awake label.
-        prev_stage = window[-1].stage if window else SleepStage.UNKNOWN
+        # A weak (prior / nowcast, no live physiology) label is not an observation: it must not
+        # make a 'regression' when live staging resumes (controller._fill_weak_stage).
+        prev_stage = (window[-1].stage if window and not getattr(window[-1], "stage_weak", False)
+                      else SleepStage.UNKNOWN)
         if frame.stage in (SleepStage.LIGHT, SleepStage.AWAKE) and prev_stage in (
                 SleepStage.DEEP, SleepStage.REM):
             score += 0.15

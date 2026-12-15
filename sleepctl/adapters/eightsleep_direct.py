@@ -805,6 +805,10 @@ class EightSleepDirectClient:
             "room_time": _last_ts("tempRoomC"),
             "tnt": _last("tnt"),
             "stage": stage,
+            # The session's whole hypnogram so far ([{start, end, stage}], UTC ISO). Eight Sleep
+            # stages it 30-40 min late; the controller backfills the night with it and nowcasts
+            # the current stage from its newest run (controller.stage_prior).
+            "stage_segments": session_segments([{"sessions": [session]}]),
             "presence_start": session.get("presenceStart") or day.get("presenceStart"),
             "presence_end": session.get("presenceEnd") or day.get("presenceEnd"),
             # Eight Sleep still adding to this session (False once it has closed it)
@@ -1142,6 +1146,14 @@ class EightSleepDirectClient:
         # dense series replaces it in the daemon). Only while the newest point is current.
         if phys_fresh and phys.get("hr_history"):
             frame.hr_history = list(phys["hr_history"])
+        # Eight Sleep's late stages, attached WHATEVER their freshness: they are history, and
+        # the controller judges their age itself (backfill + nowcast). Toss-and-turn count of
+        # the newest 5-min point, only while that point is fresh.
+        segs = phys.get("stage_segments")
+        if segs:
+            frame.pod_stage_segments = list(segs)
+        if phys_fresh and phys.get("tnt") is not None:
+            frame.pod_tnt = phys.get("tnt")
         return frame
 
     def device_status(self) -> dict:

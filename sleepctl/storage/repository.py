@@ -156,6 +156,11 @@ class Repository:
         wake_event: bool,
         night_date: str,
     ) -> None:
+        # A WEAK stage (controller._fill_weak_stage: the prior hypnogram / a stale nowcast, no
+        # live physiology) is a guess for steering telemetry, not a measurement: the stored
+        # record keeps "unknown", so rollups, learners, the morning comparison and the staging
+        # trust gate read exactly what they read before. The guess is in the decision log.
+        weak = bool(getattr(frame, "stage_weak", False))
         self.conn.execute(
             """INSERT INTO raw_samples
             (ts, night_date, stage, stage_confidence, heart_rate, hrv,
@@ -170,8 +175,8 @@ class Repository:
                 # measured from it reads zero for half the rows.
                 _iso(frame.timestamp),
                 night_date,
-                frame.stage.value if frame.stage else None,
-                frame.stage_confidence,
+                ("unknown" if weak else (frame.stage.value if frame.stage else None)),
+                (None if weak else frame.stage_confidence),
                 frame.heart_rate,
                 frame.hrv,
                 frame.respiratory_rate,

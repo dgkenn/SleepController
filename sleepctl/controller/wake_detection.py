@@ -99,7 +99,7 @@ class WakeDetector:
         hrs = [f.heart_rate for f in window]
         movements = [f.movement for f in window]
         rrs = [f.respiratory_rate for f in window]
-        confs = [f.stage_confidence for f in window]
+        confs = [f.stage_confidence for f in window if not getattr(f, "stage_weak", False)]
 
         base_hr = _mean(hrs)
         base_move = _mean(movements)
@@ -124,7 +124,10 @@ class WakeDetector:
                 signals.append("confidence_drop")
 
         # 4) return to awake/light from deeper sleep
-        prev_stage = window[-1].stage if window else SleepStage.UNKNOWN
+        # A weak (prior / nowcast, no live physiology) label is not an observation: it must not
+        # make a 'regression' when live staging resumes (controller._fill_weak_stage).
+        prev_stage = (window[-1].stage if window and not getattr(window[-1], "stage_weak", False)
+                      else SleepStage.UNKNOWN)
         if frame.stage in (SleepStage.AWAKE, SleepStage.LIGHT) and prev_stage in (
             SleepStage.DEEP,
             SleepStage.REM,

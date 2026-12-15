@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Optional
 
 from sleepctl.models import SensorFrame, SleepStage
+from sleepctl.controller.stage_prior import Est, from_list, normalize
 
 _LABEL_TO_STAGE = {
     "wake": SleepStage.AWAKE,
@@ -157,11 +158,21 @@ def _openvitals_estimate(frame, cfg):
         if ecg is None:
             return None
         # SleepECG alone: it cannot split NREM, so NREM reads as light (never claims deep)
-        lab, conf, _ = ecg
+        lab, conf, ep = ecg
         stage = {"wake": SleepStage.AWAKE, "rem": SleepStage.REM}.get(lab, SleepStage.LIGHT)
-        return (stage, round(min(float(conf), cap), 3), "sleepecg")
+        try:
+            # [wake, rem, nrem]; NREM is reported as light (SleepECG cannot split it)
+            eprobs = normalize({"awake": ep[0], "rem": ep[1], "light": ep[2]})
+        except Exception:
+            eprobs = None
+        return Est(stage, round(min(float(conf), cap), 3), "sleepecg", eprobs)
     label, conf, probs = res
     src = "openvitals"
+    try:
+        from sleepctl.ml.openvitals.live import _classes as _ov_classes
+        pvec = from_list(probs, _ov_classes())
+    except Exception:
+        pvec = None
     if ecg is not None:
         try:
             from sleepctl.ml.oss_sidecar import blend_with_openvitals
@@ -170,12 +181,13 @@ def _openvitals_estimate(frame, cfg):
                                          float(getattr(t, "sleepecg_weight", 0.4)))
             label = max(post, key=post.get)
             conf, src = post[label], "openvitals+sleepecg"
+            pvec = normalize(post) or pvec
         except Exception:
             pass
     stage = _LABEL_TO_STAGE.get("wake" if label == "awake" else label)
     if stage is None:
         return None
-    return (stage, round(min(float(conf), cap), 3), src)
+    return Est(stage, round(min(float(conf), cap), 3), src, pvec)
 
 
 def _sleepecg_live(frame, cfg):
@@ -397,6 +409,7 @@ def estimate_sleep_stage(frame, sleep_hr_base, recent, cfg, *,
                 except Exception:
                     est = None
                 if est is not None:
+                    mprobs = normalize(getattr(est, "probs", None))
                     stage = _LABEL_TO_STAGE.get(est.stage_label, SleepStage.LIGHT)
                     conf = min(float(est.confidence), getattr(t, "est_model_conf_cap", 0.7))
                     # Beat-interval HRV rescoring of REM vs deep (autonomic_rescoring): bounded
@@ -407,7 +420,7 @@ def estimate_sleep_stage(frame, sleep_hr_base, recent, cfg, *,
                         res = _autonomic_override(auto, stage, conf, frame, recent, t,
                                                   minutes_since_onset)
                         if res is not None and res[0] is not SleepStage.LIGHT:
-                            return res
+                            return Est(*res, mprobs)
                         if res is not None:
                             # A vetoed REM is LIGHT and goes on to the deep corroboration below.
                             stage, conf, vetoed = res[0], res[1], True
@@ -443,12 +456,14 @@ def estimate_sleep_stage(frame, sleep_hr_base, recent, cfg, *,
                             deep_sustain=t.est_stage_deep_sustain,
                             max_conf=t.est_stage_max_conf)
                         if h is not None and h[0] is SleepStage.DEEP:
-                            return (SleepStage.DEEP, round(min(conf, h[1]), 3), "model+deep")
+                            return Est(SleepStage.DEEP, round(min(conf, h[1]), 3), "model+deep",
+                                       mprobs)
                     variant = getattr(est, "variant", "hr")
                     if vetoed:
-                        return (stage, round(conf, 3), "model+autonomic")
-                    return (stage, round(conf, 3),
-                            "model" if variant in ("hr", "hrmotion") else f"model:{variant}")
+                        return Est(stage, round(conf, 3), "model+autonomic", mprobs)
+                    return Est(stage, round(conf, 3),
+                               "model" if variant in ("hr", "hrmotion") else f"model:{variant}",
+                               mprobs)
 
     heur = estimate_stage_from_vitals(
         frame, sleep_hr_base, recent,

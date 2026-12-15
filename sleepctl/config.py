@@ -693,6 +693,29 @@ class Tunables:
     # (58% light, 26% REM): deep precision 0.66 -> 0.57 and kappa -0.016 for +0.01 deep recall
     # (scripts/eval_live_staging.py, docs/LIVE_STAGING_EVAL.md).
     deep_corroboration: bool = False
+    # --- staging chain additions (controller.stage_prior / deep_signature, 2026-12-15) ---
+    # In a session after onset with no live heart rate and no fresh Pod stage, label the tick
+    # from the prior hypnogram / the late-Eight-Sleep nowcast at confidence <= 0.35, flagged
+    # weak: recorded and accrued, never steered by (the bed acts exactly as on UNKNOWN).
+    stage_prior_fill: bool = True
+    # Late Eight Sleep stages: backfill the night's architecture and nowcast the current stage
+    # (fused with the live stager while its weight decays with the stage's age).
+    stage_nowcast_enabled: bool = True
+    stage_nowcast_weight: float = 1.0
+    stage_nowcast_tau_min: float = 45.0
+    # Label-shift correction of the live stager toward this sleeper's consensus deep/REM share
+    # (adult norms until consensus nights exist), and modest context priors (+-30% max).
+    stage_class_prior_correction: bool = True
+    stage_context_priors: bool = True
+    # Direct deep-sleep signature (stillness + HR at baseline + high RMSSD / regular breathing)
+    # may upgrade LIGHT -> DEEP at 0.5; a flat heart rate with regular breathing doubts REM.
+    deep_signature_enabled: bool = True
+    # Probability gates on stage-driven steering (only when the chain carries probabilities):
+    # deepen needs p(light) >= this and p(awake) < steer_max_awake_prob; defend needs
+    # p(stage) >= this. The deep-bias cool is scaled by min(1, p / steer_prob_full).
+    steer_min_stage_prob: float = 0.5
+    steer_max_awake_prob: float = 0.3
+    steer_prob_full: float = 0.7
     # Score the STORED night summary from non-causal staging (loop.restage.restage_night_offline:
     # the live window plus a 2.5 min lookahead) instead of the labels recorded live. OFF: on
     # held-out BIDSleep subjects it places stages better (4-class kappa +0.02, wake kappa +0.02,

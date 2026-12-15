@@ -41,6 +41,8 @@ class ThermalController:
         profile=None,
     ) -> None:
         self.cfg = cfg
+        #: Confidence scale on the deep-bias cool (set by the controller per tick; 1.0 = as before).
+        self.deepen_scale = 1.0
         self._f_to_level = f_to_level or default_f_to_level
         # The learnable setpoint profile supplies the personalized effective targets +
         # blend weight; falls back to config defaults. The learning loop / ML updates it.
@@ -183,6 +185,16 @@ class ThermalController:
                 # it is a nudge, not a jump to the label-era deep setpoint.
                 drop = max(0.0, float(getattr(t, "steer_deepen_max_drop_f", 1.0) or 0.0))
                 target = max(target, neutral - drop)
+            # CONFIDENCE SCALING (controller._deepen_scale): with a stage probability vector the
+            # cool is scaled by how sure the chain is of the stage it acts on. Only ever toward
+            # neutral -- never colder than the unscaled target. 1.0 (the default, and whenever
+            # no probabilities exist) leaves the target exactly as before.
+            try:
+                scale = float(getattr(self, "deepen_scale", 1.0))
+            except (TypeError, ValueError):
+                scale = 1.0
+            if 0.0 <= scale < 1.0 and target < neutral:
+                target = neutral - (neutral - target) * scale
         elif intent is ThermalIntent.REM_NEUTRAL:
             # Evidence (Eight Sleep Autopilot RCT, SLEEP 2024): warmth promotes REM. Apply
             # a SMALL warm offset above neutral -- kept gentle + slew-limited to protect the
