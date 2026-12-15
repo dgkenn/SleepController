@@ -75,6 +75,7 @@ ios/
     DayContext.swift          which part of the day it is (pure, tested), GET /watch/today, home-vs-away probe
     DayCoach.swift            the day's endpoints + models: nap coach (+ arm), shower window, work-room air (POST /room/climate with room), monthly report
     StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
+    DayPlan.swift             the morning's day plan + energy headline (in /watch/today), GET /day/energy, EnergyMath (chart times, pure)
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
@@ -97,6 +98,8 @@ ios/
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
     Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan)
     Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
+    Views/DayPlanCard.swift   top of Home, morning + day: Push / Maintain / Recover, training (for Zone), caffeine cutoff, bed + wind-down, 1-2 actions
+    Views/EnergyChart.swift   Swift Charts energy forecast (GET /day/energy): focus window, afternoon dip, calendar events (inside DayPlanCard)
     Views/ExperimentsView.swift  your n-of-1 experiments (start from a template, results, stop)
     Views/HomeSettings.swift  Settings: "This is home" (geofence) and the HomeKit bedroom sensor
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
@@ -125,6 +128,7 @@ ios/
     WatchDayCoach.swift       day screen card: nap coach (one tap), Breathe 2 min, stress prompt on/off
     WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
+    WatchDayPlan.swift        the day plan's call, training line, first action and focus window (morning + day screens)
     Assets.xcassets           Watch icon
   WatchWidgets/
     SleepCtlWatchWidgets.swift  Smart Stack / complication: the card for the time of day (relevance up at morning and bedtime)
@@ -133,4 +137,5 @@ ios/
     ActigraphyTests.swift     Watch movement counts equal the box's (scripts/polar_pmd.py)
     DayContextTests.swift     the day's phases, bedtimes after midnight, the /watch/today payload
     StressCheckTests.swift    the daytime stress check's rules; the day endpoints' JSON
+    DayPlanTests.swift        the day plan in /watch/today, energy chart times after midnight, clipped spans
 ```

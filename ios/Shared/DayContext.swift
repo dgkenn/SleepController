@@ -73,6 +73,8 @@ public struct WatchToday: Codable, Equatable, Sendable {
     public var calendar: CalendarMorning?
     public var experiment: ExperimentTonight?
     public var room: RoomNow?
+    public var dayPlan: DayPlanBrief?     // the morning's call (Shared/DayPlan.swift)
+    public var energy: EnergyBrief?
 }
 
 public struct Readiness: Codable, Equatable, Sendable {

@@ -784,6 +784,48 @@ def watch_today(repo=Depends(repo_dep), user: str = AuthDep):
     return services.watch_today(repo, audit)
 
 
+@app.get("/day/plan")
+def day_plan(repo=Depends(repo_dep), user: str = AuthDep):
+    """The morning's call for the day (PUSH / MAINTAIN / RECOVER) from readiness, the illness
+    watch, sleep debt and last night: training intensity, caffeine cutoff, target bedtime and
+    wind-down, the 1-2 actions that matter. Advisory. app/day_features.py."""
+    try:
+        audit = sleep_audit(repo=repo, user=user)
+    except Exception:
+        audit = None
+    from app import day_features
+    return day_features.day_plan_view(repo, audit)
+
+
+@app.get("/day/energy")
+def day_energy(repo=Depends(repo_dep), user: str = AuthDep):
+    """Today's alertness forecast (sleep pressure + body clock + sleep inertia) every 15 min,
+    the best focus window, the afternoon dip, and today's calendar events laid over it."""
+    try:
+        audit = sleep_audit(repo=repo, user=user)
+    except Exception:
+        audit = None
+    from app import day_features
+    plan = None
+    try:
+        plan = day_features.day_plan_view(repo, audit)
+    except Exception:
+        plan = None
+    return day_features.energy_view(repo, audit, plan=plan)
+
+
+@app.get("/day/illness")
+def day_illness(repo=Depends(repo_dep), user: str = AuthDep):
+    """The getting-sick early warning: level (clear / watch / likely), the signals off your
+    baseline, the episode and tonight's adjustment (earlier bed, warmer comfort)."""
+    try:
+        audit = sleep_audit(repo=repo, user=user)
+    except Exception:
+        audit = None
+    from app import day_features
+    return day_features.illness_view(repo, audit)
+
+
 def _plan_onset_latency(repo):
     """The time to fall asleep the controller's plan uses, so the card and the plan agree."""
     try:
@@ -1246,6 +1288,11 @@ def apple_shortcut_ingest(request: Request, payload: dict = Body(...), token: st
         apple_health.record_attempt(repo.conn, "/apple/shortcut", None, type(exc).__name__)
         raise
     apple_health.record_attempt(repo.conn, "/apple/shortcut", out)
+    try:   # a vital landed: the illness watch re-checks once the upload burst settles
+        from app import day_features
+        day_features.mark_vitals_synced(repo, (out or {}).get("kind"), (out or {}).get("stored", 0))
+    except Exception:
+        pass
     return out
 
 
@@ -2239,6 +2286,11 @@ def _health_watchdog_loop() -> None:
                     pass
                 try:
                     _day_coach.send_day_nudges(repo)
+                except Exception:
+                    pass
+                try:
+                    from app import day_features
+                    day_features.illness_tick(repo)
                 except Exception:
                     pass
                 tick += 1

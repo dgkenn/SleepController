@@ -4787,6 +4787,11 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
                                    "shift_h": (p or {}).get("shift_h")}
     except Exception:
         pass
+    try:   # the morning's day plan + energy headline (app/day_features.py)
+        from app import day_features
+        day_features.add_to_watch_today(repo, out, audit, now)
+    except Exception:
+        pass
     return out
 
 

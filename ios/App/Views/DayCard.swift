@@ -67,7 +67,7 @@ struct DayCard: View {
     }
 
     @ViewBuilder private func day(_ t: WatchToday?, now: Date) -> some View {
-        let cutoff = t?.caffeineCutoff ?? "14:00"
+        let cutoff = t?.cutoffToday ?? "14:00"
         if let m = DayContext.minutesUntil(cutoff, now: now), m > 0 {
             Text("Caffeine until \(cutoff) · \(DayContext.span(m)) left")
         } else {

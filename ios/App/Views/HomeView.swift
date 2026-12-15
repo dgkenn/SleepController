@@ -40,6 +40,7 @@ struct HomeView: View {
                 }
                 MorningLightCard()
                 SetupChecklist()
+                DayPlanCard(phase: phase)
                 if phase == .morning {
                     CheckinCard()
                     DayCard()
