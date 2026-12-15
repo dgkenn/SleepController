@@ -167,6 +167,11 @@ private struct CaffeineCard: View {
             if let mg = model.today?.caffeineMg, mg > 0 {
                 Text("\(Int(mg)) mg so far").font(.caption2).foregroundStyle(.secondary)
             }
+            if let board = model.today?.caffeineOnBoardMg {
+                let atBed = (model.today?.caffeineBedtimeMg).map { " · ~\(Int($0)) at bed" } ?? ""
+                Text("\(Int(board)) mg on board\(atBed)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             if let n = note { Text(n).font(.caption2) }
         }
     }

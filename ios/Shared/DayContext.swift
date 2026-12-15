@@ -63,6 +63,8 @@ public struct WatchToday: Codable, Equatable, Sendable {
     public var lastNight: LastNightBrief?
     public var caffeineMg: Double?
     public var caffeineLast: String?
+    public var caffeineOnBoardMg: Double?
+    public var caffeineBedtimeMg: Double?
     public var daylightMin: Double?
     public var daylightGoalMin: Double?
     public var drinks: Double?

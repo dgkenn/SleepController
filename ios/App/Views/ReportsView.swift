@@ -113,6 +113,8 @@ struct ReportsView: View {
                         } else {
                             ForEach(found, id: \.self) { Text($0).font(.footnote) }
                         }
+                        NavigationLink("Mood & alcohol insights") { InsightsReportView() }
+                            .font(.footnote)
                     }
                 }
                 .padding()

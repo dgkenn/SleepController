@@ -72,6 +72,7 @@ ios/
     Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
     HubAPI.swift              presence, room climate, breathing, experiments endpoints
     Wellness.swift            nights, disruptors, body clock, travel plan: models + endpoints
+    DayModels.swift           daytime wellness models + endpoints: caffeine on board, daylight score, meal timing, alcohol & mood insights (/day/caffeine, /day/light, /day/meals, /insights/alcohol, /insights/mood)
     DayContext.swift          which part of the day it is (pure, tested), GET /watch/today, home-vs-away probe
     DayCoach.swift            the day's endpoints + models: nap coach (+ arm), shower window, work-room air (POST /room/climate with room), monthly report
     StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
@@ -97,7 +98,9 @@ ios/
     Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
-    Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan)
+    Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan); links CaffeineView, shows DaylightCard + MealTimingCard
+    Views/CaffeineView.swift  caffeine on board: the day's mg curve with threshold + "last coffee by" cutoff lines, late-caffeine review (#11); DaylightCard (#12) and MealTimingCard (#13) for Today
+    Views/MoodReport.swift    InsightsReportView: "what lifts your mood" (#19) and your personal alcohol dose-response (#14), with CIs and n; linked from Reports
     Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
     Views/DayPlanCard.swift   top of Home, morning + day: Push / Maintain / Recover, training (for Zone), caffeine cutoff, bed + wind-down, 1-2 actions
     Views/EnergyChart.swift   Swift Charts energy forecast (GET /day/energy): focus window, afternoon dip, calendar events (inside DayPlanCard)

@@ -24,9 +24,12 @@ struct TodayView: View {
                             Label("\(d.0) · \(Int(d.2)) mg", systemImage: d.1)
                         }
                     }
+                    NavigationLink("Caffeine on board") { CaffeineView() }
                 } header: { Text("Caffeine") } footer: {
                     Text("After 2 pm it counts as late caffeine in your sleep analysis.")
                 }
+                Section { DaylightCard(); MealTimingCard() }
+                    .listRowBackground(Color.clear)
                 Section("Drinks") {
                     Button { log(done: "1 drink logged") { try await HealthLog.alcohol(drinks: 1) } } label: {
                         Label("One drink", systemImage: "wineglass.fill")

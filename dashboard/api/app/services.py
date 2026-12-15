@@ -4871,6 +4871,19 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
     caf, caf_last = _health_today(repo, "dietary_caffeine", now)
     out["caffeine_mg"] = round(caf)
     out["caffeine_last"] = caf_last
+    # caffeine on board now and projected at bedtime (the one-compartment model, #11), for the
+    # Watch glance line; the full curve/cutoff is GET /day/caffeine.
+    try:
+        from sleepctl.learning import caffeine_model
+        doses = caffeine_model.doses_on(repo.conn, now.date().isoformat())
+        if doses:
+            out["caffeine_on_board_mg"] = round(caffeine_model.on_board(
+                doses, now.hour * 60.0 + now.minute))
+            bm = caffeine_model.bed_minute((out.get("tonight") or {}).get("in_bed_by"))
+            if bm is not None:
+                out["caffeine_bedtime_mg"] = round(caffeine_model.projected_at(doses, bm))
+    except Exception:
+        pass
     dl, _ = _health_today(repo, "time_in_daylight", now)
     out["daylight_min"] = round(dl)
     out["daylight_goal_min"] = DAYLIGHT_GOAL_MIN

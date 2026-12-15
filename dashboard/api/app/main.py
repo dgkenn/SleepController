@@ -3996,3 +3996,62 @@ def cbti_advice_view(repo=Depends(repo_dep), user: str = AuthDep):
     """Sleep-window recommendation (compress/expand/hold) derived from recent sleep efficiency,
     with its plain-language rationale, confidence, and any safety notes."""
     return services.cbti_advice(repo)
+
+
+# ---- Daytime wellness: caffeine on board, daylight score, meal timing (#11, #12, #13) ----
+# and the alcohol + mood insight reports (#14, #19). These read only logged Health data and the
+# night references; none of them touches the control path. The three /day/* endpoints take
+# tonight's planned bedtime (and wake) from the same sleep audit the Today card uses, so the
+# caffeine cutoff, light dimming and kitchen-closes times all line up with the plan.
+def _tonight_bed_wake(repo, user) -> tuple[str | None, str | None]:
+    try:
+        a = sleep_audit(repo=repo, user=user)
+    except Exception:
+        return None, None
+    t = (a or {}).get("tonight") or {}
+    return t.get("in_bed_by"), t.get("wake")
+
+
+@app.get("/day/caffeine")
+def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
+    """Caffeine on board now, the day's curve, projected mg at bedtime, a personal "last coffee
+    by" time (< threshold at lights-out), and what late caffeine did to deep sleep / onset.
+    sleepctl/learning/caffeine_model.py."""
+    from sleepctl.learning import caffeine_model
+    bed, _ = _tonight_bed_wake(repo, user)
+    return caffeine_model.summary(repo.conn, in_bed_by=bed)
+
+
+@app.get("/day/light")
+def day_light(repo=Depends(repo_dep), user: str = AuthDep):
+    """Today's daylight against the morning target, day goal and evening-dimming window, plus
+    whether the body clock is drifting from the schedule. sleepctl/learning/daylight_score.py."""
+    from sleepctl.learning import daylight_score
+    bed, wake = _tonight_bed_wake(repo, user)
+    return daylight_score.score(repo.conn, in_bed_by=bed, scheduled_wake=wake)
+
+
+@app.get("/day/meals")
+def day_meals(repo=Depends(repo_dep), user: str = AuthDep):
+    """Today's eating window, a "kitchen closes" time (bedtime - 3 h), and what late dinners do
+    to your onset / deep sleep / HRV. sleepctl/learning/meal_timing.py."""
+    from sleepctl.learning import meal_timing
+    bed, _ = _tonight_bed_wake(repo, user)
+    return meal_timing.today(repo.conn, in_bed_by=bed)
+
+
+@app.get("/insights/alcohol")
+def insights_alcohol(repo=Depends(repo_dep), user: str = AuthDep):
+    """Your personal dose-response from drinks (0 / 1 / 2+) to HRV, resting HR, deep & REM,
+    awakenings and next-morning readiness, with bootstrap CIs and n. sleepctl/learning/
+    alcohol_impact.py."""
+    from sleepctl.learning import alcohol_impact
+    return alcohol_impact.analyse(repo.conn)
+
+
+@app.get("/insights/mood")
+def insights_mood(repo=Depends(repo_dep), user: str = AuthDep):
+    """What lifts (or lowers) your mood: State of Mind vs last night's sleep, exercise, daylight,
+    alcohol and caffeine, ranked with bootstrap CIs. sleepctl/learning/mood_insights.py."""
+    from sleepctl.learning import mood_insights
+    return mood_insights.analyse(repo.conn)
