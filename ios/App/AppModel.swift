@@ -133,7 +133,9 @@ final class AppModel {
         let mon = NightstandMonitor.shared
         let key = "nightstand.auto.at"
         let last = Store.shared.defaults.object(forKey: key) as? Date
-        guard UIApplication.shared.applicationState == .active,
+        // Not under the UI tests (a simulated box): the microphone permission sheet would
+        // cover the night screen and swallow every tap (2026-12-15 full iPhone lane).
+        guard Store.testBox == nil, UIApplication.shared.applicationState == .active,
               PhoneFallback.shouldListen(sessionRunning: s.isSessionRunning, watch: s.watchStream,
                                          listening: mon.running, lastAttempt: last,
                                          stoppedAt: NightstandMonitor.stoppedAt) else { return }
