@@ -23,6 +23,7 @@ struct NapCoachSection: View {
     @State private var confirmLate = false
 
     var body: some View {
+        let _ = PerfProbe.render("NapCoachSection")
         Section {
             if let n = nap {
                 if n.suggest == true {
@@ -81,6 +82,7 @@ struct ShowerSection: View {
     @State private var plan: ShowerPlan?
 
     var body: some View {
+        let _ = PerfProbe.render("ShowerSection")
         Section {
             if let s = plan {
                 Label(s.text ?? "", systemImage: "shower.fill").font(.subheadline)
@@ -101,6 +103,7 @@ struct WorkAirSection: View {
     @State private var air: DayAir?
 
     var body: some View {
+        let _ = PerfProbe.render("WorkAirSection")
         Section {
             if let a = air, a.available == true, let r = a.latest {
                 if let c = r.co2Ppm {

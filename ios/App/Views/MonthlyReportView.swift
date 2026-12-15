@@ -61,6 +61,7 @@ private struct MetricRow: View {
     let chart: Bool
 
     var body: some View {
+        let _ = PerfProbe.render("MetricRow")
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(metric.label ?? metric.key).font(.subheadline)
