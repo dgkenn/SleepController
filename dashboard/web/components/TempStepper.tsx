@@ -67,12 +67,13 @@ export default function TempStepper({
         <button
           onClick={() => setDial(Math.round(dial) - 1)}
           disabled={disabled || dial <= minDial}
-          className="w-16 h-16 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white
-            flex items-center justify-center active:scale-90 transition-all duration-100
-            disabled:opacity-30 disabled:cursor-not-allowed hover:bg-surface-card"
-          aria-label="Cooler"
+          className="w-20 h-16 rounded-2xl bg-[#2a7aff] text-white font-semibold
+            flex flex-col items-center justify-center leading-tight active:scale-90 transition-all duration-100
+            disabled:opacity-30 disabled:cursor-not-allowed"
+          aria-label="Colder"
         >
-          −
+          <span className="text-2xl" aria-hidden>↓</span>
+          <span className="text-xs">Colder</span>
         </button>
 
         <div className="text-center">
@@ -84,12 +85,13 @@ export default function TempStepper({
         <button
           onClick={() => setDial(Math.round(dial) + 1)}
           disabled={disabled || dial >= maxDial}
-          className="w-16 h-16 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white
-            flex items-center justify-center active:scale-90 transition-all duration-100
-            disabled:opacity-30 disabled:cursor-not-allowed hover:bg-surface-card"
-          aria-label="Warmer"
+          className="w-20 h-16 rounded-2xl bg-[#ff3b30] text-white font-semibold
+            flex flex-col items-center justify-center leading-tight active:scale-90 transition-all duration-100
+            disabled:opacity-30 disabled:cursor-not-allowed"
+          aria-label="Hotter"
         >
-          +
+          <span className="text-2xl" aria-hidden>↑</span>
+          <span className="text-xs">Hotter</span>
         </button>
       </div>
 

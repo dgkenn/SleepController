@@ -76,10 +76,11 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
         <button
           onClick={() => step(-1)}
           disabled={!powerOn || busy || paused}
-          className="w-14 h-14 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white flex items-center justify-center active:scale-90 transition disabled:opacity-30"
-          aria-label="Cooler"
+          className="w-20 h-14 rounded-2xl bg-[#2a7aff] text-white font-semibold flex flex-col items-center justify-center leading-tight active:scale-90 transition disabled:opacity-30"
+          aria-label="Colder"
         >
-          −
+          <span className="text-xl" aria-hidden>↓</span>
+          <span className="text-xs">Colder</span>
         </button>
         <div className="text-center">
           <span className="text-4xl font-bold text-white tabular-nums">
@@ -96,10 +97,11 @@ export default function QuickTemp({ targetF, powerOn, heldHint = false, bed, roo
         <button
           onClick={() => step(1)}
           disabled={!powerOn || busy || paused}
-          className="w-14 h-14 rounded-2xl bg-surface-raised border border-surface-border text-3xl font-light text-white flex items-center justify-center active:scale-90 transition disabled:opacity-30"
-          aria-label="Warmer"
+          className="w-20 h-14 rounded-2xl bg-[#ff3b30] text-white font-semibold flex flex-col items-center justify-center leading-tight active:scale-90 transition disabled:opacity-30"
+          aria-label="Hotter"
         >
-          +
+          <span className="text-xl" aria-hidden>↑</span>
+          <span className="text-xs">Hotter</span>
         </button>
       </div>
       {paused && (
