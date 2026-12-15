@@ -52,6 +52,9 @@ final class WatchStressCoach: NSObject, UNUserNotificationCenterDelegate, @unche
             UNNotificationCategory(identifier: Self.category, actions: [breathe, later],
                                    intentIdentifiers: [], options: []),
         ])
+        // Under the UI tests (a simulated box) the permission sheets would cover the app and
+        // swallow every tap (2026-12-15: every Watch screen test failed behind them).
+        guard Store.testBox == nil, enabled else { return }
         Task {
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
             await self.startObserving()
