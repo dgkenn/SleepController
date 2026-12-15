@@ -1319,6 +1319,35 @@ function Ensure-Tailscale {
             $upOut = (& tailscale up --timeout 20s 2>&1 | Out-String)
         }
     } catch { $upOut = "$_" }
+    # NoState with the service running (2026-12-15: all night, every 10 min, `tailscale up`
+    # changed nothing): on Windows the backend runs only while the user who connected it is
+    # signed in to the tray app, unless the node is in UNATTENDED mode. A reboot or a closed
+    # tray app leaves it NoState until someone opens Tailscale. Ask for unattended mode once
+    # per attempt (a no-op where it is already on), so the next reboot cannot strand it again.
+    if ($bs -eq "NoState") {
+        try {
+            $ua = (& tailscale up --unattended --timeout 20s 2>&1 | Out-String)
+            if ($ua -match 'https://login\.tailscale\.com/\S+') { $upOut = $ua }
+        } catch {}
+        try {
+            $svc2 = Get-Service -Name "Tailscale" -ErrorAction SilentlyContinue
+            if ($svc2 -and $svc2.Status -eq "Running") {
+                Log "tailscale: the service is running but the backend reports NoState -- the node is not connected for this Windows user (not in unattended mode). On the box: open Tailscale from the Start menu and Connect (once logged in, Preferences > Run unattended keeps it up across reboots)."
+            }
+        } catch {}
+    }
+    # What `tailscale up` said, minus anything that could be a credential or an address
+    # (watchdog.log is published): the first line, URLs and IPs removed.
+    try {
+        $said = (($upOut -split "`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
+        if ($said) {
+            $said = [regex]::Replace($said, 'https?://\S+', '<url>')
+            $said = [regex]::Replace($said, '\b\d{1,3}(\.\d{1,3}){3}\b', '<ip>')
+            $said = [regex]::Replace($said, '--authkey\s+\S+', '--authkey <hidden>')
+            if ($said.Length -gt 160) { $said = $said.Substring(0, 160) }
+            Log "tailscale: 'tailscale up' said: $said"
+        }
+    } catch {}
     try {
         $loginFile = Join-Path $run "tailscale-login.url"
         $m = [regex]::Match($upOut, 'https://login\.tailscale\.com/\S+')
