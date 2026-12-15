@@ -168,15 +168,14 @@ struct WatchNightScreen: View {
 
     private func nightButton(_ title: String, _ icon: String, _ color: Color,
                              _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.title3.weight(.bold))
-                Text(title).font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 56)
+        VStack(spacing: 2) {
+            Image(systemName: icon).font(.title3.weight(.bold))
+            Text(title).font(.caption2.weight(.semibold))
         }
-        .tint(color)
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(color, in: RoundedRectangle(cornerRadius: 14))
+        .rapidTap(action)
         .accessibilityLabel(title)
     }
 

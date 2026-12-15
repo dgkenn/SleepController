@@ -101,14 +101,7 @@ struct WatchDial: View {
         let pending = model.batch.pending
         VStack(spacing: 4) {
             HStack {
-                Button { step(-1) } label: {
-                    VStack(spacing: 0) {
-                        Image(systemName: "arrow.down").font(.body.weight(.bold))
-                        Text("Colder").font(.system(size: 9, weight: .semibold))
-                    }
-                }
-                    .tint(WatchTemp.colder)
-                    .disabled(!canChange)
+                WatchTempButton(hotter: false, enabled: canChange) { step(-1) }
                     .accessibilityLabel("Colder")
                     .accessibilityIdentifier("watch.dial.minus")
                 Text(on ? dialText(model.shownLevel) : "Off")
@@ -126,14 +119,7 @@ struct WatchDial: View {
                     }
                     .overlay(RoundedRectangle(cornerRadius: 8)
                         .stroke(focused ? Color.green : Color.clear, lineWidth: 1.5))
-                Button { step(1) } label: {
-                    VStack(spacing: 0) {
-                        Image(systemName: "arrow.up").font(.body.weight(.bold))
-                        Text("Hotter").font(.system(size: 9, weight: .semibold))
-                    }
-                }
-                    .tint(WatchTemp.hotter)
-                    .disabled(!canChange)
+                WatchTempButton(hotter: true, enabled: canChange) { step(1) }
                     .accessibilityLabel("Hotter")
                     .accessibilityIdentifier("watch.dial.plus")
             }
@@ -344,4 +330,22 @@ enum WatchMood {
 enum WatchTemp {
     static let colder = Color(red: 0.16, green: 0.48, blue: 1.0)
     static let hotter = Color(red: 1.0, green: 0.23, blue: 0.19)
+}
+
+/// The Watch dial's Colder / Hotter: every touch counts (see RapidTap).
+struct WatchTempButton: View {
+    let hotter: Bool
+    let enabled: Bool
+    let action: () -> Void
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: hotter ? "arrow.up" : "arrow.down").font(.body.weight(.bold))
+            Text(hotter ? "Hotter" : "Colder").font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(.white)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(hotter ? WatchTemp.hotter : WatchTemp.colder, in: RoundedRectangle(cornerRadius: 12))
+        .rapidTap(enabled: enabled, action)
+        .opacity(enabled ? 1 : 0.4)
+    }
 }

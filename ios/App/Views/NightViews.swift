@@ -71,16 +71,14 @@ struct NightHomeView: View {
     /// Colder (blue, down) / Hotter (red, up), the same colours as by day.
     private func nightButton(_ symbol: String, _ action: @escaping () -> Void) -> some View {
         let hotter = symbol == "plus"
-        return Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: hotter ? "arrow.up" : "arrow.down").font(.title.weight(.bold))
-                Text(hotter ? "Hotter" : "Colder").font(.headline)
-            }
-            .foregroundStyle(.white)
-            .frame(width: 120, height: 84)
-            .background(hotter ? Theme.hotter : Theme.colder, in: RoundedRectangle(cornerRadius: 20))
+        return VStack(spacing: 4) {
+            Image(systemName: hotter ? "arrow.up" : "arrow.down").font(.title.weight(.bold))
+            Text(hotter ? "Hotter" : "Colder").font(.headline)
         }
-        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .frame(width: 120, height: 84)
+        .background(hotter ? Theme.hotter : Theme.colder, in: RoundedRectangle(cornerRadius: 20))
+        .rapidTap(action)          // the row's .disabled(!canChange) turns it off
         .accessibilityLabel(hotter ? "Hotter" : "Colder")
         .accessibilityIdentifier("night.\(symbol)")
     }

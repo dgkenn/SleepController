@@ -407,16 +407,13 @@ struct DialButton: View {
     var body: some View {
         let hotter = symbol == "plus"
         let tint = hotter ? Theme.hotter : Theme.colder
-        Button(action: action) {
-            Label(hotter ? "Hotter" : "Colder", systemImage: hotter ? "arrow.up" : "arrow.down")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 60)
-                .background(tint, in: RoundedRectangle(cornerRadius: 18))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
+        Label(hotter ? "Hotter" : "Colder", systemImage: hotter ? "arrow.up" : "arrow.down")
+            .font(.title3.weight(.bold))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .background(tint, in: RoundedRectangle(cornerRadius: 18))
+            .rapidTap(enabled: enabled, action)
+            .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel(hotter ? "Hotter" : "Colder")
         .accessibilityIdentifier("dial.\(symbol)")
     }
