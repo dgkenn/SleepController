@@ -75,13 +75,11 @@ struct DayWidgetView: View {
         let t = entry.today
         switch entry.phase {
         case .morning:
-            let call = t?.dayPlan?.label.map { "\($0) day" } ?? t?.readiness?.call ?? "Good morning"
+            let call = t?.readiness?.call ?? "Good morning"
             let sleep = t?.lastNight?.sleepH.map { String(format: "%.1f h asleep", $0) }
-            let bed = t?.dayPlan?.bed.map { "bed \($0)" }
-            let detail = [bed, sleep].compactMap { $0 }.joined(separator: " · ")
-            return ("sun.max.fill", call, detail.isEmpty ? nil : detail)
+            return ("sun.max.fill", call, sleep)
         case .day:
-            let cut = t?.cutoffToday ?? "14:00"
+            let cut = t?.caffeineCutoff ?? "14:00"
             let left = DayContext.minutesUntil(cut, now: entry.date) ?? 0
             return ("cup.and.saucer.fill", left > 0 ? "Caffeine until \(cut)" : "No more caffeine",
                     t?.daylightMin.map { "Daylight \(Int($0)) min" })
@@ -127,7 +125,7 @@ struct DayWidgetView: View {
         let t = entry.today
         switch entry.phase {
         case .morning: return t?.readiness?.score.map { "\(Int($0))" } ?? "AM"
-        case .day: return t?.cutoffToday ?? "14:00"
+        case .day: return t?.caffeineCutoff ?? "14:00"
         case .evening, .bedtime: return t?.tonight?.inBedBy ?? "bed"
         case .night: return entry.status?.headingLevel.map { Dial.format(Dial.dial(level: $0)) } ?? "--"
         }

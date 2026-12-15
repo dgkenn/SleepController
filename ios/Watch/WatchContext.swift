@@ -41,15 +41,11 @@ struct WatchContextView: View {
                     case .morning:
                         WatchCheckin()
                         LastNightCard()
-                        WatchDayPlanCard()
                         DaylightCard(morning: true)
                         WatchDial()
                     case .day:
-                        WatchDayPlanCard()
                         DaylightCard(morning: false)
-                        WatchMovementLine()
                         CaffeineCard(now: tl.date)
-                        WatchDayCoachCard()
                         WatchDial()
                     case .evening:
                         EveningCard(now: tl.date)
@@ -151,7 +147,7 @@ private struct CaffeineCard: View {
     let now: Date
     @State private var note: String?
     var body: some View {
-        let cutoff = model.today?.cutoffToday ?? "14:00"
+        let cutoff = model.today?.caffeineCutoff ?? "14:00"
         let left = DayContext.minutesUntil(cutoff, now: now) ?? 0
         VStack(spacing: 4) {
             if left > 0 {
@@ -167,11 +163,6 @@ private struct CaffeineCard: View {
             }
             if let mg = model.today?.caffeineMg, mg > 0 {
                 Text("\(Int(mg)) mg so far").font(.caption2).foregroundStyle(.secondary)
-            }
-            if let board = model.today?.caffeineOnBoardMg {
-                let atBed = (model.today?.caffeineBedtimeMg).map { " · ~\(Int($0)) at bed" } ?? ""
-                Text("\(Int(board)) mg on board\(atBed)")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
             if let n = note { Text(n).font(.caption2) }
         }
