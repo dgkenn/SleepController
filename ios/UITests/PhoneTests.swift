@@ -177,8 +177,13 @@ final class PhoneFlowTests: CrawlTestCase {
         _ = waitUntil(15) { plus.isEnabled }
         let r0 = box.requestMark, c0 = box.commandMark
         plus.doubleTap()      // two taps 0.1 s apart (two .tap() calls take a second each)
-        let shows = app.staticTexts["+2 pending"].waitForExistence(timeout: 1.5)
-        step(flow, "two quick taps show +2 at once", shows, shows ? "" : describeScreen())
+        // "+2 pending" lasts 0.7 s (then "Sending…"): on a slow simulator the first look can
+        // come after it. Either label within 1.5 s shows the taps were taken at once; the
+        // request check below says whether they went as one +2.
+        let shows = waitUntil(1.5) {
+            self.app.staticTexts["+2 pending"].exists || self.app.staticTexts["Sending…"].exists
+        }
+        step(flow, "two quick taps show at once", shows, shows ? "" : describeScreen())
         Thread.sleep(forTimeInterval: 3)
         let n = nudges(since: r0)
         step(flow, "two quick taps go as one request", n.count == 1,
