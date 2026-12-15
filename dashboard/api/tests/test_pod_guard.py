@@ -575,6 +575,35 @@ def test_an_outside_cold_change_by_day_is_honoured():
     assert d._user_override["level"] == -99
 
 
+def test_an_outside_cold_change_just_after_the_night_is_refused():
+    """2026-12-15: the night ended 07:21; at 07:40 the Eight Sleep schedule's morning phase set
+    -86 (about 62 F) and, the session being over, it was honoured with the sleeper still in bed."""
+    d, repo, writes = _armed(commanded=1, ago_s=600)
+    d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
+    d._eight_phase_levels = [1, 1, 1]
+    now = datetime.now()
+    d._session_running = lambda: True
+    assert d._cold_guard_window(now - timedelta(minutes=19))     # the night, still running
+    d._session_running = lambda: False
+    _schedule(d, -86)
+    assert _run(d._guard_pod(_frame(-86), now)) is True
+    assert writes == [1]
+    assert getattr(d, "_user_override", None) is None
+
+
+def test_an_outside_cold_change_hours_after_the_night_is_honoured():
+    d, repo, writes = _armed(commanded=1, ago_s=600)
+    d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
+    d._eight_phase_levels = [1, 1, 1]
+    now = datetime.now()
+    d._session_running = lambda: True
+    d._cold_guard_window(now - timedelta(hours=3))
+    d._session_running = lambda: False
+    _schedule(d, -99)
+    assert _run(d._guard_pod(_frame(-99), now)) is False
+    assert d._user_override["level"] == -99
+
+
 # ------------------------------------------- 2026-12-13 21:5x: the app's +/- did nothing
 def test_an_app_tap_onto_a_level_we_wrote_earlier_is_still_held():
     """Two "+" taps both logged "80.7F held 60 min", yet nothing was held: the level had been

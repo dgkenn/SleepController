@@ -3924,7 +3924,7 @@ class LiveDashboardDaemon:
         refused (and re-asserted ours)."""
         try:
             lim = self._night_cold_threshold_f()
-            if lim is None or not self._session_running():
+            if lim is None or not self._cold_guard_window(now):
                 return False
             from sleepctl.controller.calibration import level_to_fahrenheit
             obs_f = float(level_to_fahrenheit(int(observed)))
@@ -3944,6 +3944,25 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("external cold refusal", exc)
             return False
+
+    # 2026-12-15 07:40: the night ended at 07:21 and the Eight Sleep schedule's own morning
+    # phase then took the bed to -86 (about 62 F) with the sleeper most likely still lying in it.
+    COLD_GUARD_AFTER_SESSION_S = 2 * 3600.0
+
+    def _cold_guard_window(self, now) -> bool:
+        """True while a cold extreme from outside our app is refused: a night is running, or
+        one ended less than two hours ago (the lie-in after the alarm). By day it is honoured."""
+        if self._session_running():
+            self._cold_guard_session_at = now
+            return True
+        last = getattr(self, "_cold_guard_session_at", None)
+        if last is None:
+            return False
+        try:
+            age = (now - last).total_seconds()
+        except Exception:
+            return False
+        return 0.0 <= age < self.COLD_GUARD_AFTER_SESSION_S
 
     def _night_cold_threshold_f(self):
         """(threshold, edge) °F for the night cold limit, or None when off: a setting colder
