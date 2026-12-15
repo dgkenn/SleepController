@@ -256,7 +256,9 @@ class CrawlTestCase: XCTestCase {
     /// nil when the call arrived, was accepted and (if it queues one) its command was applied.
     func waitCall(_ c: Call, since: Int, cmdSince: Int) -> String? {
         var hit: FakeBox.Request?
-        _ = waitUntil(8) {
+        // The watchOS simulator's first requests are slow (its network comes up late): the
+        // same Watch taps failed at 8 s on the code from before 2026-12-15 as after it.
+        _ = waitUntil(platform == "Apple Watch" ? 20 : 8) {
             hit = box.requests(since: since).first { matches($0, c) }
             return hit != nil
         }
