@@ -19,6 +19,7 @@ enum BackgroundRefresh {
                 }
                 await HealthSync.shared.sync()
                 await RoomSensors.shared.sync()       // the bedroom from HomeKit
+                await WorkRoomAir.shared.sync()       // the work room (if one is picked)
                 WidgetCenter.shared.reloadAllTimelines()
                 task.setTaskCompleted(success: true)
             }

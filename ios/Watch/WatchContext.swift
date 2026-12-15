@@ -46,6 +46,7 @@ struct WatchContextView: View {
                     case .day:
                         DaylightCard(morning: false)
                         CaffeineCard(now: tl.date)
+                        WatchDayCoachCard()
                         WatchDial()
                     case .evening:
                         EveningCard(now: tl.date)

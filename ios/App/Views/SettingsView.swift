@@ -69,6 +69,7 @@ struct SettingsView: View {
                     }
                 }
                 HomeAndBedroomSection()
+                WorkRoomSection()
                 Section {
                     NavigationLink("Full dashboard (web)") { DashboardView() }
                     Button("Show the setup checklist again") {

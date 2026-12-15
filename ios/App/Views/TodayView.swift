@@ -60,6 +60,7 @@ struct TodayView: View {
                         Text("Saved to Health as your State of Mind; low-mood days are compared with your nights.")
                     }
                 }
+                DayCoachSections()
                 if let n = note { Section { Text(n).font(.footnote) } }
                 if let e = error { Section { ErrorBanner(text: e) } }
                 Section("Body clock") {

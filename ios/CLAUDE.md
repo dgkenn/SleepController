@@ -73,6 +73,8 @@ ios/
     HubAPI.swift              presence, room climate, breathing, experiments endpoints
     Wellness.swift            nights, disruptors, body clock, travel plan: models + endpoints
     DayContext.swift          which part of the day it is (pure, tested), GET /watch/today, home-vs-away probe
+    DayCoach.swift            the day's endpoints + models: nap coach (+ arm), shower window, work-room air (POST /room/climate with room), monthly report
+    StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
@@ -99,7 +101,11 @@ ios/
     Views/HomeSettings.swift  Settings: "This is home" (geofence) and the HomeKit bedroom sensor
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
     RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
+    WorkRoomAir.swift         HomeKit work room -> POST /room/climate with room "work"; "open a window" notification from the box's reply
     Views/ReportsView.swift   Reports tab: Swift Charts of recent nights + what the disruptor analysis found
+    Views/MonthlyReportView.swift  Reports tab: the month in health (30-day trends, one focus, start its experiment)
+    Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air
+    Views/WorkRoomSettings.swift  Settings: pick the HomeKit work room
     Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
     Views/Components.swift    Card, labels, error banner, formatting helpers
   LiveShared/                 compiled into the app AND the widget extension (not the Watch)
@@ -114,7 +120,9 @@ ios/
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows -> POST /signals/ingest (docs/BIOSIGNALS.md); keeps going 3 min after "I'm up" for the stand test
     WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
-    WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes
+    WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes; daytime form (2 min, no bed)
+    WatchStressCoach.swift    daytime stress prompt: HR observer (background delivery) + refresh task -> StressCheck -> notification -> daytime breathing
+    WatchDayCoach.swift       day screen card: nap coach (one tap), Breathe 2 min, stress prompt on/off
     WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     Assets.xcassets           Watch icon
@@ -124,4 +132,5 @@ ios/
     DialTests.swift           dial/level/°F agreement with the box; JSON decoding with missing fields
     ActigraphyTests.swift     Watch movement counts equal the box's (scripts/polar_pmd.py)
     DayContextTests.swift     the day's phases, bedtimes after midnight, the /watch/today payload
+    StressCheckTests.swift    the daytime stress check's rules; the day endpoints' JSON
 ```

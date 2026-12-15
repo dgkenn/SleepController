@@ -60,6 +60,7 @@ struct ReportsView: View {
                             }
                         }
                     }
+                    MonthlyReportCard()
                     Card {
                         SectionLabel(text: "Sleep, last \(nights.count) nights")
                         Chart(stageBars) { b in

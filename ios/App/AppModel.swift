@@ -201,6 +201,7 @@ final class AppModel {
         if roomAt == nil || Date().timeIntervalSince(roomAt!) > 900 {
             roomAt = Date()
             await RoomSensors.shared.sync()
+            await WorkRoomAir.shared.sync()
         }
     }
 

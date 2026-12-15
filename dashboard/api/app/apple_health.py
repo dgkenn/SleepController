@@ -46,6 +46,8 @@ KEPT = {
     "state_of_mind", "workout_minutes",
     # fitness and cycle (docs/BIOSIGNALS.md): readiness and the disruptor analysis
     "vo2_max", "heart_rate_recovery", "menstrual_flow",
+    # the monthly report's body trends (learning.monthly_report), when they are in Health
+    "body_mass", "blood_pressure_systolic", "blood_pressure_diastolic",
 }
 #: Other spellings of a kept metric (export apps and watchOS versions differ).
 _METRIC_ALIASES = {
@@ -118,6 +120,9 @@ RANGES = {
     "vo2_max": (10.0, 90.0),                    # ml/kg/min (Apple's cardio fitness)
     "heart_rate_recovery": (0.0, 100.0),        # bpm drop 1 min after a workout
     "menstrual_flow": (0.0, 5.0),               # HKCategoryValueVaginalBleeding raw value
+    "body_mass": (20.0, 350.0),                 # kg
+    "blood_pressure_systolic": (50.0, 260.0),   # mmHg
+    "blood_pressure_diastolic": (30.0, 160.0),  # mmHg
 }
 #: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
 WRIST_DEVIATION_RANGE = (-5.0, 5.0)
@@ -672,6 +677,10 @@ _NUMERIC_KINDS = {
     "vo2max": "vo2_max", "vo2_max": "vo2_max",
     "hr_recovery": "heart_rate_recovery", "heart_rate_recovery": "heart_rate_recovery",
     "menstrual_flow": "menstrual_flow",
+    "weight": "body_mass", "body_mass": "body_mass",
+    "bp_systolic": "blood_pressure_systolic", "blood_pressure_systolic": "blood_pressure_systolic",
+    "bp_diastolic": "blood_pressure_diastolic",
+    "blood_pressure_diastolic": "blood_pressure_diastolic",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.

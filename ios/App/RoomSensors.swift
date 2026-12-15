@@ -22,7 +22,7 @@ final class RoomSensors: NSObject, @unchecked Sendable {
     private var loaded = false
 
     @MainActor
-    private func homes() async -> [HMHome] {
+    func homes() async -> [HMHome] {      // also the work room's (WorkRoomAir.swift)
         if manager == nil {
             manager = HMHomeManager()
             manager?.delegate = self
@@ -44,7 +44,7 @@ final class RoomSensors: NSObject, @unchecked Sendable {
         return out
     }
 
-    private func sensors(in room: HMRoom) -> [HMCharacteristic] {
+    func sensors(in room: HMRoom) -> [HMCharacteristic] {
         let types: Set<String> = [HMCharacteristicTypeCurrentTemperature,
                                   HMCharacteristicTypeCurrentRelativeHumidity,
                                   HMCharacteristicTypeCarbonDioxideLevel]

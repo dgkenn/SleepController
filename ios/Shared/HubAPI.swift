@@ -46,10 +46,13 @@ public extension APIClient {
         try await request("POST", "/room/climate", json: body)
     }
 
-    func breathing(minutes: Double, rate: Double, hrStart: Double?, hrEnd: Double?) async throws {
+    func breathing(minutes: Double, rate: Double, hrStart: Double?, hrEnd: Double?,
+                   context: String? = nil, trigger: String? = nil) async throws {
         var body: [String: Any] = ["minutes": minutes, "rate_bpm": rate]
         if let h = hrStart { body["hr_start"] = h }
         if let h = hrEnd { body["hr_end"] = h }
+        if let c = context { body["context"] = c }      // "wind_down" | "daytime"
+        if let t = trigger { body["trigger"] = t }      // "stress_prompt" | "manual"
         try await request("POST", "/breathing", json: body)
     }
 

@@ -652,13 +652,25 @@ class RoomClimateBody(BaseModel):
     humidity: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     co2_ppm: float | None = Field(default=None, ge=250, le=10000, allow_inf_nan=False)
     source: str = Field(default="homekit", max_length=20)
+    # Which room (additive): none / "bedroom" is the bed's room as before; any other room (the
+    # work room picked in the app) is stored apart and never becomes the bed's room reading.
+    room: str | None = Field(default=None, max_length=40)
 
 
 @app.post("/room/climate")
 def room_climate_post(body: RoomClimateBody, repo=Depends(repo_dep), user: str = AuthDep):
     """The bedroom's temperature / humidity from the home's thermostat or sensor (HomeKit, sent
-    by the iPhone app). The temperature becomes the bed's room reading."""
+    by the iPhone app). The temperature becomes the bed's room reading. With a ``room`` other
+    than the bedroom: the work room's air (app/day_coach.py), answered with its assessment."""
     from sleepctl.learning import room_climate
+    from sleepctl.learning.work_air import is_bedroom
+    if not is_bedroom(body.room):
+        from app import day_coach
+        try:
+            return day_coach.record_room_air(repo, body.room, body.temp_f, body.humidity,
+                                             body.co2_ppm, body.source)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
     try:
         return room_climate.record(repo.conn, body.temp_f, body.humidity, body.source,
                                    co2_ppm=body.co2_ppm)
@@ -675,6 +687,11 @@ def room_climate_get(repo=Depends(repo_dep), user: str = AuthDep):
     if cur and cur.get("temp_f") is not None and cur.get("humidity") is not None:
         feel = room_climate.sleep_feel(cur["temp_f"], cur["humidity"])
     return {"latest": cur, "feel": feel}
+
+
+# The day (nap coach, shower timing, work-room air, monthly report): app/day_coach.py
+from app import day_coach as _day_coach  # noqa: E402
+app.include_router(_day_coach.router)
 
 
 class AppCrashBody(BaseModel):
@@ -728,6 +745,10 @@ class BreathingBody(BaseModel):
     rate_bpm: float = Field(default=6.0, ge=3, le=12, allow_inf_nan=False)
     hr_start: float | None = Field(default=None, ge=25, le=220, allow_inf_nan=False)
     hr_end: float | None = Field(default=None, ge=25, le=220, allow_inf_nan=False)
+    # Additive: "wind_down" (the evening session) or "daytime" (the Watch's stress prompt,
+    # no bed warmth); and what started it ("stress_prompt" | "manual").
+    context: str | None = Field(default=None, max_length=20)
+    trigger: str | None = Field(default=None, max_length=20)
 
 
 @app.post("/breathing")
@@ -736,7 +757,8 @@ def breathing_session(body: BreathingBody, repo=Depends(repo_dep), user: str = A
     disruptor analysis compares nights with and without one."""
     data = body.model_dump()
     repo.log_event("wellness", "info", "breathing_session",
-                   f"breathing {body.minutes:.0f} min at {body.rate_bpm:g}/min", data)
+                   f"breathing {body.minutes:.0f} min at {body.rate_bpm:g}/min"
+                   + (f" ({body.context})" if body.context else ""), data)
     return {"ok": True}
 
 
@@ -2213,6 +2235,10 @@ def _health_watchdog_loop() -> None:
                 services.evaluate_and_sync_health_alerts(repo)
                 try:
                     services.wellness_nudges(repo)
+                except Exception:
+                    pass
+                try:
+                    _day_coach.send_day_nudges(repo)
                 except Exception:
                     pass
                 tick += 1

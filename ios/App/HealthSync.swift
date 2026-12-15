@@ -31,6 +31,10 @@ final class HealthSync: @unchecked Sendable {
             (.numberOfAlcoholicBeverages, "alcohol", .count()),
             (.stepCount, "steps", .count()),
             (.environmentalAudioExposure, "noise", .decibelAWeightedSoundPressureLevel()),
+            // the monthly report's body trends (only if you keep them in Health)
+            (.bodyMass, "weight", .gramUnit(with: .kilo)),
+            (.bloodPressureSystolic, "bp_systolic", .millimeterOfMercury()),
+            (.bloodPressureDiastolic, "bp_diastolic", .millimeterOfMercury()),
         ]
         for (id, kind, unit) in q {
             if let t = HKObjectType.quantityType(forIdentifier: id) { out.append((t, kind, unit)) }

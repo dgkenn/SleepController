@@ -63,3 +63,53 @@ While the plan's days before departure run at home, **the bed's no-alarm wake fo
   A running experiment is kept going rather than replaced.
 
 Tests: `tests/test_weekly_review.py`, `dashboard/api/tests/test_nudges_api.py`.
+
+## The day: stress breathing, nap coach, shower timing, work-room air, monthly report (2026-12-15)
+
+Box logic lives in `sleepctl/learning/` (pure, unit-tested); `dashboard/api/app/day_coach.py`
+gathers the inputs, serves the endpoints and sends the pushes (checked every minute next to the
+nudges above; each switchable, `GET/PUT /day/nudges/config`; never during a sleep session).
+
+- **Daytime stress breathing (Watch).** `ios/Shared/StressCheck.swift` (pure) +
+  `ios/Watch/WatchStressCoach.swift`. Every heart-rate reading in the last 15 min at or above
+  resting + max(15 bpm, 25 %), at least 2 readings over 4+ min, under 40 steps and no reading
+  Apple tagged "active" -> a notification "2 minutes of slow breathing?" whose "Breathe 2 min"
+  opens the breathing session in its daytime form (2 min, no bed warmth, logged to
+  `POST /breathing` with `context: "daytime"` + Mindful Minutes). At most 3 a day, 2 h apart,
+  08:00-21:00 only, not in a workout or the hour after one, not during a night, "Not now" = quiet
+  for 2 h; a Work / Do Not Disturb Focus holds it back (the Watch cannot read the calendar
+  without another permission). **Limits:** with no workout running the Watch samples heart rate
+  only every few minutes, and both wake-ups (an `HKObserverQuery` with background delivery, and a
+  `WKApplicationRefreshBackgroundTask` every ~20 min) are budgeted by watchOS -- a prompt can come
+  10-20 min late, or not at all, especially without the complication on the watch face. Switch:
+  "Offer when my heart rate is up" in the Watch's day screen.
+- **Nap coach** (`learning/nap_coach.py`, `GET /day/nap-coach`, `POST /day/nap-coach/arm`).
+  Suggested when the 14-night sleep debt (the plan's) is 3 h or more, or last night was under 6 h,
+  between 11:00 and 15:00, once a day, and pushed 12:00-14:30. One tap (Today tab, or the Watch's
+  day screen) enqueues the SAME `start_nap` command as the Nap button, 20 minutes: the existing
+  power-nap program (warm opener, kept light so deep sleep does not set in, 20 min of sleep after
+  onset, capped if you never fall asleep), woken by the Pod's vibration at the deadline plus the
+  phone alarm when set up. If the Pod refuses alarm writes the card says the phone/Watch wake you.
+  No new steering, nothing colder than the Nap button. After 15:00 arming is refused unless you
+  confirm "Nap anyway" (`override: true`). Brooks & Lack 2006; Lovato & Lack 2010.
+- **Evening shower timing** (`learning/shower_timing.py`, `GET /day/shower`). A warm shower or
+  bath (40-42.5 °C / 104-108.5 °F, 10+ min) 1-2 h before tonight's planned bedtime
+  (`/sleep/audit` `in_bed_by`; Haghayegh 2019 meta-analysis). Shown in Today; pushed once ~100 min
+  before bed. The bedtime routine has no evening pre-warm (the bed's warm opener starts when you go
+  to bed), so the bed is not started with it (`bed_warmup.supported: false`).
+- **Air where you work** (`learning/work_air.py`, `GET /day/air`). Pick the work room in Settings
+  ("Where you work"); `ios/App/WorkRoomAir.swift` reads it from HomeKit with the bedroom and sends
+  `POST /room/climate` with `room: "work"` -- stored in `room_air`, never the bed's room reading.
+  CO2 bands < 800 good, < 1000 ok, < 1400 stuffy, else high (Satish 2012; Allen 2016); comfort
+  68-77 °F (best 70-73, Seppänen 2006); humidity 30-60 %. CO2 >= 1000 ppm, 08:00-20:00 -> an
+  "Open a window?" notification on the phone, at most every 90 min and 4 a day (counted on the
+  box, `room_air_prompts`).
+- **Monthly health report** (`learning/monthly_report.py`, `GET /reports/monthly`, Reports tab).
+  The last 30 days vs the 30 before: resting HR, HRV, VO2max, weight and blood pressure (only when
+  they are in Health; the app now syncs them), time asleep, deep, REM, readiness
+  (`recovery_score`) and the Sleep Regularity Index; ONE focus for next month with a one-tap
+  experiment from the templates -- never a cooler-bed one. Pushed on the 1st, 09:00-20:00.
+
+Tests: `tests/test_nap_coach.py`, `tests/test_shower_timing.py`, `tests/test_work_air.py`,
+`tests/test_monthly_report.py`, `dashboard/api/tests/test_day_coach_api.py`,
+`ios/Tests/StressCheckTests.swift`.
