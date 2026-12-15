@@ -3552,11 +3552,18 @@ class LiveDashboardDaemon:
     def _restore_session_state(self) -> None:
         self._restore_user_override(datetime.now())     # a person's manual hold, if any
         try:
-            from sleepctl.controller.session_recovery import recover_session_state
+            from sleepctl.controller.session_recovery import (live_session_night,
+                                                              recover_session_state)
             now = datetime.now()
-            rec = recover_session_state(self.repo.conn, self.cycle.night_date(now), now)
+            # The night the running session STARTED, not the noon-cutoff date of now: a restart
+            # past noon looked under the wrong date, dropped the session and split it in two.
+            night = live_session_night(self.repo.conn, now) or self.cycle.night_date(now)
+            rec = recover_session_state(self.repo.conn, night, now)
             if not rec:
                 return
+            # ...and the rest of it is recorded under that night too.
+            if getattr(self.cycle, "_session_night", None) is None:
+                self.cycle._session_night = night
             self.cycle.controller.restore_session_state(
                 rec["state"], rec["onset_ts"], rec.get("architecture"))
             self._ensure_night_targets("session-state recovery")

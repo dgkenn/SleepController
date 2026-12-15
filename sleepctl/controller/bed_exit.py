@@ -103,6 +103,7 @@ class BedExitDetector:
     def __init__(self) -> None:
         self._lying_hr: List[float] = []
         self._out_since: Optional[datetime] = None
+        self._up_since: Optional[datetime] = None
         self.last: BedExitAssessment = BedExitAssessment()
 
     # -- baseline ------------------------------------------------------------
@@ -147,12 +148,18 @@ class BedExitDetector:
     def reset(self) -> None:
         self._lying_hr.clear()
         self._out_since = None
+        self._up_since = None
         self.last = BedExitAssessment()
 
     # -- the assessment ------------------------------------------------------
-    def assess(self, frame, recent: Sequence, cfg, now: Optional[datetime] = None
-               ) -> BedExitAssessment:
-        """Grade the trailing window. ``recent`` is the controller's frame history."""
+    def assess(self, frame, recent: Sequence, cfg, now: Optional[datetime] = None,
+               after_wake: bool = False) -> BedExitAssessment:
+        """Grade the trailing window. ``recent`` is the controller's frame history.
+
+        ``after_wake`` is the caller's word that this session's wake-up time has passed (the
+        alarm, else the habitual wake, else the daytime hours). It enables the MORNING rule
+        below and nothing else: before it, the rules are exactly as strict as they always were.
+        """
         t = getattr(cfg, "tunables", cfg)
         window_min = float(getattr(t, "bed_exit_window_min", 10.0))
         need = max(3, int(window_min))
@@ -212,6 +219,34 @@ class BedExitDetector:
                 base is None or "hr_orthostatic" in reasons):
             qualifies = True
             persist_min = float(getattr(t, "bed_exit_hr_only_persist_min", 15.0))
+        elif (after_wake and "hr_orthostatic" in reasons
+              and (self._mostly_awake(window)
+                   or (assessment.hr_excess is not None and assessment.hr_excess
+                       >= float(getattr(t, "bed_exit_morning_sure_excess_bpm", 25.0))))):
+            # THE MORNING RULE. Heart rate well above THIS night's own sleeping rate, held, with
+            # the stager calling the window awake -- after the wake-up time only.
+            #
+            # The two paths above almost never fire on an ordinary morning. Getting up and
+            # making coffee is 70-90 bpm: far under the 95 bpm lying ceiling, and on the Watch
+            # the motion channel rarely reaches 60% active (with the bed's live feed running it
+            # reads the BED's movement, which is zero once the bed is empty). 2026-12-14's
+            # export shows the result: 2281 ticks judged, not one with any evidence. A night
+            # that is not ended by a deadline was ended by nothing (2026-12-11 ran to 12:12).
+            #
+            # Safe because of WHEN it applies: never before the wake-up time, so it cannot end
+            # a night early. The excess (default 18 bpm over the 40th-percentile sleeping rate)
+            # is the standing/ambulatory rise, not the rise of lying awake, and the hold is
+            # long. At worst it ends the session of someone who is awake in bed after their
+            # wake time with a racing heart for a quarter of an hour.
+            #
+            # The stager must call the window awake -- unless the rise is beyond anything sleep
+            # does for a quarter of an hour (``bed_exit_morning_sure_excess_bpm``). The HR-only
+            # stager judges against a trailing rate that follows a still morning up, and calls
+            # a steady 80 bpm LIGHT within about fifteen minutes; 2026-08-27 reported a mean
+            # "sleeping" heart rate of 104 bpm the same way.
+            qualifies = True
+            persist_min = float(getattr(t, "bed_exit_morning_hr_persist_min", 15.0))
+            reasons.append("hr_up_after_wake")
         else:
             # Motion alone is a restless hour of turning over, not someone standing up.
             qualifies = False
@@ -234,6 +269,40 @@ class BedExitDetector:
             assessment.confidence = 0.0
         self.last = assessment
         return assessment
+
+    @staticmethod
+    def _mostly_awake(window) -> bool:
+        """Is most of the window staged AWAKE (or unstaged)? A window the stager calls asleep
+        is never "up", whatever the heart rate says -- that is the bias the safe direction
+        needs: a stager that mislabels a waking morning as LIGHT costs a missed exit."""
+        from sleepctl.models import SleepStage
+        asleep = (SleepStage.LIGHT, SleepStage.DEEP, SleepStage.REM)
+        staged = [getattr(f, "stage", None) for f in window]
+        n_asleep = sum(1 for s in staged if s in asleep)
+        return n_asleep * 2 < len(staged)
+
+    def up_before_sleep(self, frame, recent: Sequence, cfg, now: Optional[datetime] = None
+                        ) -> Optional[float]:
+        """Minutes the wearable has continuously said "not lying down", for a session that has
+        not reached sleep onset; None while it has not (or cannot judge).
+
+        A session opened in the evening on wearable evidence (lying still on the bed at 17:30)
+        had no way to end when the person got up again: there is no sleeping baseline before
+        onset, so the orthostatic rule cannot run, and a walking-around 75-90 bpm is far under
+        the lying ceiling. The session then ran on into the night and the real bedtime merged
+        into it (2026-12-11 and 2026-12-13 both report a session starting about 19:00). The
+        question asked here is the ENTRY question turned round: the same "is this someone lying
+        still?" test that admitted the session (``blocks_entry``), failing on every tick for a
+        sustained stretch. "Not enough worn readings" is not evidence either way and resets.
+        """
+        why = self.blocks_entry(frame, recent, cfg)
+        stamp = now or getattr(frame, "timestamp", None)
+        if not why or why.startswith("not enough worn history") or stamp is None:
+            self._up_since = None
+            return None
+        if self._up_since is None or self._up_since > stamp:
+            self._up_since = stamp
+        return (stamp - self._up_since).total_seconds() / 60.0
 
     # -- the entry side ------------------------------------------------------
     def blocks_entry(self, frame, recent: Sequence, cfg) -> Optional[str]:

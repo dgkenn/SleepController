@@ -386,3 +386,19 @@ def test_a_malformed_set_wake_leaves_the_armed_wake_and_bounds_are_clamped():
     assert d.wake["wake_time"] == "07:15" and d.context.required_wake_time.minute == 15
     assert d.wake["window_min"] == 60 and d.wake["vibration_power"] == 100
     assert d.cycle.controller.effective_wake_window_min() == 60
+
+
+def test_a_restart_after_noon_keeps_a_lie_in_one_session_under_its_own_night():
+    """A session running past noon is recorded under the night it STARTED, but a restart looked
+    it up under the noon-cutoff date of now: the night was dropped, and whatever ran after the
+    restart was filed as the next day's "night" -- one with no sleep onset in it."""
+    d = _daemon()
+    d.client.frame_fn = _sleeper(SleepStage.LIGHT, hr=56)
+    _until(d, 12, 20)
+    assert d.cycle.controller.sm.state.value == "maintenance"
+    d = _restart(d)
+    assert d.cycle.controller.sm.state.value == "maintenance"
+    _until(d, 12, 30)
+    nights = {r[0] for r in d.repo.conn.execute(
+        "SELECT DISTINCT night_date FROM raw_samples WHERE controller_state != 'idle'")}
+    assert nights == {"2026-12-03"}, nights

@@ -826,10 +826,39 @@ class SleepController:
         try:
             # Feed the lying baseline only from ticks we believe are ASLEEP, so the ticks being
             # judged can never raise the bar they are judged against.
-            if (self.sm.state is ControllerState.MAINTENANCE
+            #
+            # ...and only BEFORE the wake-up time. The baseline is the night's lying rate; a
+            # morning the stager mislabels as LIGHT (it judges against a trailing rate that
+            # follows the morning up) would otherwise raise it to the very rate it is judging
+            # within the hour, and the morning rule below could never fire.
+            after_wake = (self.sm.state is not ControllerState.IDLE
+                          and self._past_wake(now, required_wake))
+            if (self.sm.state is ControllerState.MAINTENANCE and not after_wake
                     and frame.stage not in (SleepStage.AWAKE, SleepStage.UNKNOWN)):
                 self.bed_exit_detector.observe_sleeping(frame.heart_rate)
-            bed_exit = self.bed_exit_detector.assess(frame, recent, cfg, now)
+            bed_exit = self.bed_exit_detector.assess(frame, recent, cfg, now,
+                                                     after_wake=after_wake)
+            # NOT LYING DOWN, BEFORE SLEEP ONSET. A session opened on the wearable's "lying
+            # still" (an evening lie-down) must also be able to end on its "not lying still":
+            # there is no sleeping baseline yet, so nothing above can see someone who got up
+            # and is walking about at 80 bpm. Only for a session the system opened itself
+            # ("night"; an explicit "help me fall asleep" or nap is the user's call), and only
+            # while the Pod cannot say: a Pod reading someone on the bed outranks it, and a Pod
+            # reading it empty is the mid-night pause's evidence (and the Watch is not fused
+            # then), so the clock restarts whenever the Pod has an answer.
+            up_min = float(getattr(cfg.tunables, "bed_exit_induction_up_min", 15.0) or 0.0)
+            if (self.sm.state is ControllerState.INDUCTION and frame.presence is None
+                    and str(getattr(self, "session_mode", "night") or "night") == "night"):
+                held_up = self.bed_exit_detector.up_before_sleep(frame, recent, cfg, now)
+                if (up_min > 0 and held_up is not None and held_up >= up_min
+                        and not bed_exit.out_of_bed):
+                    bed_exit.out_of_bed = True
+                    bed_exit.held_min = held_up
+                    bed_exit.reasons = list(bed_exit.reasons or []) + [
+                        f"not lying down for {held_up:.0f} min before sleep onset"]
+                    bed_exit.confidence = max(float(bed_exit.confidence or 0.0), 0.8)
+            else:
+                self.bed_exit_detector._up_since = None
             # The band saying it is on its charger / off the arm outranks any inference from
             # the physiology it is no longer measuring. 2026-09-19 05:07 the band reported
             # "in charger"; the session stayed in MAINTENANCE, steering blind, for an hour.
@@ -872,6 +901,8 @@ class SleepController:
                                         if bed_exit.reasons else "bed exit")
                 self.bed_exit_events.append({
                     "ts": now.isoformat(), **bed_exit.to_dict()})
+                if after_wake:
+                    self._hold_wearable_reentry(now)
         except Exception:
             # A detector fault must never take the control loop down with it.
             pass
@@ -882,16 +913,27 @@ class SleepController:
         # at 08:40, 90 min after the user got up, still holding a manual 80 F and with the
         # morning rollup unrun. A Pod that positively reads the bed EMPTY for
         # ``morning_empty_end_min`` after the wake time ends it.
+        #
+        # "After the wake time" used to mean "after an ARMED ALARM's time", so a morning with no
+        # alarm had no empty-bed exit at all: the mid-night pause only ends a pause it already
+        # opened, and it opens none after 07:00 without an alarm, the state machine's own exit
+        # needs a deadline too -- and while the Pod reads empty the Watch is not fused (see
+        # LiveDaemon._read_frame), so the wearable rules see no heart rate either. The session
+        # then lasted until the abandon timer, an hour after the Watch went quiet. A nap ends
+        # when you get up, whatever its deadline says.
         try:
             if (self.sm.state is not ControllerState.IDLE and frame.presence is False
-                    and required_wake is not None and now >= required_wake):
+                    and self._empty_bed_ends_session(now, required_wake)):
                 since = getattr(self, "_morning_empty_since", None)
                 if since is None or since > now:
                     self._morning_empty_since = since = now
                 need = float(getattr(cfg.tunables, "morning_empty_end_min", 15.0) or 15.0)
                 if (now - since).total_seconds() / 60.0 >= need:
                     self._morning_empty_since = None
-                    self._reset_bed_session("bed empty after the wake time")
+                    nap = str(getattr(self, "session_mode", "night") or "").startswith("nap")
+                    self._reset_bed_session("bed empty after the nap" if nap
+                                            else "bed empty after the wake time")
+                    self._hold_wearable_reentry(now)
             else:
                 self._morning_empty_since = None
         except Exception:
@@ -1052,6 +1094,21 @@ class SleepController:
                 frame.stage_source = self._stage_source
                 self._stage_estimated = True
                 self.hypnogram.observe(frame.stage, now, cfg)
+                # THE BED-EXIT DETECTOR'S LYING BASELINE, from the stage this tick actually has.
+                # The feed in the bed-exit block above reads the frame BEFORE this overlay, when
+                # a frame whose stage comes from the vitals (the Pod's own is UNKNOWN -- most
+                # ticks on this Pod, whose trends run 30-40 min behind) is still UNKNOWN, so
+                # it fed nothing: a whole night staged asleep built no baseline at all, and
+                # without one the orthostatic rule never runs. That is most of why 2026-12-14
+                # judged 2281 ticks with not one carrying evidence. One tick late is harmless;
+                # a real Pod stage still feeds it up there (this overlay never runs then).
+                try:
+                    if (self.sm.state is ControllerState.MAINTENANCE
+                            and frame.stage not in (SleepStage.AWAKE, SleepStage.UNKNOWN)
+                            and not self._past_wake(now, required_wake)):
+                        self.bed_exit_detector.observe_sleeping(frame.heart_rate)
+                except Exception:
+                    pass
 
         arousal = None
         wake_detected = False
@@ -1729,7 +1786,62 @@ class SleepController:
             return False                     # away too long: that was the end of the night
         if required_wake is not None:
             return now < required_wake
-        return self.sm._night_entry_hour(now) or now.hour < 7
+        return self.sm._night_entry_hour(now) or now.hour < self._morning_from_hour()
+
+    def _morning_from_hour(self) -> int:
+        try:
+            return int(getattr(self.cfg.tunables, "morning_from_hour", 7))
+        except (TypeError, ValueError):
+            return 7
+
+    def _past_wake(self, now: datetime, required_wake) -> bool:
+        """Has this session's wake-up time passed?
+
+        The armed alarm when there is one (a nap's deadline stands in for it). Without one, the
+        habitual wake once it belongs to this sleep (``_phase_wake``); failing that, the
+        daytime hours -- from ``morning_from_hour`` until the evening's
+        ``presence_entry_start_h``, the same daytime in which a mid-night pause is not offered.
+        Gates the rules that may only end a session once the night is over, so it is
+        deliberately late rather than early."""
+        if required_wake is not None:
+            return now >= required_wake
+        try:
+            hw = self._phase_wake(now, None)
+        except Exception:
+            hw = None
+        if hw is not None and now >= hw:
+            return True
+        return (not self.sm._night_entry_hour(now)) and now.hour >= self._morning_from_hour()
+
+    def _empty_bed_ends_session(self, now: datetime, required_wake) -> bool:
+        """Does a bed that has read EMPTY for ``morning_empty_end_min`` end this session now?
+
+        A nap: yes (a nap ends when you get up). A session with an armed wake: once the wake
+        time has passed (before it, the mid-night pause handles a trip out of bed). With no
+        alarm: in the daytime hours, where the pause is not offered either -- before this, a
+        morning with no alarm had no empty-bed exit at all. Never during the night hours, so
+        it cannot overrule the mid-night pause."""
+        if str(getattr(self, "session_mode", "night") or "night").startswith("nap"):
+            return True
+        if required_wake is not None:
+            return now >= required_wake
+        return (not self.sm._night_entry_hour(now)) and now.hour >= self._morning_from_hour()
+
+    def _hold_wearable_reentry(self, now: datetime) -> None:
+        """The session just ended because its sleeper got up in the morning: keep the WEARABLE
+        from opening a new one straight away. Someone sitting still at breakfast with the Watch
+        on looks exactly like someone lying down (still, under 95 bpm) -- and since the Pod's
+        lagging presence now reads unknown rather than empty for the first hour, that is when
+        wearable bed entry is allowed to look. The same hold "I'm awake" sets. The Pod saying
+        someone is on the bed is not held (it is hour-gated on its own), and an explicit
+        "help me fall asleep" or nap clears it (set_session)."""
+        try:
+            until = now + timedelta(minutes=self.ENDED_BY_USER_ENTRY_HOLD_MIN)
+            cur = getattr(self, "_bed_entry_hold_until", None)
+            if cur is None or cur < until:
+                self._bed_entry_hold_until = until
+        except Exception:
+            pass
 
     def _track_night_pause(self, frame, now: datetime, required_wake,
                            wake_window_open: bool) -> Optional[float]:
@@ -1754,6 +1866,8 @@ class SleepController:
                 self._reset_bed_session(
                     f"out of bed since {start:%H:%M}: night ended")
                 self.bed_exit_events.append({"ts": now.isoformat(), "paused_since": start.isoformat()})
+                if self._past_wake(now, required_wake):
+                    self._hold_wearable_reentry(now)
             return None
         if self._away_since is None:
             self._away_since = now

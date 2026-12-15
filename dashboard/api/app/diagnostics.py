@@ -499,6 +499,59 @@ def _session_in_progress(repo) -> str | None:
         return None
 
 
+#: A run of non-idle samples interrupted by no sample at all for this long is two sessions.
+_SESSION_GAP_SPLIT_H = 2.0
+#: A session that STARTED in the daytime and was shorter than this is a nap or a lie-down,
+#: not a night: it is not judged by the "did the night reach MAINTENANCE" check.
+_NAP_MAX_H = 3.0
+_DAY_FROM_H, _DAY_TO_H = 7, 19
+
+
+def _recent_sessions(repo, since_night: str):
+    """The individual SESSIONS in ``raw_samples`` from ``since_night`` on, oldest first:
+    ``[{"night", "start", "end", "hours", "states"}]``. A session is a run of non-idle samples;
+    an idle sample (or no sample for ``_SESSION_GAP_SPLIT_H``) ends it, and it is labelled
+    with the night of its first sample. Raises when the table has no ``ts`` (callers fall back
+    to the per-night counts).
+
+    Grouping by ``night_date`` alone merged every session of a night into one: an evening
+    lie-down at 17:30 and the night that followed read as a single 14-hour "session", and a
+    nap on a night with no other session read as a night that never reached MAINTENANCE."""
+    rows = repo.conn.execute(
+        "SELECT night_date, ts, controller_state FROM raw_samples "
+        "WHERE night_date IS NOT NULL AND night_date >= ? ORDER BY rowid ASC",
+        (since_night,)).fetchall()
+    out, cur = [], None
+    for night, ts, state in rows:
+        try:
+            t = datetime.fromisoformat(str(ts))
+        except Exception:
+            continue
+        if t.tzinfo is not None:
+            t = t.astimezone().replace(tzinfo=None)
+        idle = state is None or str(state) in ("idle", "None", "calibration")
+        if cur is not None and (idle or (t - cur["end"]).total_seconds() / 3600.0
+                                > _SESSION_GAP_SPLIT_H):
+            out.append(cur)
+            cur = None
+        if idle:
+            continue
+        if cur is None:
+            cur = {"night": str(night), "start": t, "end": t, "states": set()}
+        cur["end"] = max(cur["end"], t)
+        cur["states"].add(str(state))
+    if cur is not None:
+        out.append(cur)
+    for sess in out:
+        sess["hours"] = max(0.0, (sess["end"] - sess["start"]).total_seconds() / 3600.0)
+    return out
+
+
+def _is_nap_like(sess) -> bool:
+    """Started in the daytime and short: a nap or an evening lie-down, not a night's sleep."""
+    return (_DAY_FROM_H <= sess["start"].hour < _DAY_TO_H) and sess["hours"] < _NAP_MAX_H
+
+
 def _check_maintenance_reached(repo) -> dict:
     """Did the controller actually reach MAINTENANCE on recent nights?
 
@@ -514,14 +567,14 @@ def _check_maintenance_reached(repo) -> dict:
     The cause was the sleep-onset persistence run resetting on a single noisy sample, so
     onset could not confirm and the INDUCTION -> MAINTENANCE transition never fired.
     """
+    # LOCAL date, for the same reason as above: date('now') is UTC and would shift the
+    # seven-day boundary by the UTC offset, silently dropping or adding a night.
+    since = (datetime.now() - timedelta(days=7)).date().isoformat()
     try:
         rows = repo.conn.execute(
             "SELECT night_date, controller_state, COUNT(*) FROM raw_samples "
             "WHERE night_date IS NOT NULL AND night_date >= ? "
-            "GROUP BY night_date, controller_state",
-            # LOCAL date, for the same reason as above: date('now') is UTC and would shift the
-            # seven-day boundary by the UTC offset, silently dropping or adding a night.
-            ((datetime.now() - timedelta(days=7)).date().isoformat(),)).fetchall()
+            "GROUP BY night_date, controller_state", (since,)).fetchall()
     except Exception as exc:
         return _check("maintenance_reached", "Sleep maintenance reached", "info",
                       f"not readable ({exc!r})", None)
@@ -537,6 +590,26 @@ def _check_maintenance_reached(repo) -> dict:
     if not ran:
         return _check("maintenance_reached", "Sleep maintenance reached", "info",
                       f"{len(by_night)} night(s) recorded but none started a session", None)
+    # ...and only SESSIONS that were a night. A nap (or an evening lie-down that ended before
+    # sleep) is not a night without wake protection, but grouped by night_date it was judged as
+    # one whenever it was the only session under its label -- e.g. the label after a session
+    # that ran on past noon, or a night slept elsewhere.
+    naps_only: list = []
+    try:
+        sessions = _recent_sessions(repo, since)
+    except Exception:
+        sessions = None
+    if sessions:
+        judged = {}
+        for sess in sessions:
+            if "maintenance" in sess["states"] or not _is_nap_like(sess):
+                judged.setdefault(sess["night"], set()).update(sess["states"])
+        naps_only = sorted(d for d in ran if d not in judged)
+        ran = {d: {k: 1 for k in judged[d]} for d in ran if d in judged}
+        if not ran:
+            return _check("maintenance_reached", "Sleep maintenance reached", "info",
+                          f"only nap-length daytime sessions in the last 7 days "
+                          f"({', '.join(naps_only)}) -- not judged as nights", None)
     reached = [d for d, st in ran.items() if st.get("maintenance")]
     # A session STILL RUNNING has not failed to reach anything yet. At 20:27 on 2026-09-18 this
     # check warned "NONE of 1 recent session night(s) reached MAINTENANCE" about a night whose
@@ -558,13 +631,15 @@ def _check_maintenance_reached(repo) -> dict:
             f"ONLY in that state, so those nights had no wake protection at all",
             "check sleep-onset confirmation: MAINTENANCE is entered from INDUCTION on "
             "onset_confirmed, so an onset that never confirms strands the whole night")
+    naps_note = (f" ({len(naps_only)} night label(s) held only a nap-length daytime session, "
+                 f"not judged: {', '.join(naps_only)})" if naps_only else "")
     if missed:
         return _check("maintenance_reached", "Sleep maintenance reached", "warn",
                       f"{len(reached)}/{len(ran)} session night(s) reached MAINTENANCE; "
-                      f"no wake protection on {', '.join(missed)}", None)
+                      f"no wake protection on {', '.join(missed)}{naps_note}", None)
     return _check("maintenance_reached", "Sleep maintenance reached", "ok",
                   f"all {len(ran)} recent session night(s) reached MAINTENANCE -- awakening "
-                  f"prevention and steering were able to run", None)
+                  f"prevention and steering were able to run{naps_note}", None)
 
 
 #: A session longer than this is not a night. The longest genuine span in the published record
@@ -588,36 +663,49 @@ def _check_session_outlived_the_night(repo) -> dict:
     morning at 102-124 bpm. This check is how a regression gets noticed the next morning rather
     than three weeks later.
     """
+    # One span per SESSION, not per night label: an evening lie-down and the night after it
+    # are two sessions, and their combined span is not a session that outlived the night.
+    since = (datetime.now() - timedelta(days=7)).date().isoformat()
+    long_nights = []
     try:
-        rows = repo.conn.execute(
-            "SELECT night_date, MIN(ts), MAX(ts), COUNT(*) FROM raw_samples "
-            "WHERE controller_state IS NOT NULL AND controller_state != 'idle' "
-            "AND night_date >= date('now','-7 day') GROUP BY night_date "
-            "ORDER BY night_date DESC").fetchall()
-    except Exception as exc:
-        return _check("session_span", "Session ended when you got up", "info",
-                      f"not readable ({exc!r})", None)
+        sessions = _recent_sessions(repo, since)
+        n_sessions = len(sessions)
+        for sess in sorted(sessions, key=lambda x: x["start"], reverse=True):
+            if sess["hours"] > _MAX_PLAUSIBLE_SESSION_H:
+                long_nights.append((sess["night"], sess["hours"],
+                                    f"from {sess['start']:%H:%M}, last tick {sess['end']:%H:%M}"))
+    except Exception:
+        try:
+            rows = repo.conn.execute(
+                "SELECT night_date, MIN(ts), MAX(ts), COUNT(*) FROM raw_samples "
+                "WHERE controller_state IS NOT NULL AND controller_state != 'idle' "
+                "AND night_date >= ? GROUP BY night_date "
+                "ORDER BY night_date DESC", (since,)).fetchall()
+        except Exception as exc:
+            return _check("session_span", "Session ended when you got up", "info",
+                          f"not readable ({exc!r})", None)
+        n_sessions = len(rows)
+        for night, lo, hi, _n in rows:
+            try:
+                hours = (datetime.fromisoformat(str(hi))
+                         - datetime.fromisoformat(str(lo))).total_seconds() / 3600.0
+            except Exception:
+                continue
+            if hours > _MAX_PLAUSIBLE_SESSION_H:
+                long_nights.append((str(night), hours, f"last tick {str(hi)[11:16]}"))
+    rows = n_sessions
     if not rows:
         return _check("session_span", "Session ended when you got up", "info",
                       "no session nights in the last 7 days", None)
-    from datetime import datetime as _dt
-    long_nights = []
-    for night, lo, hi, _n in rows:
-        try:
-            hours = (_dt.fromisoformat(str(hi)) - _dt.fromisoformat(str(lo))).total_seconds() / 3600.0
-        except Exception:
-            continue
-        if hours > _MAX_PLAUSIBLE_SESSION_H:
-            long_nights.append((str(night), hours, str(hi)[11:16]))
     if not long_nights:
         return _check("session_span", "Session ended when you got up", "ok",
-                      f"all {len(rows)} recent session(s) ended within "
+                      f"all {rows} recent session(s) ended within "
                       f"{_MAX_PLAUSIBLE_SESSION_H:.0f}h of starting", None)
     worst = max(long_nights, key=lambda x: x[1])
-    detail = ", ".join(f"{d} {h:.1f}h (last tick {t})" for d, h, t in long_nights[:4])
+    detail = ", ".join(f"{d} {h:.1f}h ({t})" for d, h, t in long_nights[:4])
     return _check(
         "session_span", "Session ended when you got up", "warn",
-        f"{len(long_nights)} of {len(rows)} recent session(s) ran longer than "
+        f"{len(long_nights)} of {rows} recent session(s) ran longer than "
         f"{_MAX_PLAUSIBLE_SESSION_H:.0f}h -- {detail}. The bed was being conditioned for "
         f"nobody, and every statistic for {worst[0]} includes waking daytime physiology",
         "check the bed-exit detector (sleepctl/controller/bed_exit.py), the wake-window close "

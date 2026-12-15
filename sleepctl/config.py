@@ -550,6 +550,23 @@ class Tunables:
     # ...but BEFORE sleep onset (INDUCTION) a trip out of bed may last only this long: lying
     # down for a while in the evening and getting up again ends that session.
     induction_exit_pause_min: float = 10.0
+    # AFTER THE WAKE-UP (the alarm; else the habitual wake; else from ``morning_from_hour`` until
+    # the evening's ``presence_entry_start_h``) heart rate held ``bed_exit_hr_excess_bpm`` above
+    # the night's own sleeping rate, with the stager calling the window awake, is someone up:
+    # an ordinary morning is 70-90 bpm, under the 95 bpm lying ceiling, so without this rule a
+    # morning with the Watch on and the Pod's presence unknown ended only on a deadline
+    # (2026-12-11 ran to 12:12, 2026-12-13 to the window's close). Never applies before the
+    # wake-up time, so it cannot end a night early.
+    bed_exit_morning_hr_persist_min: float = 15.0
+    # ...with the stager calling the window awake, or by at least this much whatever it says
+    # (the HR-only stager follows a still morning up and calls a steady 80 bpm LIGHT).
+    bed_exit_morning_sure_excess_bpm: float = 25.0
+    morning_from_hour: int = 7
+    # A session that has not reached sleep onset, opened by the wearable ("lying still"), ends
+    # once the wearable has said "not lying still" (moving, >= the entry ceiling, or swinging)
+    # continuously for this long, with the Pod not saying someone is on the bed. The evening
+    # lie-down at 17:30 that never ended merged into the night. 0 disables.
+    bed_exit_induction_up_min: float = 15.0
     # Entry is a different question: someone who just lay down still has a walked-up heart rate
     # but IS lying still, so stillness is the gate and the ceiling sits far below the 120 bpm
     # that let a morning of walking around open a brand-new "night" every day.

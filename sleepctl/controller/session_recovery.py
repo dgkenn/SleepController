@@ -27,6 +27,33 @@ def _parse(ts) -> Optional[datetime]:
         return None
 
 
+def live_session_night(conn, now: datetime) -> Optional[str]:
+    """The ``night_date`` of a session that was still running when the previous process
+    stopped -- its newest sample is non-idle and fresh -- else None.
+
+    A session is labelled with the night it STARTED (``ControlCycle.session_night_date``), but
+    that label lived only in the process. A restart after noon -- a lie-in, or a morning
+    session nothing had ended -- looked the session up under the noon-cutoff date of NOW, found
+    nothing, dropped the night to IDLE, and labelled anything after it with the next day's
+    date: one session split across two nights, the second half a "night" with no sleep onset
+    in it (no MAINTENANCE, so ``maintenance_reached`` reported it unprotected)."""
+    try:
+        row = conn.execute(
+            "SELECT night_date, ts, controller_state FROM raw_samples "
+            "WHERE controller_state IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+    except Exception:
+        return None
+    if not row or not row[0] or str(row[2]) in ("idle", "None", "calibration"):
+        return None
+    last_ts = _parse(row[1])
+    if last_ts is None:
+        return None
+    age_min = (now - last_ts).total_seconds() / 60.0
+    if not 0.0 <= age_min <= MAX_AGE_MIN:
+        return None
+    return str(row[0])
+
+
 def recover_session_state(conn, night_date: str, now: datetime) -> Optional[dict]:
     """``{"state", "onset_ts", "architecture"}`` when the most recent sample of ``night_date``
     is fresh and past sleep onset, else None.

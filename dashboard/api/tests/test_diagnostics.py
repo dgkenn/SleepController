@@ -1774,11 +1774,17 @@ class _LiveStateRepo:
         from datetime import datetime as _dt, timedelta as _td
         self.conn = sqlite3.connect(":memory:")
         self.conn.execute("CREATE TABLE raw_samples (night_date TEXT, controller_state TEXT, ts TEXT)")
-        old = (_dt.now() - _td(hours=20)).isoformat()
+        # Completed rows one tick (30 s) apart, from a 22:00 bedtime three days ago: the checks
+        # now judge each SESSION by when it started and how long it ran, so the rows need the
+        # timestamps a real night has.
+        base = _dt.combine(_dt.now().date() - _td(days=3), _dt.min.time()) + _td(hours=22)
+        i = 0
         for night, states in nights.items():
             for st, n in states.items():
-                self.conn.executemany("INSERT INTO raw_samples VALUES (?, ?, ?)",
-                                      [(night, st, old)] * n)
+                for _ in range(n):
+                    self.conn.execute("INSERT INTO raw_samples VALUES (?, ?, ?)",
+                                      (night, st, (base + _td(seconds=30 * i)).isoformat()))
+                    i += 1
         if live_night:
             fresh = (_dt.now() - _td(minutes=live_age_min)).isoformat()
             self.conn.execute("INSERT INTO raw_samples VALUES (?, 'induction', ?)", (live_night, fresh))
@@ -2100,3 +2106,91 @@ def test_daytime_preflight_with_only_the_watch_is_not_a_no_go_for_the_wearable(m
     assert not any(b.id == "cardiac_sensor" for b in rep.blocking + rep.degraded)
     note = next(n for n in rep.notes if n.id == "cardiac_sensor")
     assert "verity" not in (note.title + note.detail + (note.remedy or "")).lower()
+
+
+# ---------------------------------------------------------------------------------------
+# Sessions, not night labels. Every session of a night shares its label (the night it
+# started, noon cutoff), so grouping by label merged an evening lie-down with the night after
+# it into one ">11h session", and judged a label holding only a nap as a night that never
+# reached MAINTENANCE. Synthetic timelines, one row a minute.
+# ---------------------------------------------------------------------------------------
+
+class _TimelineRepo:
+    def __init__(self, spans):
+        """spans: [(night_date, start, end, state)] -- non-idle rows a minute apart, with an
+        idle row after a span unless the next one follows on directly (same session)."""
+        import sqlite3
+        from datetime import timedelta as _td
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.execute("CREATE TABLE raw_samples (night_date TEXT, controller_state TEXT, ts TEXT)")
+        for k, (night, start, end, state) in enumerate(spans):
+            t = start
+            while t <= end:
+                self.conn.execute("INSERT INTO raw_samples VALUES (?,?,?)", (night, state, t.isoformat()))
+                t += _td(minutes=1)
+            nxt = spans[k + 1][1] if k + 1 < len(spans) else None
+            if nxt is None or nxt > end + _td(minutes=1):
+                self.conn.execute("INSERT INTO raw_samples VALUES (?,?,?)",
+                                  (night, "idle", (end + _td(minutes=1)).isoformat()))
+
+
+def _at(days_ago, hh, mm=0):
+    from datetime import datetime as _dt, timedelta as _td
+    d = _dt.now().date() - _td(days=days_ago)
+    return _dt(d.year, d.month, d.day) + _td(hours=hh, minutes=mm)
+
+
+def test_an_evening_lie_down_and_the_night_after_it_are_two_sessions():
+    from app.diagnostics import _check_session_outlived_the_night, _check_maintenance_reached
+    night = _today(2)
+    repo = _TimelineRepo([
+        (night, _at(2, 17, 30), _at(2, 18, 23), "induction"),
+        (night, _at(2, 22, 30), _at(2, 23, 0), "induction"),
+        (night, _at(2, 23, 1), _at(1, 6, 30), "maintenance"),
+    ])
+    c = _check_session_outlived_the_night(repo)
+    assert c["status"] == "ok", c
+    assert _check_maintenance_reached(repo)["status"] == "ok"
+
+
+def test_one_session_from_the_evening_to_the_morning_is_still_flagged():
+    from app.diagnostics import _check_session_outlived_the_night
+    night = _today(2)
+    repo = _TimelineRepo([
+        (night, _at(2, 19, 0), _at(2, 23, 0), "induction"),
+        (night, _at(2, 23, 1), _at(1, 7, 24), "maintenance"),
+    ])
+    c = _check_session_outlived_the_night(repo)
+    assert c["status"] == "warn"
+    assert "12.4h (from 19:00, last tick 07:24)" in c["detail"], c["detail"]
+
+
+def test_a_label_holding_only_a_daytime_nap_is_not_an_unprotected_night():
+    from app.diagnostics import _check_maintenance_reached
+    repo = _TimelineRepo([
+        (_today(3), _at(3, 23, 0), _at(2, 6, 30), "maintenance"),
+        (_today(2), _at(2, 15, 0), _at(2, 15, 50), "induction"),     # a nap, nothing else
+    ])
+    c = _check_maintenance_reached(repo)
+    assert c["status"] == "ok", c
+    assert _today(2) in c["detail"] and "not judged" in c["detail"]
+
+
+def test_a_long_daytime_session_stuck_in_induction_is_still_judged():
+    from app.diagnostics import _check_maintenance_reached
+    repo = _TimelineRepo([
+        (_today(3), _at(3, 23, 0), _at(2, 6, 30), "maintenance"),
+        (_today(2), _at(2, 13, 0), _at(2, 18, 0), "induction"),
+    ])
+    c = _check_maintenance_reached(repo)
+    assert c["status"] == "warn"
+    assert _today(2) in c["detail"]
+
+
+def test_a_night_stuck_in_induction_is_judged_even_when_a_nap_reached_maintenance_elsewhere():
+    from app.diagnostics import _check_maintenance_reached
+    repo = _TimelineRepo([
+        (_today(2), _at(2, 22, 30), _at(1, 6, 30), "induction"),
+    ])
+    c = _check_maintenance_reached(repo)
+    assert c["status"] == "warn" and _today(2) in c["detail"]
