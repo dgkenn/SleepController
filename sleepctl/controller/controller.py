@@ -1033,6 +1033,14 @@ class SleepController:
                 # until the resting baseline is learned, which disables that test on its own.
                 resting_hr=(self.resting_baseline or {}).get("hr"))
             if est is not None:
+                # The phone and the Watch: a pickup or talking is awake, snoring is asleep,
+                # regular wrist / sonar breathing is NREM (controller.stage_evidence).
+                try:
+                    from sleepctl.controller.stage_evidence import adjust as _evidence
+                    est = _evidence(est, getattr(self, "_night_events", None),
+                                    getattr(self, "_breathing", None), now)
+                except Exception:
+                    pass
                 # Structural constraints FIRST, then hysteresis -- so the damping operates on
                 # labels that are physiologically possible rather than smoothing impossible
                 # ones into a confident, impossible average.
@@ -1863,6 +1871,11 @@ class SleepController:
             cause = "unexplained"
         self._manual_awake = {"at": now, "cause": cause}
         return True
+
+    def note_breathing(self, breathing) -> None:
+        """The latest breathing window from the wrist or the phone's sonar
+        (``biosignals.recent_breathing``: rate_bpm, cv, t), set by the daemon every tick."""
+        self._breathing = dict(breathing) if breathing else None
 
     def note_night_events(self, events) -> None:
         """The nightstand phone's recent events (``night_events.recent``: dicts with a naive

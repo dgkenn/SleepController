@@ -1047,7 +1047,9 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
             payload["hr"] = float(hr)
         if isinstance(smp.get("acc"), dict):
             payload["acc"] = smp["acc"]
-        if len(payload) == 1:
+        if isinstance(smp.get("t"), (int, float)):
+            payload["t"] = float(smp["t"])          # when the window was measured (unix s)
+        if len(payload) == 1 or set(payload) == {"source", "t"}:
             bad += 1
             continue
         out = services.ingest_hr(repo, payload)

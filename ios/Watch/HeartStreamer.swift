@@ -210,6 +210,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         }
         if let bpm = lastBPM { sample["hr"] = (bpm * 10).rounded() / 10 }
         guard !sample.isEmpty else { return }
+        // when this window was measured: a 30-s batch (or a backlog) lands where it belongs
+        sample["t"] = (Date().timeIntervalSince1970 * 10).rounded() / 10
         pending.append(sample)
         if pending.count > Self.maxPending { pending.removeFirst(pending.count - Self.maxPending) }
     }

@@ -185,3 +185,17 @@ def test_a_verity_on_its_charger_does_not_mark_the_watch_off(auth_client):
     finally:
         repo.close()
     assert row["hr"] == 52 and not row["not_worn"]
+
+
+def test_watch_windows_keep_the_time_they_were_measured(auth_client):
+    from app.db import get_repo
+    t = time.time() - 600
+    r = auth_client.post("/watch/ingest", json={"samples": [{"hr": 51, "acc": _ACC, "t": t}]})
+    assert r.status_code == 200, r.text
+    repo = get_repo()
+    try:
+        ts = repo.conn.execute("SELECT ts FROM sensor_samples WHERE source = 'apple_watch' AND hr = 51 "
+                               "ORDER BY id DESC LIMIT 1").fetchone()[0]
+    finally:
+        repo.close()
+    assert abs(datetime.fromisoformat(ts).timestamp() - t) < 2

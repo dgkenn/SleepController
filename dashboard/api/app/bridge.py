@@ -158,7 +158,7 @@ def append_sensor_sample(conn: sqlite3.Connection, sample: dict) -> None:
                 (ts, hr, hrv, movement, source, fs, n_samples, hr_frozen, not_worn,
                  quality_reason, respiratory_rate, breath_regularity)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (_now(), sample.get("hr"), sample.get("hrv"), sample.get("movement"),
+            (sample.get("ts") or _now(), sample.get("hr"), sample.get("hrv"), sample.get("movement"),
              sample.get("source", "phone"), sample.get("fs"), sample.get("n_samples"),
              None if hr_frozen is None else int(bool(hr_frozen)),
              None if not_worn is None else int(bool(not_worn)),
@@ -280,7 +280,8 @@ _ACTIGRAPHY_RETENTION_DAYS = 400
 _last_actigraphy_prune_monotonic = 0.0
 
 
-def append_actigraphy(conn: sqlite3.Connection, counts: dict, source: str = "verity") -> None:
+def append_actigraphy(conn: sqlite3.Connection, counts: dict, source: str = "verity",
+                      ts: str | None = None) -> None:
     """Persist one batch of actigraphy counts from the wearable's own accelerometer.
 
     Fields mirror ``scripts/reduce_motion_activity.py`` (pim/zcm/mad/std/pmax/n) so live counts are
@@ -310,7 +311,7 @@ def append_actigraphy(conn: sqlite3.Connection, counts: dict, source: str = "ver
                                        resp_brpm, resp_conc, gait, cadence_hz, gait_conc,
                                        marker, marker_hz, marker_kind, gx, gy, gz)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (_now(), pim, zcm, mad, std, pmax, n, _num("fs"), source,
+            (ts or _now(), pim, zcm, mad, std, pmax, n, _num("fs"), source,
              _num("resp_brpm"), _num("resp_conc"),
              1 if counts.get("gait") else None, _num("cadence_hz"), _num("gait_conc"),
              1 if counts.get("marker") else None, _num("marker_hz"),

@@ -2764,11 +2764,22 @@ def ingest_hr(repo, payload: dict) -> dict:
         hr = None
 
     acc = payload.get("acc")
+    # When the sample was MEASURED (the Watch stamps each 2-s window): a 30-s batch, or a backlog
+    # after the box was unreachable, used to land at the upload instant (2026-12-15 audit).
+    sample_ts = None
+    try:
+        t = float(payload["t"]) if payload.get("t") is not None else None
+        if t is not None and math.isfinite(t):
+            now_s = datetime.now(timezone.utc).timestamp()
+            if now_s - 3 * 3600 <= t <= now_s + 60:
+                sample_ts = datetime.fromtimestamp(min(t, now_s), timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        sample_ts = None
     if hr is None and hrv is None:
         # Accelerometer-only batches are real data: PPI takes ~25 s to warm up after a connect
         # and the ACC frames from those seconds were being thrown away as "no usable hr/rr".
         if isinstance(acc, dict):
-            bridge.append_actigraphy(repo.conn, acc, source)
+            bridge.append_actigraphy(repo.conn, acc, source, ts=sample_ts)
             return {"ok": True, "acc_only": True, "source": source, "ingested": 1}
         return {"ok": False, "error": "no usable hr/rr in batch", "ingested": 0}
 
@@ -2857,12 +2868,12 @@ def ingest_hr(repo, payload: dict) -> dict:
     # PIM/ZCM/MAD definitions as the training-set reduction, so these are unit-comparable with
     # training data -- unlike the iPhone's unitless 0..1 movement index, which stays separate.
     if isinstance(acc, dict):
-        bridge.append_actigraphy(repo.conn, acc, source)
+        bridge.append_actigraphy(repo.conn, acc, source, ts=sample_ts)
 
     # Accumulate into the same overnight time-series as the phone samples (source-tagged so the
     # two channels stay distinguishable for model training). Best-effort; never fails the ingest.
     bridge.append_sensor_sample(repo.conn, {
-        "hr": hr, "hrv": hrv, "movement": None, "source": source,
+        "hr": hr, "hrv": hrv, "movement": None, "source": source, "ts": sample_ts,
         "fs": None, "n_samples": len(rr),
         "hr_frozen": quality["hr_frozen"], "not_worn": quality["not_worn"],
         "quality_reason": quality["reason"],

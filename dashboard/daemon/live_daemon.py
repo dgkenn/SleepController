@@ -5034,6 +5034,11 @@ class LiveDashboardDaemon:
                 rb = self._breath_cache[1]
                 if rb and rb.get("rate_bpm"):
                     frame.respiratory_rate = float(rb["rate_bpm"])
+            # breathing regularity -> the live stage (controller.stage_evidence)
+            cached = getattr(self, "_breath_cache", None)
+            if cached is None or mono - cached[0] >= 60:
+                self._breath_cache = (mono, biosignals.recent_breathing(self.repo.conn))
+            self.cycle.controller.note_breathing(self._breath_cache[1])
         except Exception as exc:
             self._skip("wrist breathing", exc)
         try:
