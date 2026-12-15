@@ -153,3 +153,12 @@ width. Findings and fixes are listed in the commit that updates this section.
 Small-n statistics shared by these (effect sizes with bootstrap CIs, rank correlation, minimum n
 before any claim): `sleepctl/learning/smalln.py`. All private; nothing added to the public health
 snapshot.
+
+## Added 2026-12-15: movement and fitness (daytime)
+
+| Feature | Where | Doc | Verified by |
+|---|---|---|---|
+| Fitness trend: per-workout heart-rate recovery (Apple's 1-min value, else computed from heart rate around the workout's end) + resting HR + VO2max, weekly → improving / steady / slipping with the evidence (`GET /fitness/trend`) | Reports tab, box | `MOVEMENT.md` | `tests/test_fitness_trend.py`, `dashboard/api/tests/test_movement_api.py` |
+| Adaptive daily movement target: your usual day × readiness (push ×1.1 / maintain / recover ×0.8), pace by your own daily rhythm, from Health's deduplicated hourly steps (`GET /day/movement`) | Today tab, Watch day screen, box | `MOVEMENT.md` | `tests/test_movement_target.py`, `ios/Tests/MovementTests.swift` |
+| Movement breaks after ~50 min still: notifications planned ahead and re-planned on new steps, skipped in meetings (`GET /day/busy`), quiet hours, asleep, away; reach the Watch as a tap (off by default) | iPhone, Watch, box | `MOVEMENT.md` | `tests/test_movement_target.py`, `ios/Tests/MovementTests.swift` |
+| Walk after meals: "I just ate" → a reminder ~12 min later, cancelled by 600+ steps; meals shown walked / pending / missed | Today tab, box | `MOVEMENT.md` | `dashboard/api/tests/test_movement_api.py`, `ios/Tests/MovementTests.swift` |

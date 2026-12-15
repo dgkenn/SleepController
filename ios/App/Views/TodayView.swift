@@ -18,6 +18,7 @@ struct TodayView: View {
         let _ = PerfProbe.render("TodayView")
         NavigationStack {
             Form {
+                MovementTargetSection()
                 Section {
                     ForEach(drinks, id: \.0) { d in
                         Button { log(done: "\(d.0) logged (\(Int(d.2)) mg)") { try await HealthLog.caffeine(mg: d.2) } } label: {
@@ -39,7 +40,10 @@ struct TodayView: View {
                     }
                 }
                 Section {
-                    Button { log(done: "Meal logged") { try await APIClient.shared.meal(kind: "meal") } } label: {
+                    Button { log(done: "Meal logged") {
+                        try await APIClient.shared.meal(kind: "meal")
+                        MovementCoach.shared.mealLogged()       // the walk prompt, ~12 min later
+                    } } label: {
                         Label("I just ate", systemImage: "fork.knife")
                     }
                     Button { log(done: "Snack logged") { try await APIClient.shared.meal(kind: "snack") } } label: {

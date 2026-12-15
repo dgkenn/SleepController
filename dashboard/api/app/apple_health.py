@@ -48,6 +48,8 @@ KEPT = {
     "vo2_max", "heart_rate_recovery", "menstrual_flow",
     # the monthly report's body trends (learning.monthly_report), when they are in Health
     "body_mass", "blood_pressure_systolic", "blood_pressure_diastolic",
+    # the phone's deduplicated hourly totals (Health statistics): the daily movement target
+    "steps_hourly", "active_energy_hourly",
 }
 #: Other spellings of a kept metric (export apps and watchOS versions differ).
 _METRIC_ALIASES = {
@@ -123,6 +125,8 @@ RANGES = {
     "body_mass": (20.0, 350.0),                 # kg
     "blood_pressure_systolic": (50.0, 260.0),   # mmHg
     "blood_pressure_diastolic": (30.0, 160.0),  # mmHg
+    "steps_hourly": (0.0, 50000.0),             # one hour's steps, iPhone + Watch counted once
+    "active_energy_hourly": (0.0, 5000.0),      # one hour's active energy, kcal
 }
 #: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
 WRIST_DEVIATION_RANGE = (-5.0, 5.0)
@@ -681,6 +685,7 @@ _NUMERIC_KINDS = {
     "bp_systolic": "blood_pressure_systolic", "blood_pressure_systolic": "blood_pressure_systolic",
     "bp_diastolic": "blood_pressure_diastolic",
     "blood_pressure_diastolic": "blood_pressure_diastolic",
+    "steps_hourly": "steps_hourly", "active_energy_hourly": "active_energy_hourly",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.
@@ -785,7 +790,7 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         else:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
                     "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature, "
-                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout, vo2max, hr_recovery, menstrual_flow",
+                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout, vo2max, hr_recovery, menstrual_flow, steps_hourly, active_energy_hourly",
                     "got": kind[:30]}
     if kind in ("sleep", "sleep_analysis"):
         # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the

@@ -1187,7 +1187,12 @@ class MealBody(BaseModel):
 def meal(body: MealBody, repo=Depends(repo_dep), user: str = AuthDep):
     """"I ate" from the app: the last meal's time is compared with your nights."""
     repo.log_event("wellness", "info", "meal", f"{body.kind} logged", {"kind": body.kind})
-    return {"ok": True}
+    out: dict = {"ok": True}
+    if body.kind == "meal":     # the app schedules the walk prompt (ios/App/MovementCoach.swift)
+        from sleepctl.learning.movement_breaks import WALK_AFTER_MEAL_MIN
+        out["walk_prompt"] = {"after_min": WALK_AFTER_MEAL_MIN,
+                              "text": "A 10-minute walk now blunts the sugar spike."}
+    return out
 
 
 class NightstandBody(BaseModel):
@@ -4055,3 +4060,9 @@ def insights_mood(repo=Depends(repo_dep), user: str = AuthDep):
     alcohol and caffeine, ranked with bootstrap CIs. sleepctl/learning/mood_insights.py."""
     from sleepctl.learning import mood_insights
     return mood_insights.analyse(repo.conn)
+
+
+# Daytime movement: /fitness/trend, /day/movement, /day/busy (app/movement_api.py)
+from app import movement_api  # noqa: E402
+
+app.include_router(movement_api.router)

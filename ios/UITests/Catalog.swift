@@ -158,6 +158,8 @@ enum Catalog {
         "I just ate": Intent(does: "Logs a meal (late meals count against the night)",
                              calls: [Call(method: "POST", path: "/meal", body: ["kind": "meal"])]),
         "Snack": Intent(does: "Logs a snack", calls: [Call(method: "POST", path: "/meal", body: ["kind": "snack"])]),
+        "Movement breaks": Intent(does: "Movement-break nudges on/off (asks for Health steps + notifications)"),
+        "Walk after meals": Intent(does: "Walk-after-a-meal reminder on/off"),
         "😣": Intent(does: "Saves a low mood to Health (State of Mind)"),
         "🙁": Intent(does: "Saves a lowish mood to Health"),
         "😐": Intent(does: "Saves a neutral mood to Health"),

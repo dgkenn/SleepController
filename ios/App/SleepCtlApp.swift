@@ -17,6 +17,7 @@ struct SleepCtlApp: App {
             case .active:
                 model.startPolling()
                 Task { await HealthSync.shared.sync() }
+                Task { await MovementCoach.shared.refresh() }   // re-plan movement breaks
                 Task { await RemotePush.upload() }
                 // A Control Center "Going to sleep" opened the app: run the full routine.
                 if BedtimeRequest.take() { Task { await model.bedtime() } }
@@ -48,6 +49,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if HealthSync.shared.available {
             Task.detached(priority: .utility) { HealthSync.shared.enableBackgroundDelivery() }
         }
+        MovementCoach.shared.start()        // new steps re-plan the movement breaks
         RemotePush.register()
         HomePresence.shared.activate()     // region events relaunch the app: catch them
         return true

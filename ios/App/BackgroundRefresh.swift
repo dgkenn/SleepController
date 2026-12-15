@@ -18,6 +18,7 @@ enum BackgroundRefresh {
                     await MainActor.run { AppModel.kickWatchIfNeeded(s) }
                 }
                 await HealthSync.shared.sync()
+                await MovementCoach.shared.refresh()  // hourly steps up, breaks re-planned
                 await RoomSensors.shared.sync()       // the bedroom from HomeKit
                 await WorkRoomAir.shared.sync()       // the work room (if one is picked)
                 WidgetCenter.shared.reloadAllTimelines()

@@ -37,6 +37,7 @@ struct ReportsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let e = error { ErrorBanner(text: e) }
                     TrendTiles(trends: Trends.weekOverWeek(nights))
+                    FitnessTrendCard()
                     if let w = week, (w.nights ?? 0) > 0 {
                         Card {
                             SectionLabel(text: "This week")

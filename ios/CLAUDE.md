@@ -78,6 +78,7 @@ ios/
     StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
     DayPlan.swift             the morning's day plan + energy headline (in /watch/today), GET /day/energy, EnergyMath (chart times, pure)
     NightCoverage.swift       whole-night coverage (pure, tested): WristCheck (Watch on the wrist?) and PhoneFallback (when the nightstand phone stands in for the Watch)
+    Movement.swift            fitness trend, movement target, busy blocks: models + endpoints; MovementPlanner (pure, tested): break/meal-walk times, pace
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
@@ -86,6 +87,7 @@ ios/
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
     HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too; heartbeat series + ECG voltage -> POST /signals/ingest; VO2max, HR recovery, cycle
     HealthLog.swift           the app's own Health entries: caffeine, drinks, mood (State of Mind, iOS 18)
+    MovementCoach.swift       movement breaks + walk after meals: local notifications planned ahead, re-planned on new steps (docs/MOVEMENT.md); hourly steps/active energy -> POST /apple/shortcut
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
     NightstandMonitor.swift   overnight: on-device sound classifier (snore/cough/talk), noise level/spikes, pickups -> POST /nightstand/ingest (labels only); 1 Hz loudness + 19 kHz sonar (whenever the box says the Watch isn't covering the night) -> POST /signals/ingest; also auto-started by AppModel (foreground only) on a night without the Watch
@@ -113,6 +115,7 @@ ios/
     Views/MonthlyReportView.swift  Reports tab: the month in health (30-day trends, one focus, start its experiment)
     Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air
     Views/WorkRoomSettings.swift  Settings: pick the HomeKit work room
+    Views/MovementViews.swift MovementTargetSection (Today: target, pace, meal walks, break switches) and FitnessTrendCard (Reports)
     Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
     Views/Components.swift    Card, labels, error banner, formatting helpers
   LiveShared/                 compiled into the app AND the widget extension (not the Watch)
@@ -133,6 +136,7 @@ ios/
     WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     WatchDayPlan.swift        the day plan's call, training line, first action and focus window (morning + day screens)
+    WatchMovement.swift       day-screen glance line: steps / today's target · pace (GET /day/movement)
     Assets.xcassets           Watch icon
   WatchWidgets/
     SleepCtlWatchWidgets.swift  Smart Stack / complication: the card for the time of day (relevance up at morning and bedtime)
@@ -143,4 +147,5 @@ ios/
     StressCheckTests.swift    the daytime stress check's rules; the day endpoints' JSON
     DayPlanTests.swift        the day plan in /watch/today, energy chart times after midnight, clipped spans
     NightCoverageTests.swift  off-the-wrist verdict, when the phone stands in for the Watch
+    MovementTests.swift       break / meal-walk timing (meetings, quiet hours), pace, the box's movement JSON
 ```
