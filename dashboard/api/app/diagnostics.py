@@ -1196,6 +1196,32 @@ def strap_enabled() -> bool:
     return bool(v) and v not in ("0", "false", "off", "no")
 
 
+#: What to tell the user when the Apple Watch's overnight stream is the missing piece. The Watch
+#: streams only inside its overnight session (ios/Watch/HeartStreamer.swift), which the user
+#: starts, or the phone starts when it sees a night running (``services._watch_stream``).
+WATCH_STREAM_REMEDY = ("start \"Going to sleep\" on the Watch (or open the Home Base app, which "
+                       "starts the Watch stream when a night is running); keep the Watch on your "
+                       "wrist")
+
+
+def wearable_source(repo) -> dict:
+    """Which wearable is the heart-rate source: ``{"source": "apple_watch" | "verity",
+    "watch": {"live", "age_s"}}``.
+
+    The Apple Watch when the strap is switched off (SLEEPCTL_VERITY is not 1), or when the Watch
+    has sent anything in the last hour (``services._watch_stream`` looks back an hour; its
+    ``live`` is the same < 180 s test the phone and the Watch use). Otherwise the Verity, and every
+    Verity-era message and policy applies unchanged. Never raises."""
+    try:
+        from app.services import _watch_stream
+        watch = _watch_stream(repo)
+    except Exception:
+        watch = {"live": False, "age_s": None}
+    recent = watch.get("age_s") is not None
+    src = "apple_watch" if (recent or not strap_enabled()) else "verity"
+    return {"source": src, "watch": watch}
+
+
 def _check_verity_forwarder(run_dir: str, now: float) -> dict:
     """Is the BLE bridge PROCESS alive, as distinct from data arriving?
 
@@ -2334,18 +2360,29 @@ def _other_hr_fresh(repo, max_age_s: float = 300.0) -> bool:
 
 
 def _check_cardiac_sensor(repo) -> dict:
-    """Dedicated BLE cardiac sensor (Polar Verity Sense -> /hr/ingest) freshness. Metadata only —
-    reports streaming state, not raw HR/HRV."""
+    """Heart-rate wearable freshness: the Polar Verity Sense (-> /hr/ingest) or, since the band
+    was retired, the Apple Watch app (-> /watch/ingest). Both land in ``live_cardiac``. Metadata
+    only — reports streaming state, not raw HR/HRV.
+
+    Carries two extra keys beside the usual five, for the preflight's policy (the published
+    snapshot copies only the five): ``source`` (``wearable_source``) and ``in_session``."""
     from app import bridge
+    src = wearable_source(repo)
+    if src["source"] == "apple_watch":
+        return _check_watch_hr(repo, bridge.read_cardiac_sample(repo.conn), src["watch"])
+
+    def _verity(status, detail, remedy=None, in_session=False):
+        c = _check("cardiac_sensor", "Cardiac sensor (Verity)", status, detail, remedy)
+        c.update(source="verity", in_session=in_session)
+        return c
+
     s = bridge.read_cardiac_sample(repo.conn)
     if not s:
-        return _check("cardiac_sensor", "Cardiac sensor (Verity)", "info",
-                      "no cardiac-sensor data yet (Polar Verity Sense not streaming)",
-                      "run scripts/verity_forwarder.py -- see deploy/VERITY_SENSOR.md")
+        return _verity("info", "no cardiac-sensor data yet (Polar Verity Sense not streaming)",
+                       "run scripts/verity_forwarder.py -- see deploy/VERITY_SENSOR.md")
     age = s.get("age_seconds")
     if age is not None and age < 120:
-        return _check("cardiac_sensor", "Cardiac sensor (Verity)", "ok",
-                      f"streaming (last HR sample {int(age)}s ago)", None)
+        return _verity("ok", f"streaming (last HR sample {int(age)}s ago)")
 
     # Severity depends on WHETHER A NIGHT IS RUNNING. Idle during the day, a silent band is
     # unremarkable; mid-session it means the controller is steering blind, because on this
@@ -2355,28 +2392,70 @@ def _check_cardiac_sensor(repo) -> dict:
     # of a live MAINTENANCE session with no cardiac data at all. Nothing surfaced it; the
     # forwarder logged "no Polar/HR sensor found" ~2,200 times into a file nobody was reading.
     ago = f"{int(age)}s ago" if age is not None else "at an unknown time"
+    state, in_session = _session_state(repo)
+    if in_session and _other_hr_fresh(repo):
+        # Not blind: heart rate is arriving from another source (the Apple Watch over Wi-Fi).
+        # 2026-12-03 this check failed the whole system ("steering blind") through a night the
+        # watch delivered heart rate every minute.
+        return _verity("info", f"not in use tonight (last sample {ago}); heart rate is coming "
+                       "from another source", in_session=True)
+    if in_session:
+        return _verity("fail",
+                       f"NOT STREAMING during an active {state} session (last sample {ago}) — "
+                       "the controller is steering blind: no stage, HR or movement",
+                       "power-cycle the Verity (hold the button until it re-advertises); it can "
+                       "stop advertising after a dropped connection even with charge remaining",
+                       in_session=True)
+    return _verity("info", f"not currently streaming (last sample {ago})")
+
+
+#: Controller states that mean a night is running (the wearable is then load-bearing).
+_SESSION_STATES = ("induction", "maintenance", "wake_recovery", "wake_window")
+
+
+def _session_state(repo) -> tuple[str, bool]:
+    """``(state, in_session)`` from the daemon's runtime snapshot; ``("", False)`` if unreadable."""
     state = ""
     try:
         from app import bridge as _b
         state = str((_b.read_runtime_state(repo.conn) or {}).get("state") or "").lower()
     except Exception:
         pass
-    in_session = state in ("induction", "maintenance", "wake_recovery", "wake_window")
+    return state, state in _SESSION_STATES
+
+
+def _check_watch_hr(repo, s: dict | None, watch: dict) -> dict:
+    """``cardiac_sensor`` when the Apple Watch is the source (2026-12-13 the band was retired).
+
+    The Watch streams only inside its overnight session, so outside a night "not streaming" is
+    simply what it looks like -- never a fault, and nothing about a band or verity-setup applies.
+    Mid-session, no stream means the controller is steering blind, the same as with the band."""
+    title = "Heart-rate sensor (Apple Watch)"
+
+    def _c(status, detail, remedy=None, in_session=False):
+        c = _check("cardiac_sensor", title, status, detail, remedy)
+        c.update(source="apple_watch", in_session=in_session)
+        return c
+
+    age = (s or {}).get("age_seconds")
+    w_age = watch.get("age_s")
+    if watch.get("live") or (age is not None and age < 120):
+        last = min(a for a in (age, w_age) if a is not None)
+        return _c("ok", f"Apple Watch streaming (last sample {int(last)}s ago)")
+
+    known = [a for a in (age, w_age) if a is not None]
+    ago = f"last sample {int(min(known))}s ago" if known else "no sample yet"
+    state, in_session = _session_state(repo)
     if in_session and _other_hr_fresh(repo):
-        # Not blind: heart rate is arriving from another source (the Apple Watch over Wi-Fi).
-        # 2026-12-03 this check failed the whole system ("steering blind") through a night the
-        # watch delivered heart rate every minute.
-        return _check("cardiac_sensor", "Cardiac sensor (Verity)", "info",
-                      f"not in use tonight (last sample {ago}); heart rate is coming from "
-                      "another source", None)
+        return _c("info", f"Apple Watch not streaming ({ago}); heart rate is coming from "
+                  "another source", WATCH_STREAM_REMEDY, in_session=True)
     if in_session:
-        return _check("cardiac_sensor", "Cardiac sensor (Verity)", "fail",
-                      f"NOT STREAMING during an active {state} session (last sample {ago}) — "
-                      "the controller is steering blind: no stage, HR or movement",
-                      "power-cycle the Verity (hold the button until it re-advertises); it can "
-                      "stop advertising after a dropped connection even with charge remaining")
-    return _check("cardiac_sensor", "Cardiac sensor (Verity)", "info",
-                  f"not currently streaming (last sample {ago})", None)
+        return _c("fail",
+                  f"Apple Watch stream NOT RUNNING during an active {state} session ({ago}) — "
+                  "the controller is steering blind: no stage, HR or movement",
+                  WATCH_STREAM_REMEDY, in_session=True)
+    return _c("info", f"Apple Watch stream idle ({ago}) — expected outside a night; it starts "
+              "with tonight's session", None)
 
 
 #: A gap shorter than this is an ordinary day out of bed, not a fault.
@@ -2689,7 +2768,7 @@ def run_diagnostics(repo, run_dir: str | None = None) -> dict:
     add("recent_errors", "Recent daemon errors",
         lambda: _check_recent_errors(run_dir, now, daemon_hb_age))
     add("eight_sleep_creds", "Eight Sleep credentials", _check_eight_sleep_creds)
-    add("cardiac_sensor", "Cardiac sensor (Verity)", lambda: _check_cardiac_sensor(repo))
+    add("cardiac_sensor", "Cardiac sensor", lambda: _check_cardiac_sensor(repo))
     add("bed_temperature", "Bed temperature feedback",
         lambda: _check_bed_temperature(repo, extra))
     add("device_level_glitch", "Device level glitches",

@@ -181,3 +181,37 @@ def test_without_a_strap_a_missing_stream_points_at_the_watch_not_the_band(repo,
     assert r["verdict"] == "streaming_partial"
     assert "PPI" not in r["headline"] and "ACC" in r["headline"]
     assert "Watch" in r["remedy"] and "power-cycle" not in r["remedy"]
+
+
+# ------------------------------------------- 2026-12-15: the Watch idle by day is not "Not connected"
+def test_an_idle_watch_outside_a_night_is_idle_not_a_dead_band(repo, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    r = services.wearable_pipeline(repo)
+    assert r["verdict"] == "watch_idle" and r["source"] == "apple_watch"
+    assert "Not connected" not in r["headline"]
+    assert "band" not in (r["remedy"] or "").lower()
+    assert "Going to sleep" in r["remedy"]
+
+
+def test_a_silent_watch_during_a_session_still_warns_with_the_watch_remedy(repo, monkeypatch):
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    _decision(repo, state="maintenance", ago_s=10.0)
+    r = services.wearable_pipeline(repo)
+    assert r["verdict"] == "not_connected"
+    assert "Watch" in r["headline"]
+    assert "Going to sleep" in r["remedy"] and "power the band" not in r["remedy"]
+
+
+def test_a_watch_batch_inside_the_180s_live_window_counts_as_streaming(repo, monkeypatch):
+    """The Watch posts in batches; the pipeline uses the same live test as build_status."""
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    _cardiac(repo, 150); _acc(repo, 150)
+    r = services.wearable_pipeline(repo)
+    assert r["verdict"] == "streaming_full"
+
+
+def test_the_verity_setup_keeps_its_band_remedy(repo):
+    # autouse fixture: SLEEPCTL_VERITY=1, no Watch samples
+    r = services.wearable_pipeline(repo)
+    assert r["verdict"] == "not_connected" and r["source"] == "verity"
+    assert r["remedy"] == "power the band on and keep it within range of the box"

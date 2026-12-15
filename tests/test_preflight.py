@@ -183,3 +183,57 @@ def test_to_dict_round_trips_through_json(monkeypatch, repo):
     assert out["verdict"] == rep.verdict
     assert [d["id"] for d in out["degraded"]] == [d.id for d in rep.degraded]
     assert out["sources"] == rep.sources
+
+
+# ------------------------------------------------------------------ the Apple Watch as the wearable
+# 2026-12-15: the band was retired (SLEEPCTL_VERITY off) and the Watch became the heart-rate source.
+# A daytime preflight still said NO_GO, "Cardiac sensor (Verity)", "run scripts/verity-setup.ps1".
+def _watch_card(status, in_session, detail="Apple Watch stream idle (last sample 4340s ago)",
+                remedy=None):
+    c = _check("cardiac_sensor", status, title="Heart-rate sensor (Apple Watch)",
+               detail=detail, remedy=remedy)
+    c.update(source="apple_watch", in_session=in_session)
+    return c
+
+
+def _swap_card(card):
+    return [card if c["id"] == "cardiac_sensor" else c for c in _ALL_GREEN]
+
+
+def test_an_idle_watch_outside_a_night_is_a_note_not_a_no_go(monkeypatch, repo):
+    _with(monkeypatch, _swap_card(_watch_card("info", in_session=False)))
+    rep = evaluate(repo)
+    assert rep.verdict == "GO"
+    assert not any(i.id == "cardiac_sensor" for i in rep.blocking + rep.degraded)
+    note = next(n for n in rep.notes if n.id == "cardiac_sensor")
+    assert "Watch" in note.title and "Verity" not in note.title
+    assert "Going to sleep" in note.remedy and "verity" not in note.remedy.lower()
+    assert "Tonight" in note.detail
+
+
+def test_a_silent_watch_during_a_night_is_a_real_warning(monkeypatch, repo):
+    _with(monkeypatch, _swap_card(_watch_card(
+        "fail", in_session=True,
+        detail="Apple Watch stream NOT RUNNING during an active maintenance session",
+        remedy='start "Going to sleep" on the Watch')))
+    rep = evaluate(repo)
+    assert rep.verdict == "GO_DEGRADED"
+    item = next(d for d in rep.degraded if d.id == "cardiac_sensor")
+    assert "Watch" in item.title and "verity" not in (item.remedy or "").lower()
+    assert not rep.blocking
+
+
+def test_the_watch_never_gets_a_verity_remedy_even_without_one_of_its_own(monkeypatch, repo):
+    _with(monkeypatch, _swap_card(_watch_card("fail", in_session=True, remedy=None)))
+    item = next(d for d in evaluate(repo).degraded if d.id == "cardiac_sensor")
+    assert "Going to sleep" in item.remedy and "verity-setup" not in item.remedy
+
+
+def test_a_silent_verity_still_blocks_when_the_check_says_it_is_the_verity(monkeypatch, repo):
+    card = _check("cardiac_sensor", "info", detail="not currently streaming (last sample 900s ago)")
+    card.update(source="verity", in_session=False)
+    _with(monkeypatch, _swap_card(card))
+    rep = evaluate(repo)
+    assert rep.verdict == "NO_GO"
+    item = next(b for b in rep.blocking if b.id == "cardiac_sensor")
+    assert item.title == "Cardiac sensor (Verity)" and "verity-setup" in item.remedy

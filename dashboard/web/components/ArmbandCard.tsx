@@ -11,6 +11,8 @@ const TONE: Record<WearableVerdict, { ring: string; text: string; dot: string; l
   refusing:         { ring: 'border-danger/40 bg-danger/10',   text: 'text-danger',  dot: 'bg-danger',  label: 'Refusing connection' },
   absent:           { ring: 'border-danger/40 bg-danger/10',   text: 'text-danger',  dot: 'bg-danger',  label: 'Not connected' },
   not_connected:    { ring: 'border-danger/40 bg-danger/10',   text: 'text-danger',  dot: 'bg-danger',  label: 'Not connected' },
+  // The Apple Watch streams only inside its overnight session: idle by day is normal, not red.
+  watch_idle:       { ring: 'border-gray-600/30 bg-gray-700/20', text: 'text-gray-400', dot: 'bg-gray-600', label: 'Watch idle' },
   unknown:          { ring: 'border-gray-600/30 bg-gray-700/20', text: 'text-gray-400', dot: 'bg-gray-600', label: 'Unknown' },
 };
 

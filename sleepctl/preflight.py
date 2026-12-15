@@ -137,9 +137,48 @@ def _runtime_checks(repo) -> Optional[List[dict]]:
         return None
 
 
+#: What the user does to bring the Apple Watch's stream up (mirrors
+#: ``app.diagnostics.WATCH_STREAM_REMEDY``; kept here so a bare engine checkout has it too).
+WATCH_REMEDY = ("start \"Going to sleep\" on the Watch (or open the Home Base app, which starts "
+                "the Watch stream when a night is running); keep the Watch on your wrist")
+
+
+def _wearable_item(rep: PreflightReport, card: dict) -> None:
+    """Sort a not-ok ``cardiac_sensor`` check, by which wearable it is about.
+
+    The Verity (the check carries ``source: "verity"``, or no source at all -- an older battery)
+    keeps its original policy: silent means NO-GO, fix it with verity-setup. It streamed all day,
+    so a silent band in the evening really was a broken band.
+
+    The Apple Watch (``source: "apple_watch"``) streams ONLY inside its overnight session, so
+    outside a night "not streaming" is the expected state: a readiness note for tonight, never
+    blocking (2026-12-15: a daytime preflight said NO_GO and "run scripts/verity-setup.ps1" with
+    the band retired). Inside a night, a silent Watch is a real warning -- the controller runs on
+    its no-signal fallback -- so it degrades the verdict. Never a Verity remedy for the Watch."""
+    if card.get("source") != "apple_watch":
+        rep.blocking.append(PreflightItem(
+            "cardiac_sensor", "Cardiac sensor (Verity)", "blocking",
+            f"no wearable physiology — {card.get('detail')}",
+            card.get("remedy") or "run scripts/verity-setup.ps1"))
+        return
+    title = card.get("title") or "Heart-rate sensor (Apple Watch)"
+    remedy = card.get("remedy") or WATCH_REMEDY
+    if card.get("status") in ("fail", "warn"):
+        rep.degraded.append(PreflightItem(
+            "cardiac_sensor", title, "degraded",
+            f"no wearable physiology tonight — {card.get('detail')}", remedy))
+        return
+    detail = card.get("detail") or "the Apple Watch is not streaming"
+    if not card.get("in_session"):
+        detail = f"{detail}. Tonight: the Watch streams once its overnight session starts"
+    rep.notes.append(PreflightItem("cardiac_sensor", title, "note", detail, remedy))
+
+
 def evaluate(repo, want_sensor: bool = True, cfg=None, checks=None) -> PreflightReport:
-    """Build the go/no-go. ``want_sensor`` treats a silent Verity as blocking — the right default
-    when the whole point of tonight is a wearable-driven night; pass False for a Pod-only run.
+    """Build the go/no-go. ``want_sensor`` treats a silent wearable as disqualifying — the right
+    default when the whole point of tonight is a wearable-driven night; pass False for a Pod-only
+    run. How disqualifying depends on which wearable (see ``_wearable_item``): a silent Verity is
+    blocking; a silent Apple Watch is expected outside a night (a note) and degrades a running one.
 
     ``checks`` accepts an already-computed runtime battery. Callers that just ran diagnostics (the
     ``/diag`` endpoint, the health-snapshot publisher) pass theirs rather than paying for a second
@@ -197,10 +236,7 @@ def evaluate(repo, want_sensor: bool = True, cfg=None, checks=None) -> Preflight
         # the controller falls back to whatever the Pod reports — which may be nothing at all.
         card = by_id.get("cardiac_sensor")
         if want_sensor and card and card.get("status") != "ok":
-            rep.blocking.append(PreflightItem(
-                "cardiac_sensor", "Cardiac sensor (Verity)", "blocking",
-                f"no wearable physiology — {card.get('detail')}",
-                card.get("remedy") or "run scripts/verity-setup.ps1"))
+            _wearable_item(rep, card)
 
         cal = by_id.get("calibration")
         if cal and cal.get("status") != "ok":

@@ -2023,3 +2023,80 @@ def test_a_silent_verity_is_not_blind_while_the_watch_streams(monkeypatch):
     assert c["status"] == "info" and "another source" in c["detail"]
     conn.execute("DELETE FROM raw_samples")
     assert diagnostics._check_cardiac_sensor(repo)["status"] == "fail"
+
+
+# ------------------------------------------- 2026-12-15: the Watch is the source, not the band
+def _cardiac_db(watch_ago_s=None):
+    """In-memory tables the check reads: live_cardiac (both wearables) + the Watch's history."""
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE raw_samples (id INTEGER PRIMARY KEY, ts TEXT, heart_rate REAL)")
+    conn.execute("CREATE TABLE sensor_samples (ts TEXT, source TEXT)")
+    conn.execute("CREATE TABLE actigraphy (ts TEXT, source TEXT)")
+    if watch_ago_s is not None:
+        conn.execute("INSERT INTO sensor_samples VALUES (?, 'apple_watch')",
+                     ((datetime.now(timezone.utc) - timedelta(seconds=watch_ago_s)).isoformat(),))
+    return type("R", (), {"conn": conn})()
+
+
+def test_an_idle_watch_by_day_is_info_and_never_mentions_the_band(monkeypatch):
+    from app import bridge, diagnostics
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    monkeypatch.setattr(bridge, "read_cardiac_sample", lambda c: {"age_seconds": 4340.0})
+    monkeypatch.setattr(bridge, "read_runtime_state", lambda c, *a, **k: {"state": "idle"})
+    c = diagnostics._check_cardiac_sensor(_cardiac_db())
+    assert c["status"] == "info" and c["source"] == "apple_watch" and c["in_session"] is False
+    assert "Watch" in c["title"] and "Verity" not in c["title"]
+    assert "verity" not in (c["detail"] + str(c["remedy"])).lower()
+
+
+def test_a_silent_watch_mid_night_fails_with_the_watch_remedy(monkeypatch):
+    from app import bridge, diagnostics
+    monkeypatch.delenv("SLEEPCTL_VERITY", raising=False)
+    monkeypatch.setattr(bridge, "read_cardiac_sample", lambda c: None)
+    monkeypatch.setattr(bridge, "read_runtime_state", lambda c, *a, **k: {"state": "maintenance"})
+    c = diagnostics._check_cardiac_sensor(_cardiac_db())
+    assert c["status"] == "fail" and c["in_session"] is True
+    assert "Going to sleep" in c["remedy"] and "power-cycle" not in c["remedy"]
+
+
+def test_the_watch_is_live_by_the_same_180s_test_the_phone_uses(monkeypatch):
+    """A Watch batch 150 s old is live for build_status' watch_stream; the check must agree."""
+    from app import bridge, diagnostics
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    monkeypatch.setattr(bridge, "read_cardiac_sample", lambda c: {"age_seconds": 150.0})
+    monkeypatch.setattr(bridge, "read_runtime_state", lambda c, *a, **k: {"state": "maintenance"})
+    assert diagnostics._check_cardiac_sensor(_cardiac_db(watch_ago_s=150))["status"] == "ok"
+
+
+def test_recent_watch_samples_make_it_the_source_even_with_the_strap_on(monkeypatch):
+    from app import diagnostics
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
+    assert diagnostics.wearable_source(_cardiac_db())["source"] == "verity"
+    assert diagnostics.wearable_source(_cardiac_db(watch_ago_s=600))["source"] == "apple_watch"
+
+
+def test_a_verity_setup_keeps_its_band_wording(monkeypatch):
+    from app import bridge, diagnostics
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
+    monkeypatch.setattr(bridge, "read_cardiac_sample", lambda c: {"age_seconds": 900.0})
+    monkeypatch.setattr(bridge, "read_runtime_state", lambda c, *a, **k: {"state": "maintenance"})
+    c = diagnostics._check_cardiac_sensor(_cardiac_db())
+    assert c["title"] == "Cardiac sensor (Verity)" and c["source"] == "verity"
+    assert c["status"] == "fail" and "Verity" in c["remedy"]
+
+
+def test_daytime_preflight_with_only_the_watch_is_not_a_no_go_for_the_wearable(monkeypatch):
+    """The reported symptom end to end: battery check -> preflight policy, band switched off."""
+    from app import bridge, diagnostics
+    from sleepctl.preflight import evaluate
+    monkeypatch.setenv("SLEEPCTL_VERITY", "0")
+    monkeypatch.setattr(bridge, "read_cardiac_sample", lambda c: {"age_seconds": 4340.0})
+    monkeypatch.setattr(bridge, "read_runtime_state", lambda c, *a, **k: {"state": "idle"})
+    repo = _cardiac_db()
+    rep = evaluate(repo, checks=[diagnostics._check_cardiac_sensor(repo)])
+    assert not any(b.id == "cardiac_sensor" for b in rep.blocking + rep.degraded)
+    note = next(n for n in rep.notes if n.id == "cardiac_sensor")
+    assert "verity" not in (note.title + note.detail + (note.remedy or "")).lower()

@@ -1625,7 +1625,7 @@ export const diagnosticsApi = {
 // ---- wearable pipeline: connected / streaming / consumed, as three separate facts -----------
 export type WearableVerdict =
   | 'streaming_full' | 'streaming_partial' | 'streaming_unused'
-  | 'connected_silent' | 'refusing' | 'absent' | 'not_connected' | 'unknown';
+  | 'connected_silent' | 'refusing' | 'absent' | 'not_connected' | 'watch_idle' | 'unknown';
 
 export interface WearablePipeline {
   verdict: WearableVerdict;

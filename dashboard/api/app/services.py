@@ -282,6 +282,11 @@ def _checkin_insights(payload: dict, night, psi: dict) -> list:
 
 
 # ----------------------------------------------------------------------- status
+#: The Watch's stream is "live" when it sent anything (heart rate or movement) this recently. One
+#: number for the phone/Watch (``build_status``), the diagnostics and the wearable pipeline.
+WATCH_LIVE_S = 180.0
+
+
 def _watch_stream(repo) -> dict:
     """Is the Apple Watch's overnight stream arriving (POST /watch/ingest)? The phone and the
     Watch read this: a night running without it makes them start the Watch's stream (a night
@@ -297,7 +302,7 @@ def _watch_stream(repo) -> dict:
         if not ts:
             return {"live": False, "age_s": None}
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(ts))).total_seconds()
-        return {"live": age < 180, "age_s": round(age)}
+        return {"live": age < WATCH_LIVE_S, "age_s": round(age)}
     except Exception:
         return {"live": False, "age_s": None}
 
@@ -2423,10 +2428,26 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
         except Exception:
             shape = detail = None
 
+    # ---- which wearable ---------------------------------------------------------------------
+    # The Apple Watch (strap switched off, or the Watch sent something in the last hour) streams
+    # in batches, so it is judged by the same < WATCH_LIVE_S test the phone and the Watch use,
+    # and none of the band's link/charger/advertising verdicts or remedies apply to it.
+    try:
+        from app.diagnostics import wearable_source
+        source = wearable_source(repo)["source"]
+    except Exception:
+        source = "verity"
+    watch = source == "apple_watch"
+    fresh_s = WATCH_LIVE_S if watch else _PIPE_FRESH_S
+    # ...unless a band forwarder is reporting its link right now (on its charger, off the arm):
+    # then it is in use after all and its own verdicts say more than "Watch idle".
+    band_reporting = (str(link.get("source") or "") not in ("", "apple_watch")
+                      and link_age is not None and link_age < 1200)
+
     # ---- hr -------------------------------------------------------------------------------
     card = bridge.read_cardiac_sample(repo.conn) or {}
     hr_age = card.get("age_seconds")
-    hr_ok = hr_age is not None and hr_age < _PIPE_FRESH_S
+    hr_ok = hr_age is not None and hr_age < fresh_s
 
     # ---- ppi / rr -------------------------------------------------------------------------
     rr_age = None
@@ -2445,7 +2466,7 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
     # ---- acc ------------------------------------------------------------------------------
     acti = bridge.read_actigraphy_sample(repo.conn) or {}
     acc_age = acti.get("age_seconds")
-    acc_ok = acc_age is not None and acc_age < _PIPE_FRESH_S
+    acc_ok = acc_age is not None and acc_age < fresh_s
 
     # ---- battery --------------------------------------------------------------------------
     batt = wearable_battery(repo) or {}
@@ -2547,11 +2568,11 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
         strap = strap_enabled()
     except Exception:
         strap = True
-    expected = ("HR", "PPI", "ACC") if strap else ("HR", "ACC")
+    expected = ("HR", "PPI", "ACC") if (strap and not watch) else ("HR", "ACC")
     if hr_ok or rr_ok or acc_ok:
         if all(n in streams for n in expected):
             verdict, headline = "streaming_full", (
-                "Streaming heart rate, intervals and movement" if strap
+                "Streaming heart rate, intervals and movement" if (strap and not watch)
                 else "Streaming heart rate and movement from the Watch")
         else:
             missing = [n for n in expected if n not in streams]
@@ -2560,6 +2581,13 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
         bad = [c for c in used["checks"] if not c["ok"]]
         if bad:
             verdict, headline = "streaming_unused", bad[0]["detail"]
+    elif watch and not band_reporting:
+        # The Watch streams only inside its overnight session. Outside a night that is the
+        # normal state, not "Not connected"; inside one, the controller is steering blind.
+        if ticking and in_session:
+            verdict, headline = "not_connected", "The Watch is not streaming during tonight's session"
+        else:
+            verdict, headline = "watch_idle", "Watch idle -- its stream starts with tonight's session"
     elif link.get("state") in ("charging", "off_arm") and link_age is not None and link_age < 1200:
         verdict = "off_arm"
         headline = ("Band on its charger" if link.get("state") == "charging"
@@ -2588,13 +2616,21 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
                     "close the Polar phone app (or turn the phone's Bluetooth off) until it "
                     "streams"),
     }.get(verdict)
-    if not strap and verdict == "streaming_partial":
-        remedy = ("check the Watch is on your wrist and its overnight session is running "
-                  "(\"Going to sleep\" on the Watch or the phone)")
+    if watch or not strap:
+        if verdict == "streaming_partial":
+            remedy = ("check the Watch is on your wrist and its overnight session is running "
+                      "(\"Going to sleep\" on the Watch or the phone)")
+        elif verdict == "not_connected":
+            from app.diagnostics import WATCH_STREAM_REMEDY
+            remedy = WATCH_STREAM_REMEDY
+        elif verdict == "watch_idle":
+            remedy = ("nothing to do now; at bedtime start \"Going to sleep\" on the Watch, or "
+                      "the Home Base app starts the Watch stream when the night begins")
 
     return {
         "verdict": verdict, "headline": headline, "remedy": remedy,
         "strap": strap,
+        "source": source,
         "streams": streams,
         "link": {"state": link.get("state"), "streams": link.get("streams") or [],
                  "age_s": None if link_age is None else round(link_age, 1),
