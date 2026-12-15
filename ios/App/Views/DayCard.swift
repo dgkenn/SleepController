@@ -9,7 +9,7 @@ struct DayCard: View {
 
     var body: some View {
         let _ = PerfProbe.render("DayCard")
-        TimelineView(.periodic(from: .now, by: 60)) { tl in
+        Ticking { tl in
             let t = model.today
             let phase = DayContext.phase(now: tl.date, sessionRunning: model.status?.isSessionRunning ?? false,
                                          today: t)

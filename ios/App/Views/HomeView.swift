@@ -9,7 +9,7 @@ struct HomeView: View {
     var body: some View {
         let _ = PerfProbe.render("HomeView")
         NavigationStack {
-            TimelineView(.periodic(from: .now, by: 60)) { tl in
+            Ticking { tl in
                 let phase = DayContext.phase(now: tl.date,
                                              sessionRunning: model.status?.isSessionRunning ?? false,
                                              today: model.today)
@@ -226,7 +226,7 @@ struct MorningLightCard: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let _ = PerfProbe.render("MorningLightCard")
-        TimelineView(.periodic(from: .now, by: 60)) { tl in
+        Ticking { tl in
             if AlarmWindow.morningLightOn(wokeAt: model.wokeAt, now: tl.date),
                model.lightsOffAt.map({ $0 < (model.wokeAt ?? .distantPast) }) ?? true {
                 Card {
@@ -343,7 +343,7 @@ struct HoldLine: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let _ = PerfProbe.render("HoldLine")
-        TimelineView(.periodic(from: .now, by: 30)) { tl in
+        Ticking { tl in
             if (model.status?.mode ?? "auto") == "auto", let until = model.holdUntil, until > tl.date {
                 Label("Your setting holds until \(until.formatted(date: .omitted, time: .shortened)), then Autopilot takes over (and learns from it).",
                       systemImage: "hand.raised.fill")

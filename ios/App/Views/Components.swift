@@ -71,3 +71,15 @@ enum Fmt {
         return d.formatted(date: .omitted, time: .shortened)
     }
 }
+
+/// What a TimelineView gave its content (`tl.date`), from the app model's 15-s clock instead.
+struct Tick { let date: Date }
+
+/// Content that follows the clock (AppModel.clock, moved every 15 s while the app is open).
+/// Not a TimelineView: those held the main thread inside SwiftUI's update for seconds at a time.
+struct Ticking<Content: View>: View {
+    @Environment(AppModel.self) private var model
+    private let content: (Tick) -> Content
+    init(@ViewBuilder content: @escaping (Tick) -> Content) { self.content = content }
+    var body: some View { content(Tick(date: model.clock)) }
+}

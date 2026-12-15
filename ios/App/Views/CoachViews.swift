@@ -12,7 +12,7 @@ struct ConnectionPill: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let _ = PerfProbe.render("ConnectionPill")
-        TimelineView(.periodic(from: .now, by: 15)) { tl in
+        Ticking { tl in
             let info = state
             let text = info.text
             let color = info.color
@@ -414,7 +414,7 @@ struct AlarmCard: View {
                         Text("smart window \(win) min").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                TimelineView(.periodic(from: .now, by: 60)) { tl in
+                Ticking { tl in
                     if let m = SleepWindow.opportunityMin(alarm: s?.wakeDate(now: tl.date), now: tl.date) {
                         let enough = m >= 7 * 60 + 30
                         Label(s?.isSessionRunning ?? false

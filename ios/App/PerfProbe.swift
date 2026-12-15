@@ -94,10 +94,10 @@ enum PerfProbe {
             let image = info.dli_fname.map { URL(fileURLWithPath: String(cString: $0)).lastPathComponent } ?? "?"
             let sym = info.dli_sname.map { demangle(String(cString: $0)) } ?? "?"
             if sym.contains("_sigtramp") || sym.contains("PerfProbe") { continue }
-            let line = "\(image): \(sym.prefix(160))"
+            let line = "\(image): \(sym.prefix(90))"
             if firstApp == nil, image == app || image.hasSuffix(".debug.dylib") { firstApp = line }
             lines.append(line)
-            if lines.count > 28 { break }
+            if lines.count > 14 { break }
         }
         lock.lock()
         stacks.append(lines)

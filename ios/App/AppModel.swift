@@ -59,6 +59,13 @@ final class AppModel {
 
     private let api = APIClient.shared
     private var pollTask: Task<Void, Never>?
+    private var clockTask: Task<Void, Never>?
+
+    /// The screens' clock ("8 h until your alarm", "updated 1 min ago", the day's phase), moved
+    /// every 15 s while the app is open. It replaced SwiftUI TimelineViews, which the simulator
+    /// caught holding the main thread for up to 15 s at a time inside SwiftUI's own update
+    /// (2026-12-15): every tap waited behind them.
+    var clock = Date()
 
     func startPolling() {
         pollTask?.cancel()
@@ -68,11 +75,21 @@ final class AppModel {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
+        clock = Date()
+        clockTask?.cancel()
+        clockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                self?.clock = Date()
+            }
+        }
     }
 
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        clockTask?.cancel()
+        clockTask = nil
     }
 
     /// Bumped by every refresh; a reply that comes back after a newer refresh started is dropped
