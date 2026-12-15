@@ -106,7 +106,7 @@ struct WatchNightScreen: View {
             if !dimmed {
                 Group {
                     if pending != 0 {
-                        Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
+                        Text(pending > 0 ? "hotter \(pending)" : "colder \(-pending)")
                     } else if let n = model.dialNote {
                         Text(n)
                     } else if let w = s?.wake?.wakeTime {
@@ -117,9 +117,9 @@ struct WatchNightScreen: View {
                 }
                 .font(.caption2).foregroundStyle(Self.dimInk)
                 HStack(spacing: 6) {
-                    nightButton("Too hot", "thermometer.high") { step(-1) }
+                    nightButton("Colder", "arrow.down", WatchTemp.colder) { step(-1) }
                         .accessibilityIdentifier("watch.night.hot")
-                    nightButton("Too cold", "thermometer.low") { step(1) }
+                    nightButton("Hotter", "arrow.up", WatchTemp.hotter) { step(1) }
                         .accessibilityIdentifier("watch.night.cold")
                 }
                 .disabled(!canChange)
@@ -166,20 +166,21 @@ struct WatchNightScreen: View {
         }
     }
 
-    private func nightButton(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+    private func nightButton(_ title: String, _ icon: String, _ color: Color,
+                             _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
-                Image(systemName: icon).font(.title3)
+                Image(systemName: icon).font(.title3.weight(.bold))
                 Text(title).font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(Self.ink)
+            .foregroundStyle(.white)
             .frame(maxWidth: .infinity, minHeight: 56)
         }
-        .tint(Self.fill)
+        .tint(color)
+        .accessibilityLabel(title)
     }
 
-    /// Each click goes through the model's batcher, which keeps the batch inside what the bed
-    /// accepts (more than ~7 °F in 30 s is ignored by the box as accidental touches).
+    /// Each click goes through the model's batcher: quick clicks are sent as one change.
     private func step(_ d: Int, haptic: Bool = true) {
         let unit = d > 0 ? 1 : -1
         for _ in 0..<abs(d) {

@@ -17,20 +17,15 @@ final class SleepMathTests: XCTestCase {
         XCTAssertEqual(b.pending, 0)
     }
 
-    func testAStepThatWouldCrossTheBoxGuardIsRefusedNotDropped() {
+    func testManyQuickStepsAreAllTakenNoRateLimit() {
         var b = TapBatcher()
-        // around 71 °F a step is ~2.2 °F: three fit in the box's 7 °F / 30 s, a fourth doesn't
-        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
-        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
-        XCTAssertTrue(b.add(1, fromLevel: -44, now: t0))
-        XCTAssertFalse(b.add(1, fromLevel: -44, now: t0))
-        XCTAssertEqual(b.pending, 3)
+        // a deliberate change is never limited: six quick steps, then six more at once
+        for _ in 0..<6 { XCTAssertTrue(b.add(1, fromLevel: -44, now: t0)) }
+        XCTAssertEqual(b.pending, 6)
         _ = b.take(fromLevel: -44, now: t0)
-        XCTAssertFalse(b.add(1, fromLevel: -14, now: t0.addingTimeInterval(5)))
-        XCTAssertGreaterThan(b.waitS(now: t0.addingTimeInterval(5)), 0)
-        // a minute later the window is clear again
-        XCTAssertTrue(b.add(1, fromLevel: -14, now: t0.addingTimeInterval(61)))
-        XCTAssertEqual(b.waitS(now: t0.addingTimeInterval(61)), 0)
+        for _ in 0..<6 { XCTAssertTrue(b.add(1, fromLevel: 16, now: t0.addingTimeInterval(2))) }
+        XCTAssertEqual(b.pending, 6)
+        XCTAssertEqual(b.waitS(now: t0.addingTimeInterval(2)), 0)
     }
 
     func testOppositeTapsCancel() {

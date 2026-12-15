@@ -101,15 +101,20 @@ struct WatchDial: View {
         let pending = model.batch.pending
         VStack(spacing: 4) {
             HStack {
-                Button { step(-1) } label: { Image(systemName: "minus") }
-                    .tint(.cyan)
+                Button { step(-1) } label: {
+                    VStack(spacing: 0) {
+                        Image(systemName: "arrow.down").font(.body.weight(.bold))
+                        Text("Colder").font(.system(size: 9, weight: .semibold))
+                    }
+                }
+                    .tint(WatchTemp.colder)
                     .disabled(!canChange)
-                    .accessibilityLabel("Cooler")
+                    .accessibilityLabel("Colder")
                     .accessibilityIdentifier("watch.dial.minus")
                 Text(on ? dialText(model.shownLevel) : "Off")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(pending == 0 ? Color.white : (pending > 0 ? .orange : .cyan))
+                    .foregroundStyle(pending == 0 ? Color.white : (pending > 0 ? WatchTemp.hotter : WatchTemp.colder))
                     .frame(minWidth: 70)
                     .focusable(canChange)
                     .focused($focused)
@@ -121,16 +126,21 @@ struct WatchDial: View {
                     }
                     .overlay(RoundedRectangle(cornerRadius: 8)
                         .stroke(focused ? Color.green : Color.clear, lineWidth: 1.5))
-                Button { step(1) } label: { Image(systemName: "plus") }
-                    .tint(.orange)
+                Button { step(1) } label: {
+                    VStack(spacing: 0) {
+                        Image(systemName: "arrow.up").font(.body.weight(.bold))
+                        Text("Hotter").font(.system(size: 9, weight: .semibold))
+                    }
+                }
+                    .tint(WatchTemp.hotter)
                     .disabled(!canChange)
-                    .accessibilityLabel("Warmer")
+                    .accessibilityLabel("Hotter")
                     .accessibilityIdentifier("watch.dial.plus")
             }
             if let n = model.dialNote {
                 Text(n).font(.caption2).foregroundStyle(.orange)
             } else if pending != 0 {
-                Text(pending > 0 ? "warmer \(pending)" : "cooler \(-pending)")
+                Text(pending > 0 ? "hotter \(pending)" : "colder \(-pending)")
                     .font(.caption2).foregroundStyle(.secondary)
             } else if canChange && !focused {
                 Text("Tap the number, then turn the Crown").font(.system(size: 10)).foregroundStyle(.secondary)
@@ -328,4 +338,10 @@ enum WatchMood {
             // not allowed or not available: the phone's Today tab can log it instead
         }
     }
+}
+
+/// The temperature buttons on the Watch: Colder blue, Hotter red, at every hour.
+enum WatchTemp {
+    static let colder = Color(red: 0.16, green: 0.48, blue: 1.0)
+    static let hotter = Color(red: 1.0, green: 0.23, blue: 0.19)
 }

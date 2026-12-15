@@ -201,8 +201,8 @@ enum Catalog {
 
     /// Apple Watch.
     static let watch: [String: Intent] = [
-        "watch.dial.plus": Intent(does: "One dial step warmer (also the Digital Crown)", calls: [nudge]),
-        "watch.dial.minus": Intent(does: "One dial step cooler (also the Digital Crown)", calls: [nudge]),
+        "watch.dial.plus": Intent(does: "Hotter: one dial step warmer (also the Digital Crown)", calls: [nudge]),
+        "watch.dial.minus": Intent(does: "Colder: one dial step cooler (also the Digital Crown)", calls: [nudge]),
         "watch.sleep": Intent(does: "Going to sleep: overnight heart rate + movement stream, bedtime curve",
                               calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
                               last: true),
@@ -228,9 +228,9 @@ enum Catalog {
                                  calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")], last: true),
         "watch.alarm.lightsOff": Intent(does: "Wake lights and lamp off",
                                         calls: [Call(method: "POST", path: "/wake/light", command: "light_off")]),
-        "watch.night.hot": Intent(does: "Too hot: one step cooler, held an hour, counted as a too-warm awakening",
+        "watch.night.hot": Intent(does: "Colder: one step cooler, held an hour, counted as a too-warm awakening",
                                   calls: [nudge]),
-        "watch.night.cold": Intent(does: "Too cold: one step warmer, held an hour, counted as a too-cold awakening",
+        "watch.night.cold": Intent(does: "Hotter: one step warmer, held an hour, counted as a too-cold awakening",
                                    calls: [nudge]),
         "watch.night.awake": Intent(does: "Asks why you're awake (the night goes on)", opens: "watch.why.noise"),
         "watch.night.breathe": Intent(does: "Opens slow breathing", opens: "Breathe"),

@@ -131,13 +131,15 @@ struct OfflineCard: View {
         }
         HStack(spacing: 10) {
             Button { Task { await eight.step(-1) } } label: {
-                Image(systemName: "minus").frame(maxWidth: .infinity, minHeight: 48)
+                Label("Colder", systemImage: "arrow.down").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 48)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent).tint(Theme.colder)
             Button { Task { await eight.step(1) } } label: {
-                Image(systemName: "plus").frame(maxWidth: .infinity, minHeight: 48)
+                Label("Hotter", systemImage: "arrow.up").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 48)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent).tint(Theme.hotter)
             Button(role: .destructive) { Task { await eight.off() } } label: {
                 Text("Off").frame(maxWidth: .infinity, minHeight: 48)
             }
@@ -285,8 +287,8 @@ struct DialCard: View {
                 model.tapDial(dir == .increment ? 1 : -1)
             }
             HStack(spacing: 14) {
-                DialButton(symbol: "minus", enabled: canChange, tint: Theme.cool) { model.tapDial(-1) }
-                DialButton(symbol: "plus", enabled: canChange, tint: Theme.warm) { model.tapDial(1) }
+                DialButton(symbol: "minus", enabled: canChange) { model.tapDial(-1) }
+                DialButton(symbol: "plus", enabled: canChange) { model.tapDial(1) }
             }
             .sensoryFeedback(.selection, trigger: pending)
             .sensoryFeedback(.error, trigger: model.dialRefusals)
@@ -396,23 +398,26 @@ struct ThermalArc: View {
     }
 }
 
+/// Colder (blue, down arrow) / Hotter (red, up arrow). `symbol` "minus"/"plus" only names the
+/// button for the UI tests (dial.minus / dial.plus).
 struct DialButton: View {
     let symbol: String
     let enabled: Bool
-    var tint: Color = .white
     let action: () -> Void
     var body: some View {
+        let hotter = symbol == "plus"
+        let tint = hotter ? Theme.hotter : Theme.colder
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.title.weight(.semibold))
-                .foregroundStyle(tint)
+            Label(hotter ? "Hotter" : "Colder", systemImage: hotter ? "arrow.up" : "arrow.down")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, minHeight: 60)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 18))
+                .background(tint, in: RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-        .accessibilityLabel(symbol == "plus" ? "Warmer" : "Cooler")
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityLabel(hotter ? "Hotter" : "Colder")
         .accessibilityIdentifier("dial.\(symbol)")
     }
 }

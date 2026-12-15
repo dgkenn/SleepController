@@ -86,10 +86,10 @@ struct SleepCtlWatchShortcuts: AppShortcutsProvider {
                     shortTitle: "Bed button", systemImageName: "bed.double.circle.fill")
         AppShortcut(intent: WatchWarmerIntent(),
                     phrases: ["\(.applicationName) warmer", "Make \(.applicationName) warmer"],
-                    shortTitle: "Bed warmer", systemImageName: "thermometer.high")
+                    shortTitle: "Bed hotter", systemImageName: "arrow.up")
         AppShortcut(intent: WatchCoolerIntent(),
                     phrases: ["\(.applicationName) cooler", "Make \(.applicationName) cooler"],
-                    shortTitle: "Bed cooler", systemImageName: "thermometer.low")
+                    shortTitle: "Bed colder", systemImageName: "arrow.down")
         AppShortcut(intent: WatchSnoozeIntent(),
                     phrases: ["Snooze \(.applicationName)", "\(.applicationName) snooze"],
                     shortTitle: "Snooze", systemImageName: "zzz")

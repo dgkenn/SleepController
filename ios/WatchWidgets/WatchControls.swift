@@ -11,10 +11,11 @@ struct WatchWarmerControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.dgkenn.homebase.watch.control.warmer") {
             ControlWidgetButton(action: WatchWarmerIntent()) {
-                Label("Too cold", systemImage: "thermometer.low")
+                Label("Hotter", systemImage: "arrow.up")
             }
+            .tint(.red)
         }
-        .displayName("Bed warmer")
+        .displayName("Bed hotter")
         .description("One step warmer, held for an hour.")
     }
 }
@@ -24,10 +25,11 @@ struct WatchCoolerControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.dgkenn.homebase.watch.control.cooler") {
             ControlWidgetButton(action: WatchCoolerIntent()) {
-                Label("Too hot", systemImage: "thermometer.high")
+                Label("Colder", systemImage: "arrow.down")
             }
+            .tint(.blue)
         }
-        .displayName("Bed cooler")
+        .displayName("Bed colder")
         .description("One step cooler, held for an hour.")
     }
 }

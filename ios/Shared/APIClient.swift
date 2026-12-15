@@ -125,7 +125,7 @@ public final class APIClient: @unchecked Sendable {
     public func dialStep(_ steps: Int, fromLevel level: Double) async throws {
         let delta = Dial.stepDeltaF(fromLevel: level, steps: steps)
         guard abs(delta) > 0.01 else { return }
-        try await nudge(deltaF: max(-20, min(20, delta)))
+        try await nudge(deltaF: max(-60, min(60, delta)))
     }
 
     public func setMode(_ mode: String) async throws {

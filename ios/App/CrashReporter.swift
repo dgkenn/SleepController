@@ -33,9 +33,11 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, @unchecked Senda
 
     func start() {
         MXMetricManager.shared.add(self)
-        // reports delivered while the app was not running
-        ingest(MXMetricManager.shared.pastDiagnosticPayloads)
-        Task { await self.upload() }
+        // reports delivered while the app was not running; read off the main thread
+        Task.detached(priority: .utility) {
+            self.ingest(MXMetricManager.shared.pastDiagnosticPayloads)
+            await self.upload()
+        }
     }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {

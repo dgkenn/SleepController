@@ -1385,11 +1385,15 @@ class LiveDashboardDaemon:
         else:
             base_f = float(self.last_target_f if self.last_target_f is not None
                            else cs.NUDGE_FALLBACK_F)
-        # Phantom touches: 2026-12-05 01:25 a phone with the dashboard open sent seven "+"
+        # Phantom touches: 2026-12-05 01:25 a phone with the WEB dashboard open sent seven "+"
         # in 12 s as the user lay down (they touched nothing); the bed was held at 99 F for an
-        # hour. A burst is limited to APP_NUDGE_BURST_MAX_F of change per APP_NUDGE_BURST_S;
-        # taps beyond it are ignored (a real second burst a minute later still works).
-        if kind == "nudge_temp":
+        # hour. From the web dashboard only, a burst is limited to APP_NUDGE_BURST_MAX_F of
+        # change per APP_NUDGE_BURST_S and held at most a few degrees over the warm edge.
+        # The iPhone app and the Watch are exact (2026-12-15: their batched taps -- three
+        # steps in one request -- were dropped whole by the burst limit, and warm choices were
+        # capped): a deliberate change there is never limited beyond the bed's own range.
+        guarded = str(p.get("source") or "") == "web"
+        if kind == "nudge_temp" and guarded:
             mono = time.monotonic()
             delta = abs(float(p.get("delta_f", 0) or 0.0))
             recent = [(t0, d0) for t0, d0 in getattr(self, "_app_nudge_log", [])
@@ -1409,15 +1413,14 @@ class LiveDashboardDaemon:
             self._app_nudge_log = recent + [(mono, delta)]
         target = (cs.clamp_temp(p.get("target_f")) if kind == "set_temp"
                   else cs.clamp_temp(base_f + float(p.get("delta_f", 0))))
-        # ...and a change from the app during a night is held at most a few degrees above the
-        # warm edge of your comfort range (never above APP_NIGHT_MAX_F): Manual mode is the way
-        # to run the bed hotter on purpose.
+        # ...and (web dashboard only) held at most a few degrees above the warm edge of your
+        # comfort range, never above APP_NIGHT_MAX_F.
         band = getattr(ctl, "comfort_profile", None) or {}
         warm = band.get("warm_edge_f")
         cap = min(self.APP_NIGHT_MAX_F,
                   (float(warm) if warm is not None else float(ctl.thermal.profile.neutral_f) + 3.0)
                   + self.APP_NIGHT_OVER_WARM_F)
-        if target > cap:
+        if guarded and target > cap:
             self._log(f"app temperature change capped at {cap:.1f}F (asked {target:.1f}F); "
                       "use Manual to run the bed hotter")
             target = cap

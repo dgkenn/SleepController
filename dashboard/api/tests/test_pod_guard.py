@@ -486,8 +486,9 @@ def test_in_manual_a_hand_on_the_pod_becomes_the_manual_temperature():
     assert abs(d.manual_target_f - level_to_fahrenheit(30)) < 0.11
 
 
-def test_a_burst_of_accidental_app_taps_is_limited_and_capped():
-    """2026-12-05 01:25: seven "+" from a phone in 12 s held the bed at 99 F for an hour."""
+def test_a_burst_of_accidental_web_taps_is_limited_and_capped():
+    """2026-12-05 01:25: seven "+" from a phone's web dashboard in 12 s held the bed at 99 F
+    for an hour. The guard stays for the web dashboard."""
     d, repo, writes = _armed(commanded=-9, ago_s=600)
     _in_session(d)
     d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "cool_edge_f": 74.5,
@@ -495,7 +496,7 @@ def test_a_burst_of_accidental_app_taps_is_limited_and_capped():
     d.last_target_f = 78.5
     d._app_nudge_log = []
     for _ in range(7):
-        _run(d._app_override({"delta_f": 3.2}, "nudge_temp"))
+        _run(d._app_override({"delta_f": 3.2, "source": "web"}, "nudge_temp"))
     from sleepctl.controller.calibration import level_to_fahrenheit
     held_f = d._user_override.get("target_f")
     assert held_f is not None and held_f <= 78.5 + d.APP_NUDGE_BURST_MAX_F + 0.01
@@ -506,12 +507,39 @@ def test_a_burst_of_accidental_app_taps_is_limited_and_capped():
     assert (d.cycle.controller.session_floor_f or 0) <= 81.0 + 1e-9
 
 
-def test_a_deliberate_set_temp_is_still_capped_at_night_in_auto():
+def test_a_web_set_temp_is_still_capped_at_night_in_auto():
+    d, repo, writes = _armed(commanded=-19, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "warm_edge_f": 81.0}
+    _run(d._app_override({"target_f": 104.0, "source": "web"}, "set_temp"))
+    assert d._user_override["target_f"] == 85.0
+
+
+# ------------------------------------------- 2026-12-15: the app's manual changes are exact
+def test_batched_app_taps_are_applied_whole_not_dropped():
+    """The app sends three quick taps as one +9.6 F request; the burst limit (7 F) used to
+    drop it whole. From the app or the Watch it is applied exactly."""
+    d, repo, writes = _armed(commanded=-9, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "cool_edge_f": 74.5,
+                                          "warm_edge_f": 81.0}
+    d.last_target_f = 78.5
+    d._app_nudge_log = []
+    _run(d._app_override({"delta_f": 9.6}, "nudge_temp"))
+    assert abs(d._user_override["target_f"] - 88.1) < 0.01
+    _run(d._app_override({"delta_f": 9.6}, "nudge_temp"))         # and again at once
+    assert abs(d._user_override["target_f"] - 97.7) < 0.01
+    assert len(writes) == 2
+
+
+def test_a_warm_choice_from_the_app_is_not_capped():
     d, repo, writes = _armed(commanded=-19, ago_s=600)
     _in_session(d)
     d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "warm_edge_f": 81.0}
     _run(d._app_override({"target_f": 104.0}, "set_temp"))
-    assert d._user_override["target_f"] == 85.0
+    assert d._user_override["target_f"] == 104.0
+    _run(d._app_override({"target_f": 120.0}, "set_temp"))         # the bed's own range still
+    assert d._user_override["target_f"] == 110.0
 
 
 # ------------------------------------------- 2026-12-06: max cold from outside our app

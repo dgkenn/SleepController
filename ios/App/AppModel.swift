@@ -261,7 +261,7 @@ final class AppModel {
         sending = true
         defer { sending = false }
         do {
-            try await api.nudge(deltaF: max(-20, min(20, deltaF)))
+            try await api.nudge(deltaF: max(-60, min(60, deltaF)))
             error = nil
             if (status?.mode ?? "auto") == "auto" {
                 let until = SleepWindow.holdUntil(changedAt: Date())

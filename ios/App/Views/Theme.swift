@@ -11,6 +11,9 @@ enum Theme {
     static let cool = Color(red: 0.27, green: 0.80, blue: 0.86)
     static let mid = Color(red: 0.55, green: 0.55, blue: 1.0)
     static let warm = Color(red: 1.0, green: 0.55, blue: 0.45)
+    /// The temperature buttons, the same everywhere and at every hour: Colder blue, Hotter red.
+    static let colder = Color(red: 0.16, green: 0.48, blue: 1.0)
+    static let hotter = Color(red: 1.0, green: 0.23, blue: 0.19)
     static let good = Color(red: 0.40, green: 0.86, blue: 0.55)
 
     /// The sky behind every screen.

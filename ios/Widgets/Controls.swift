@@ -49,10 +49,11 @@ struct WarmerControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.dgkenn.sleepctl.control.warmer") {
             ControlWidgetButton(action: DialStepIntent(steps: 1)) {
-                Label("Bed warmer", systemImage: "plus.circle")
+                Label("Hotter", systemImage: "arrow.up")
             }
+            .tint(.red)
         }
-        .displayName("Bed warmer")
+        .displayName("Bed hotter")
         .description("One dial step warmer.")
     }
 }
@@ -62,10 +63,11 @@ struct CoolerControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.dgkenn.sleepctl.control.cooler") {
             ControlWidgetButton(action: DialStepIntent(steps: -1)) {
-                Label("Bed cooler", systemImage: "minus.circle")
+                Label("Colder", systemImage: "arrow.down")
             }
+            .tint(.blue)
         }
-        .displayName("Bed cooler")
+        .displayName("Bed colder")
         .description("One dial step cooler.")
     }
 }

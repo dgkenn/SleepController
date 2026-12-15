@@ -1267,14 +1267,15 @@ export const api = {
   setTemp: (target_f: number) =>
     apiFetch<void>('/api/tonight/temp', {
       method: 'POST',
-      body: JSON.stringify({ target_f }),
+      // "web": only the web dashboard keeps the accidental-tap guard (app/Watch changes are exact)
+      body: JSON.stringify({ target_f, source: 'web' }),
     }),
 
   // Realtime +/- adjustment (applies within ~1s via the daemon's fast command poll)
   nudgeTemp: (delta_f: number) =>
     apiFetch<void>('/api/tonight/temp/nudge', {
       method: 'POST',
-      body: JSON.stringify({ delta_f }),
+      body: JSON.stringify({ delta_f, source: 'web' }),
     }),
 
   setMode: (mode: 'auto' | 'manual' | 'view') =>

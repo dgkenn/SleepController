@@ -5,10 +5,10 @@ import Foundation
 
 // MARK: - +/- taps
 
-/// Batches quick +/- taps into one change the box will accept. The box ignores app taps that
-/// add up to more than 7 °F inside 30 s (`live_daemon.APP_NUDGE_BURST_MAX_F`, the guard against
-/// a phone touched by accident); a tap that would cross it is refused here, visibly, instead of
-/// being dropped silently on the box.
+/// Batches quick Hotter / Colder taps into one change. No limit on how far: a deliberate change
+/// from the app or the Watch is applied exactly by the box (2026-12-15; the old 7 °F / 30 s
+/// accidental-tap guard now applies to the web dashboard only). Only the ends of the dial stop
+/// a tap. `sent` and `usedF`/`waitS` remain for the screens that show recent changes.
 public struct TapBatcher: Equatable, Sendable {
     public static let windowS = 30.0
     public static let maxF = 7.0
@@ -34,10 +34,6 @@ public struct TapBatcher: Equatable, Sendable {
     public mutating func add(_ step: Int, fromLevel level: Double, now: Date) -> Bool {
         let next = pending + step
         if next == 0 { pending = 0; return true }
-        let d = abs(Dial.stepDeltaF(fromLevel: level, steps: next))
-        let used = usedF(now: now)
-        // the first step of a quiet window always goes (one step is at most ~6 °F)
-        if used > 0.01 || abs(next) > 1, used + d > Self.maxF + 0.01 { return false }
         // nothing left to move at the ends of the dial
         if (level >= 100 && next > 0) || (level <= -100 && next < 0) { return false }
         pending = next
@@ -59,12 +55,8 @@ public struct TapBatcher: Equatable, Sendable {
         max(-100, min(100, level + Double(pending) * 10))
     }
 
-    /// Seconds until another step fits (0 when one does now).
-    public func waitS(now: Date) -> Int {
-        guard let first = sent.filter({ now.timeIntervalSince($0.at) <= Self.windowS }).map(\.at).min()
-        else { return 0 }
-        return max(0, Int((Self.windowS - now.timeIntervalSince(first)).rounded(.up)))
-    }
+    /// Seconds until another step fits: always 0 (no rate limit on deliberate changes).
+    public func waitS(now: Date) -> Int { 0 }
 }
 
 // MARK: - a night's stages

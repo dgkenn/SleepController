@@ -229,11 +229,15 @@ class LoginBody(BaseModel):
 class TempBody(BaseModel):
     # The Pod's range; the daemon clamps to the same 55-110F, so anything outside is a mistake.
     target_f: float = Field(ge=55, le=110, allow_inf_nan=False)
+    # "web" = the web dashboard, the only source that keeps the accidental-tap guard (a phone
+    # with the dashboard open sent phantom taps, 2026-12-05). The app and Watch are exact.
+    source: str | None = Field(default=None, max_length=12)
 
 
 class NudgeBody(BaseModel):
-    # +/- adjustment for quick realtime control
-    delta_f: float = Field(ge=-20.0, le=20.0, allow_inf_nan=False)
+    # +/- adjustment for quick realtime control: up to the whole dial in one batched request
+    delta_f: float = Field(ge=-60.0, le=60.0, allow_inf_nan=False)
+    source: str | None = Field(default=None, max_length=12)     # see TempBody.source
 
 
 class ModeBody(BaseModel):
@@ -1534,14 +1538,20 @@ def _log_manual_temp(repo, target_f: float) -> None:
 @app.post("/tonight/temp")
 def set_temp(body: TempBody, repo=Depends(repo_dep), user: str = AuthDep):
     _log_manual_temp(repo, body.target_f)
-    return _enqueue(repo, "set_temp", {"target_f": body.target_f})
+    p = {"target_f": body.target_f}
+    if body.source:
+        p["source"] = body.source
+    return _enqueue(repo, "set_temp", p)
 
 
 @app.post("/tonight/temp/nudge")
 def nudge_temp(body: NudgeBody, repo=Depends(repo_dep), user: str = AuthDep):
     """Realtime +/- adjustment (the app's fine-tune buttons). The daemon applies
     it against the current target on its next (sub-second) command poll."""
-    return _enqueue(repo, "nudge_temp", {"delta_f": body.delta_f})
+    p = {"delta_f": body.delta_f}
+    if body.source:
+        p["source"] = body.source
+    return _enqueue(repo, "nudge_temp", p)
 
 
 @app.post("/tonight/mode")

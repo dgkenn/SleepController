@@ -42,8 +42,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         AlarmNotifications.shared.configure()
         BackgroundRefresh.register()
         WatchBridge.shared.activate()
+        // ~25 Health observer queries: off the main thread, so the first screen draws at once
+        // (2026-12-14, build 440: iOS killed a launch that took too long to show its screen)
         if HealthSync.shared.available {
-            HealthSync.shared.enableBackgroundDelivery()
+            Task.detached(priority: .utility) { HealthSync.shared.enableBackgroundDelivery() }
         }
         RemotePush.register()
         HomePresence.shared.activate()     // region events relaunch the app: catch them
