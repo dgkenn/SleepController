@@ -173,7 +173,9 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     }
 
     func startIfNightNeedsIt(_ st: BedStatus) {
-        guard st.needsWatchStream, !running, endingAt == nil,
+        // Not under the UI tests (a simulated box): the Health permission sheet the workout asks
+        // for covers the night screen and every tap lands on it (2026-12-15 Watch lane).
+        guard Store.testBox == nil, st.needsWatchStream, !running, endingAt == nil,
               Date().timeIntervalSince(lastAutoStart) > 60 else { return }
         if let u = userStoppedAt, Date().timeIntervalSince(u) < 12 * 3600 { return }
         lastAutoStart = Date()

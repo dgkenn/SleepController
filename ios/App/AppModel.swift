@@ -116,7 +116,7 @@ final class AppModel {
 
     /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min).
     static func kickWatchIfNeeded(_ s: BedStatus) {
-        guard s.needsWatchStream else { return }
+        guard Store.testBox == nil, s.needsWatchStream else { return }
         let key = "watch.kick.at"
         let last = Store.shared.defaults.object(forKey: key) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 600 else { return }
