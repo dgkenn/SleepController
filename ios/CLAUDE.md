@@ -39,6 +39,8 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
   then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
   annotation, `%0A`-separated). Fix until both jobs are green.
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
+- "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
+  pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
 - **TestFlight (paid Apple Developer Program, since 2026-12-11):** a commit with `[testflight]`
   in its message runs `.github/workflows/ios-testflight.yml` → `ios/scripts/testflight.sh`:
   Apple-managed cloud signing with the App Store Connect API key (GitHub Secrets only), archive,
