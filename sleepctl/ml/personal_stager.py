@@ -845,7 +845,11 @@ def live_estimate(frame, sleep_hr_base, recent, cfg, *, minutes_since_start=None
         frame.personal_est = (lab, conf, probs)
     except Exception:
         pass
-    return (SleepStage(lab), conf, "personal")
+    try:
+        from sleepctl.controller.stage_prior import Est
+        return Est(SleepStage(lab), conf, "personal", probs)   # probabilities gate steering
+    except Exception:
+        return (SleepStage(lab), conf, "personal")
 
 
 # ------------------------------------------------------------------------------ the log
