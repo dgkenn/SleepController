@@ -56,7 +56,7 @@ MAX_NIGHTS = 21                # recent nights considered
 MIN_REF_EPOCHS = 120           # an hour of referenced epochs before a night counts
 EM_ITERS = 25
 SOURCES = ("apple", "bevel", "autosleep", "openvitals", "eightsleep", "sleepwave", "sleepecg",
-           "ours", "ours_replay")
+           "ours", "ours_replay", "personal")
 #: The raters whose votes set the label our stager is calibrated against. OpenVitals
 #: (sleepctl.ml.openvitals: PSG-trained, heart-rate only, whole-night) is independent of Apple's
 #: algorithm and corrects its known deep-sleep under-call; ours never votes on its own label.
@@ -83,7 +83,7 @@ GATED = ("autosleep", "openvitals", "eightsleep", "sleepwave", "sleepecg")
 #: what is being corrected.
 PRIOR_DIAG = {"apple": 40.0, "bevel": 20.0, "autosleep": 12.0, "openvitals": 25.0, "eightsleep": 15.0,
               "sleepwave": 8.0, "sleepecg": 12.0,
-              "ours": 10.0, "ours_replay": 6.0}
+              "ours": 10.0, "ours_replay": 6.0, "personal": 10.0}
 #: Apple's prior is not "mostly right everywhere". Against lab PSG (Apple Watch Series 8, 35
 #: healthy adults; Sensors 2024, PMC11511193) Apple under-called deep sleep by ~43 min and wake by
 #: ~7 min and over-called light ("core") by ~45 min: much of true deep, and some true wake, is
@@ -95,10 +95,22 @@ PRIOR_MATRIX = {
               [1.0, 18.0, 20.0, 1.0],
               [1.0, 6.0, 1.0, 32.0]],
 }
-#: A night whose live labels cover less of the grid than this gets "ours_replay" instead: our
-#: stager run afterwards on Apple Health's overnight heart rate (a reading every few minutes, far
-#: sparser than the live feed). Kept as its own source -- a different, weaker input -- and only
-#: for the comparison: the calibration replays the live feed, which such a night does not have.
+#: "ours_replay" is the LOGGED live epochs (ml.personal_stager's ``stage_features``) re-scored:
+#: by default the stage the live chain used, or a candidate model's answer on the exact features
+#: it would have seen live (``make_logged_replay(scorer)``). "ours~ours_replay" is then the
+#: logging-parity check and "ours_replay~consensus" measures exactly what runs live.
+#:
+#: It replaced the Apple-Health replay (``make_health_replay``, still available as
+#: ``replay="health"``), which scored ~0 against everything independent (apple~ours_replay
+#: 0.006, ours_replay~consensus 0.016 over 19 nights) for two reasons, both structural:
+#:   * it ran the BUNDLED PhysioNet stager, not the live chain (OpenVitals since 2026-12), so it
+#:     measured a model that no longer steers anything;
+#:   * on Apple Health's heart rate (one reading every ~4 min) that stager's 2- and 5-min HR
+#:     windows are usually EMPTY, and ``features.compute_features`` encodes an empty window as
+#:     hr_mean = hr_min = hr_max = 0 bpm -- far outside its training range (dense, and 1/min
+#:     decimated), so the trees answered from garbage inputs.
+#: ``replay="health"`` still runs it, and then only on nights whose live labels cover less of
+#: the grid than this.
 LIVE_COVERAGE_MIN = 0.2
 REPLAY_STALE_S = 900.0         # newest Health HR reading at most 15 min old
 REPLAY_MIN_HR = 3              # readings in the trailing 45 min
@@ -377,8 +389,9 @@ def assemble_night(conn, night_date: str, lo: float, hi: float,
         if got:
             labels["sleepecg"] = got
     labels["ours_replay"] = [None] * len(times)
+    labels["personal"] = _logged_personal(conn, times)
     live = sum(1 for v in labels["ours"] if v) / len(times)
-    if live < LIVE_COVERAGE_MIN and replay is not None:
+    if replay is not None and (getattr(replay, "always", False) or live < LIVE_COVERAGE_MIN):
         try:
             got = replay(conn, times)
         except Exception:
@@ -441,6 +454,56 @@ def make_openvitals_rater():
         return res if any(res) else None
 
     return rater
+
+
+def _logged_personal(conn, times) -> List[Optional[str]]:
+    """The personal stager's live (shadow or enabled) answer per grid epoch, from the log. Each
+    was made by a model fitted before that night, so it is a genuinely held-out prediction."""
+    try:
+        from sleepctl.ml.personal_stager import logged_epochs
+        rows = logged_epochs(conn, times[0], times[-1])
+    except Exception:
+        rows = {}
+    out = []
+    for t in times:
+        st = (rows.get(t) or {}).get("personal_stage")
+        out.append(st if st in _IDX else None)
+    return out
+
+
+def make_logged_replay(scorer=None):
+    """A ``replay(conn, times)`` over the LOGGED live epochs (``stage_features``): the stage the
+    live chain used, or ``scorer(features) -> {stage: p}`` (a candidate model) re-scoring the
+    exact vector the live estimator saw. Runs on every night (``always``), not only nights
+    without live labels; None for a night with nothing logged."""
+
+    def replay(conn, times):
+        try:
+            from sleepctl.ml.personal_stager import logged_epochs
+            rows = logged_epochs(conn, times[0], times[-1])
+        except Exception:
+            return None
+        if not rows:
+            return None
+        out = []
+        for t in times:
+            r = rows.get(t)
+            if r is None:
+                out.append(None)
+                continue
+            if scorer is None:
+                st = r.get("final_stage")
+            else:
+                try:
+                    p = scorer(r["features"])
+                    st = max(p, key=p.get) if p else None
+                except Exception:
+                    st = None
+            out.append(st if st in _IDX else None)
+        return out if any(out) else None
+
+    replay.always = True
+    return replay
 
 
 def make_health_replay(stager=None):
@@ -573,13 +636,16 @@ def make_sleepecg_rater():
 
 
 def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
-          replay="health", openvitals="auto", sleepecg="auto") -> dict:
+          replay="logged", openvitals="auto", sleepecg="auto") -> dict:
     """Assemble, fit, store the consensus epochs and return the agreement report.
 
-    ``replay``: "health" stages nights without a live feed from Apple Health's heart rate (see
+    ``replay``: "logged" (default) re-reads the logged live epochs (:func:`make_logged_replay`);
+    "health" stages nights without a live feed from Apple Health's heart rate (see
     :func:`make_health_replay`); a callable is used as is; None disables it."""
     ensure_schema(conn)
-    if replay == "health":
+    if replay == "logged":
+        replay = make_logged_replay()
+    elif replay == "health":
         replay = make_health_replay()
     if openvitals == "auto":
         openvitals = make_openvitals_rater()
@@ -684,7 +750,9 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
                      ("apple", "eightsleep"), ("eightsleep", "ours"),
                      ("openvitals", "eightsleep"), ("apple", "sleepwave"),
                      ("sleepwave", "ours"), ("eightsleep", "sleepwave"),
-                     ("apple", "sleepecg"), ("openvitals", "sleepecg"), ("sleepecg", "ours")):
+                     ("apple", "sleepecg"), ("openvitals", "sleepecg"), ("sleepecg", "ours"),
+                     ("ours", "ours_replay"), ("personal", "consensus"), ("apple", "personal"),
+                     ("eightsleep", "personal"), ("ours", "personal")):
             pairs = [(u, v) for u, v in zip(streams[x], streams[y]) if u in _IDX and v in _IDX]
             if len(pairs) >= MIN_REF_EPOCHS:
                 kap = cohen_kappa([u for u, _ in pairs], [v for _, v in pairs])
@@ -801,6 +869,13 @@ def run(repo, **kw) -> dict:
         out["ov_live"] = ov_calibrate(repo.conn)
     except Exception as exc:
         out["ov_live"] = {"error": repr(exc)[:200]}
+    # The personal stager: refit on the logged epochs against this consensus, gated on held-out
+    # nights (ml.personal_stager). Shadow until it beats the live chain.
+    try:
+        from sleepctl.ml.personal_stager import train as train_personal
+        out["personal"] = train_personal(repo.conn)
+    except Exception as exc:
+        out["personal"] = {"error": repr(exc)[:200]}
     return out
 
 
@@ -860,6 +935,11 @@ def snapshot(conn) -> dict:
     except Exception:
         pass
     try:
+        from sleepctl.ml.personal_stager import status as personal_status
+        out["personal_stager"] = personal_status(conn)
+    except Exception:
+        pass
+    try:
         from sleepctl.learning.eeg_calibration import load_calibration
         cal = load_calibration(conn) or {}
         out["calibration"] = {"reference": cal.get("reference"), "enabled": cal.get("enabled"),
@@ -870,4 +950,5 @@ def snapshot(conn) -> dict:
 
 
 __all__ = ["staging_trust", "source_kind", "assemble_night", "dawid_skene", "build", "consensus_epochs",
+           "make_logged_replay", "make_health_replay",
            "consensus_nights", "calibrate", "run", "snapshot", "load_report", "CONF_MIN"]

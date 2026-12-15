@@ -767,8 +767,32 @@ class EightSleepDirectClient:
         stages = session.get("stages") or []
         stage = stages[-1].get("stage") if stages else None
         sample_ts = _last_ts("heartRate") or _last_ts(hrv_key) or _last_ts("respiratoryRate")
+        # The session's toss-and-turn / short-awake / snoring so far, AS THEY ARRIVE (the
+        # personal stager's lagged Pod inputs, ml.personal_stager). Extra keys only: nothing
+        # else reads them, and any oddity in the feed just leaves them None.
+        extras = {"tnt_1h": None, "short_awakes_1h": None, "snore_s": None, "heavy_snore_s": None}
+        try:
+            newest = _parse_iso(sample_ts)
+            for key, out_key in (("tnt", "tnt_1h"), ("shortAwakes", "short_awakes_1h")):
+                pts = clean_series(ts.get(key), key)
+                if not pts:
+                    continue
+                n = 0.0
+                for t, v in pts:
+                    d = _parse_iso(t)
+                    if d is not None and (newest is None or (newest - d).total_seconds() <= 3600):
+                        n += float(v)
+                extras[out_key] = n
+            for key, out_key in (("snoreDuration", "snore_s"),
+                                 ("heavySnoreDuration", "heavy_snore_s")):
+                v = session.get(key, day.get(key))
+                if isinstance(v, (int, float)) and math.isfinite(float(v)):
+                    extras[out_key] = float(v)
+        except Exception:
+            pass
 
         return {
+            **extras,
             "heart_rate": _last("heartRate"),
             "hrv": _last(hrv_key),
             "hrv_metric": hrv_key,

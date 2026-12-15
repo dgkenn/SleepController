@@ -446,6 +446,22 @@ CREATE TABLE IF NOT EXISTS eeg_hypnogram (
 -- Personal stager calibration fitted on the imported EEG nights (singleton;
 -- sleepctl.learning.eeg_calibration). ``profile`` is the JSON fit + its leave-one-night-out
 -- validation; ``enabled`` is set only when the fit beat the unadjusted stager on held-out nights.
+-- Train/serve parity log (sleepctl.ml.personal_stager): one row per live 30 s epoch with the
+-- exact feature vector the live estimator saw, what each live source said and the stage the
+-- controller used. Private; pruned to the last ~120 nights.
+CREATE TABLE IF NOT EXISTS stage_features (
+    night_date TEXT NOT NULL,
+    epoch_unix REAL NOT NULL,
+    ts TEXT,
+    version INTEGER NOT NULL,
+    estimator_ran INTEGER,
+    final_stage TEXT, final_source TEXT, final_conf REAL,
+    personal_stage TEXT, personal_conf REAL, personal_live INTEGER,
+    sources TEXT,
+    features TEXT NOT NULL,
+    PRIMARY KEY (night_date, epoch_unix)
+);
+CREATE INDEX IF NOT EXISTS idx_stage_features_epoch ON stage_features(epoch_unix);
 CREATE TABLE IF NOT EXISTS staging_calibration (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     ts TEXT,

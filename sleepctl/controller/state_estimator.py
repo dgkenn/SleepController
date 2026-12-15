@@ -350,6 +350,19 @@ def estimate_sleep_stage(frame, sleep_hr_base, recent, cfg, *,
     # message-timestamp ground truth on a real night, calling three of the misses REM.
     if _actigraphy_wake(frame, cfg):
         return (SleepStage.AWAKE, round(t.est_stage_max_conf, 3), "actigraphy_wake")
+    # PERSONAL STAGER (ml.personal_stager). Always stamps this epoch's full feature vector on
+    # the frame for the train/serve log; answers ONLY once its leave-one-night-out gate has
+    # enabled it. Any failure or a shadow model falls through to the chain below, unchanged.
+    try:
+        from sleepctl.ml.personal_stager import live_estimate as _personal_estimate
+        p_est = _personal_estimate(frame, sleep_hr_base, recent, cfg,
+                                   minutes_since_start=minutes_since_start,
+                                   minutes_since_onset=minutes_since_onset,
+                                   planned_night_min=planned_night_min)
+    except Exception:
+        p_est = None
+    if p_est is not None:
+        return p_est
     ov_est = _openvitals_estimate(frame, cfg)
     if ov_est is not None:
         return ov_est

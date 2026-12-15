@@ -5108,6 +5108,42 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("stand test", exc)
 
+    def _epoch_logger(self):
+        lg = getattr(self, "_stage_epoch_logger", None)
+        if lg is None:
+            from sleepctl.ml.personal_stager import EpochLogger
+            lg = self._stage_epoch_logger = EpochLogger()
+        return lg
+
+    def _stage_log_before(self, frame, now) -> None:
+        """Everything the stager can use that is not on the frame (Pod trends as they arrived,
+        wrist counts / posture, phone loudness, Apple Health spot readings, room, body clock,
+        the day's context) onto ``frame.stage_ctx`` for ml.personal_stager. Fail-soft: the
+        controller runs exactly as before without it."""
+        if frame is None or not (self._session_running() or getattr(frame, "presence", None)):
+            return
+        try:
+            cached = getattr(self, "_breath_cache", None)
+            self._epoch_logger().before_decide(
+                self.repo.conn, frame, now, client=self.client, context=self.context,
+                breathing=cached[1] if cached else None,
+                night_events=getattr(self.cycle.controller, "_night_events", None))
+        except Exception as exc:
+            self._skip("stage feature context", exc)
+
+    def _stage_log_after(self, frame, now) -> None:
+        """One ``stage_features`` row per 30-s epoch of a session: the exact vector the live
+        estimator saw, each source's answer and the stage the controller used (train/serve
+        parity for the personal stager and the morning replay). Never raises."""
+        try:
+            if frame is None or not self._session_running():
+                return
+            nd = getattr(self.cycle, "_session_night", None) or self.cycle.night_date(now)
+            self._epoch_logger().after_decide(self.repo.conn, frame, now, night_date=nd,
+                                              controller=self.cycle.controller, cfg=self.cfg)
+        except Exception as exc:
+            self._skip("stage feature log", exc)
+
     def _log_new_awakenings(self, frame) -> None:
         """Each awakening the controller saw (with its cause) goes to the event log, so the
         morning "why" card (learning.morning) can read it after the session is reset."""
@@ -5519,6 +5555,7 @@ class LiveDashboardDaemon:
                     night_events.recent(self.repo.conn, minutes=10))
             except Exception as exc:
                 self._skip("night events", exc)
+            self._stage_log_before(frame, now)
             decision = self.cycle.decide(frame, self.context, now)
             if self._session_running():
                 self._last_session_seen_at = now
@@ -5608,6 +5645,7 @@ class LiveDashboardDaemon:
                                          "retrying next tick; if this says 'no alarm slot', "
                                          "create one wake alarm in the Eight Sleep app once"))
             self.cycle.log(frame, decision, now)
+            self._stage_log_after(frame, now)
             self._capture_wake(decision, frame, now)
             await self._maybe_close_out(decision, now)
             if decision.state != self._prev_state:

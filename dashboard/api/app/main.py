@@ -1186,6 +1186,17 @@ def staging_consensus(request: Request, token: str | None = None, repo=Depends(r
     return {"report": wc.load_report(repo.conn), "calibration": load_calibration(repo.conn)}
 
 
+@app.get("/staging/personal")
+def staging_personal(request: Request, token: str | None = None, repo=Depends(repo_dep)):
+    """The personal stager (ml.personal_stager): when it was trained, on how many nights, its
+    leave-one-night-out kappa against the live chain, whether the gate has it live and why,
+    plus which signals it logs and uses. Aggregates only -- no stage times."""
+    _bcg_auth(request, token)
+    from sleepctl.ml import personal_stager as ps
+    return {"status": ps.status(repo.conn, detail=True), "signals": ps.inventory(),
+            "features": len(ps.FEATURE_NAMES), "feature_version": ps.FEATURE_VERSION}
+
+
 @app.post("/staging/consensus/run")
 def staging_consensus_run(request: Request, token: str | None = None):
     """Rebuild the comparison and refit now (normally automatic after each Health upload).

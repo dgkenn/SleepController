@@ -109,6 +109,14 @@ def test_the_comparison_endpoints(auth_client):
     assert "report" in got and "calibration" in got
 
 
+def test_the_personal_stager_endpoint(auth_client):
+    r = auth_client.get("/staging/personal")
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["status"]["enabled"] in (False, True) and "reason" in got["status"]
+    assert got["features"] > 100 and any(s["signal"] == "Apple's sleep stages" for s in got["signals"])
+
+
 def test_bevel_and_apple_segments_are_kept_apart(auth_client):
     from app.db import get_repo
     seg = {"startDate": "2026-11-22 01:00:00 -0500", "endDate": "2026-11-22 01:30:00 -0500",

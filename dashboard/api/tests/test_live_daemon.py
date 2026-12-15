@@ -957,3 +957,30 @@ def test_a_night_that_ends_on_its_own_releases_manual_mode():
     d.mode, d.manual_target_f = "manual", 80.0
     d._session_went_idle()
     assert d.mode == "auto" and d._user_override is None
+
+
+def test_a_session_tick_logs_the_stage_features_and_a_broken_logger_never_stops_it(monkeypatch):
+    """Train/serve parity log (ml.personal_stager): one row per epoch of a session, written by
+    the daemon after the decision; any failure in it is swallowed, never the tick's."""
+    d, client, repo = _daemon()
+    repo.conn.execute("DELETE FROM stage_features")
+    repo.conn.commit()
+    d._start_induce()
+
+    async def go():
+        await client.connect()
+        await d.control_tick()
+    _run(go())
+    n = repo.conn.execute("SELECT COUNT(*) FROM stage_features").fetchone()[0]
+    assert n >= 1
+    row = repo.conn.execute("SELECT version, features, final_stage FROM stage_features").fetchone()
+    assert row[0] == 1 and row[1].startswith("[")
+
+    from sleepctl.ml import personal_stager as ps
+
+    def boom(*a, **k):
+        raise RuntimeError("logger down")
+    monkeypatch.setattr(ps.EpochLogger, "after_decide", boom)
+    monkeypatch.setattr(ps.EpochLogger, "before_decide", boom)
+    _run(go())                       # the tick completes
+    assert d._last_decision is not None
