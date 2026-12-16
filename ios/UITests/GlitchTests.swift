@@ -102,8 +102,8 @@ final class PhoneGlitchTests: CrawlTestCase {
               String(format: "%.1f s", s))
         perfRow("after launch")
         quietRow("Home, day")
-        tab("Sleep")
-        quietRow("Sleep tab")
+        tab("Data")
+        quietRow("Data tab")
         tab("Today")
         quietRow("Today tab")
     }
@@ -189,7 +189,7 @@ final class PhoneGlitchTests: CrawlTestCase {
         check("idle 20 s: no error banner flashes", banners == 0, "\(banners) sample(s) with a banner")
         var slow: [String] = []
         var times: [Double] = []
-        for name in ["Tonight", "Home", "Sleep", "Home", "Today", "Home"] {
+        for name in ["Tonight", "Home", "Data", "Home", "Today", "Home"] {
             let b = app.tabBars.buttons[name]
             guard b.waitForExistence(timeout: 5) else { slow.append("\(name) missing"); continue }
             let t0 = Date()

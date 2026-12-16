@@ -110,8 +110,27 @@ final class PhoneScreensTests: CrawlTestCase {
     }
 
     func testSleepTab() {
-        crawl("Sleep", open: { launch(); tab("Sleep") },
-              here: { [unowned self] in self.app.navigationBars["Sleep"].exists })
+        crawl("Data", open: { launch(); tab("Data") },
+              here: { [unowned self] in self.app.navigationBars["Data"].exists })
+    }
+
+    /// The Data tab's other sections, each on its own (their rows open detail screens).
+    func testDataTrends() {
+        crawl("Data · Trends", open: { [unowned self] in
+            launch(); tab("Data"); tapScrolling("data.tab.trends")
+        }, here: { [unowned self] in self.exists("data.section.trends") })
+    }
+
+    func testDataBiomarkers() {
+        crawl("Data · Biomarkers", open: { [unowned self] in
+            launch(); tab("Data"); tapScrolling("data.tab.biomarkers")
+        }, here: { [unowned self] in self.exists("data.section.biomarkers") })
+    }
+
+    func testDataDrivers() {
+        crawl("Data · What moves you", open: { [unowned self] in
+            launch(); tab("Data"); tapScrolling("data.tab.drivers")
+        }, here: { [unowned self] in self.exists("data.section.drivers") })
     }
 
     func testToday() {

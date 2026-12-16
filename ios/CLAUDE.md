@@ -84,9 +84,12 @@ ios/
     DayPlan.swift             the morning's day plan + energy headline (in /watch/today), GET /day/energy, EnergyMath (chart times, pure)
     NightCoverage.swift       whole-night coverage (pure, tested): WristCheck (Watch on the wrist?) and PhoneFallback (when the nightstand phone stands in for the Watch)
     Movement.swift            fitness trend, movement target, busy blocks: models + endpoints; MovementPlanner (pure, tested): break/meal-walk times, pace
+    DataCenterModels.swift    Data tab models + endpoints (/biomarkers, /biomarkers/{key}?days=, /datacenter/last-night|today|trends|drivers|records); every field decoded on its own (a wrong type drops that field, a bad list entry drops that entry); JSONValue for loosely typed parts
+    DataCenterMath.swift      Data tab logic (pure, tested): hypnogram [[t, stage]] -> segments, range bar / effect bar layout, status tone (colour only outside your range), trend line, biomarker groups, DCFormat
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
+    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
@@ -100,14 +103,14 @@ ios/
     LiveNight.swift           starts/updates/ends the night Live Activity; uploads its push token (the box updates it overnight)
     WakeAlarm.swift           iOS 26 AlarmKit alarm (I'm awake / Snooze to the box); #if canImport(AlarmKit), else notifications
     Assets.xcassets           app icon (PNG generated in CI from dashboard/web/public/icon-512.png)
-    Views/RootView.swift      sign-in gate + tab bar; LoginView
+    Views/RootView.swift      sign-in gate + tab bar (Home, Tonight, Data, Today, Settings); LoginView
     Views/HomeView.swift      dial card (+/-, bed now, heading to, room), snooze card, alarm, session buttons
     Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
     Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan); links CaffeineView, shows DaylightCard + MealTimingCard
     Views/CaffeineView.swift  caffeine on board: the day's mg curve with threshold + "last coffee by" cutoff lines, late-caffeine review (#11); DaylightCard (#12) and MealTimingCard (#13) for Today
-    Views/MoodReport.swift    InsightsReportView: "what lifts your mood" (#19) and your personal alcohol dose-response (#14), with CIs and n; linked from Reports
+    Views/MoodReport.swift    InsightsReportView: "what lifts your mood" (#19) and your personal alcohol dose-response (#14), with CIs and n; linked from Data > What moves you
     Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
     Views/DayPlanCard.swift   top of Home, morning + day: Push / Maintain / Recover, training (for Zone), caffeine cutoff, bed + wind-down, 1-2 actions
     Views/EnergyChart.swift   Swift Charts energy forecast (GET /day/energy): focus window, afternoon dip, calendar events (inside DayPlanCard)
@@ -116,11 +119,19 @@ ios/
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
     RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
     WorkRoomAir.swift         HomeKit work room -> POST /room/climate with room "work"; "open a window" notification from the box's reply
-    Views/ReportsView.swift   Reports tab: Swift Charts of recent nights + what the disruptor analysis found
-    Views/MonthlyReportView.swift  Reports tab: the month in health (30-day trends, one focus, start its experiment)
+    Views/DataCenterView.swift  Data tab (was Sleep): section chips Last night · Today · Trends · Biomarkers · What moves you · Records; web dashboard button
+    Views/DataCenterComponents.swift  Data tab pieces: range bar, banded chart (your range shaded), status tag, effect bar, "collecting data", loose cards
+    Views/DataLastNightSection.swift  Last night: summary, hypnogram (Swift Charts), awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
+    Views/DataTodaySection.swift  Today: readiness, plan, energy, movement, daylight, caffeine, last meal, stress, air (loosely typed cards)
+    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure against your range -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts
+    Views/DataBiomarkersSection.swift  Biomarkers by group (Heart, Heart & breathing, Rhythm, Daytime); MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
+    Views/DataDriversSection.swift  What moves you: findings with effect + 95% CI + n, still-collecting progress; disruptors + mood & alcohol
+    Views/DataRecordsSection.swift  Records: usual ranges, best / hardest nights (open the night), streaks
+    Views/ReportsView.swift   the old Sleep tab's cards, now inside Data: RecentNightsCharts, NightsListCard, WeeklyReviewCard, DisruptorsCard, TrendTiles, NightRow
+    Views/MonthlyReportView.swift  Data > Trends: the month in health (30-day trends, one focus, start its experiment)
     Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air
     Views/WorkRoomSettings.swift  Settings: pick the HomeKit work room
-    Views/MovementViews.swift MovementTargetSection (Today: target, pace, meal walks, break switches) and FitnessTrendCard (Reports)
+    Views/MovementViews.swift MovementTargetSection (Today: target, pace, meal walks, break switches) and FitnessTrendCard (Data > Trends)
     Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
     Views/Components.swift    Card, labels, error banner, formatting helpers
   LiveShared/                 compiled into the app AND the widget extension (not the Watch)
@@ -153,4 +164,5 @@ ios/
     DayPlanTests.swift        the day plan in /watch/today, energy chart times after midnight, clipped spans
     NightCoverageTests.swift  off-the-wrist verdict, when the phone stands in for the Watch
     MovementTests.swift       break / meal-walk timing (meetings, quiet hours), pace, the box's movement JSON
+    DataCenterTests.swift     every Data tab contract decodes (full, missing fields, wrong types); hypnogram segments, range/effect bars, tones, formatting
 ```

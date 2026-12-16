@@ -6,11 +6,11 @@ struct RootView: View {
     var body: some View {
         let _ = PerfProbe.render("RootView")
         if model.loggedIn {
-            // Five tabs: a sixth hides Settings under "More". The web dashboard is in Sleep.
+            // Five tabs: a sixth hides Settings under "More". The web dashboard is in Data.
             TabView {
                 HomeView().tabItem { Label("Home", systemImage: "bed.double.fill") }
                 TonightView().tabItem { Label("Tonight", systemImage: "moon.stars.fill") }
-                ReportsView().tabItem { Label("Sleep", systemImage: "chart.bar.fill") }
+                DataCenterView().tabItem { Label("Data", systemImage: "chart.xyaxis.line") }
                 TodayView().tabItem { Label("Today", systemImage: "sun.horizon.fill") }
                 SettingsView().tabItem { Label("Settings", systemImage: "gearshape.fill") }
             }

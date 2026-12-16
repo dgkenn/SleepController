@@ -1,0 +1,354 @@
+import Charts
+import SwiftUI
+
+/// Data tab, Last night (GET /datacenter/last-night): the summary, the hypnogram, each
+/// awakening and what likely caused it, heart / HRV / breathing / oxygen, the bed and the room,
+/// what the bed did, how much of the night was covered, and notes. Below: the sleep window and
+/// the recent nights (the old Sleep tab), each opening its own night.
+struct DataLastNightSection: View {
+    private var store: DataCenterStore { DataCenterStore.shared }
+
+    var body: some View {
+        let _ = PerfProbe.render("DataLastNightSection")
+        let r: LastNightReport? = store.lastNight
+        let load = store.state("lastNight")
+        VStack(alignment: .leading, spacing: 16) {
+            DCLoadNote(load: load, hasData: r != nil,
+                       collecting: "Last night's full report isn't on the bed's computer yet. Your recent nights are below.")
+            if let r, !r.isEmpty {
+                LastNightSummaryCard(report: r)
+                HypnogramCard(report: r, segments: store.lastNightSegments)
+                AwakeningsCard(awakenings: r.awakenings ?? [], base: DataCenterMath.moment(r.inBed?.start))
+                NightBodyCard(report: r)
+                NightBedCard(report: r)
+                NightCoverageCard(coverage: r.coverage)
+                if let c = r.comparisons, c.hasContent {
+                    Card {
+                        SectionLabel(text: "Against your usual")
+                        DCLooseRows(value: c)
+                    }
+                }
+                if let notes = r.notes, !notes.isEmpty {
+                    Card {
+                        SectionLabel(text: "Notes")
+                        ForEach(notes, id: \.self) { (n: String) in
+                            Text(n).font(.footnote)
+                        }
+                    }
+                }
+            } else if r != nil {
+                DCCollectingCard(text: "No night recorded yet. Wear the Watch to bed or start the night from Home.")
+            }
+            SleepWindowCard()
+            NightsListCard(nights: store.nights)
+        }
+        .task {
+            await DataCenterStore.shared.loadLastNight()
+            await DataCenterStore.shared.loadNights()
+        }
+    }
+}
+
+/// Rows for a loosely typed object: plain fields as "label value", nested ones summarised.
+struct DCLooseRows: View {
+    let value: JSONValue
+
+    private var rows: [LooseRow] {
+        if let list = value.array {
+            var out: [LooseRow] = []
+            for i in list.indices where i < 12 {
+                out.append(LooseRow(label: "\(i + 1)", value: list[i].summary))
+            }
+            return out
+        }
+        guard let o = value.object else { return [LooseRow(label: "", value: value.summary)] }
+        var out: [LooseRow] = []
+        for k in o.keys.sorted().prefix(12) {
+            if let v = o[k] { out.append(LooseRow(label: DCKey.human(k), value: v.summary)) }
+        }
+        return out
+    }
+
+    var body: some View {
+        let _ = PerfProbe.render("DCLooseRows")
+        ForEach(rows) { (r: LooseRow) in
+            HStack(alignment: .firstTextBaseline) {
+                Text(r.label).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(r.value).font(.caption).multilineTextAlignment(.trailing)
+            }
+        }
+    }
+}
+
+struct LastNightSummaryCard: View {
+    let report: LastNightReport
+
+    var body: some View {
+        let _ = PerfProbe.render("LastNightSummaryCard")
+        let start: String? = DCFormat.clock(report.inBed?.start)
+        let end: String? = DCFormat.clock(report.inBed?.end)
+        Card {
+            HStack(alignment: .firstTextBaseline) {
+                Text(DCFormat.minutes(report.asleepMin) + " asleep").font(.title2.bold())
+                Spacer()
+                if let d = report.date {
+                    Text(DCFormat.day(d)).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let s = start, let e = end {
+                Text("In bed \(s) – \(e)").font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                DCStat(title: "In bed", value: DCFormat.minutes(report.inBedMin))
+                DCStat(title: "Efficiency", value: DCFormat.percent(report.efficiency))
+                DCStat(title: "Fell asleep", value: DCFormat.minutes(report.onsetLatencyMin), sub: "after lights out")
+            }
+        }
+    }
+}
+
+/// The night's stages over time (Swift Charts: one rectangle per stretch of one stage).
+struct HypnogramCard: View {
+    let report: LastNightReport
+    let segments: [StageSegment]
+
+    private var lanes: [String] {
+        let order: [Stage] = [.awake, .rem, .light, .deep]
+        return order.map { (s: Stage) -> String in s.label }
+    }
+
+    var body: some View {
+        let _ = PerfProbe.render("HypnogramCard")
+        let st = report.stages
+        Card {
+            SectionLabel(text: "Stages")
+            if segments.isEmpty {
+                Text("No stage timeline for this night.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Chart(segments) { (s: StageSegment) in
+                    RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
+                                  y: .value("Stage", s.stage.label))
+                        .foregroundStyle(HypnogramCard.color(s.stage))
+                        .cornerRadius(2)
+                }
+                .chartYScale(domain: lanes)
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .hour)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour())
+                    }
+                }
+                .frame(height: 170)
+                .accessibilityLabel("Hypnogram")
+            }
+            HStack(spacing: 10) {
+                stageTotal(.deep, st?.deep)
+                stageTotal(.rem, st?.rem)
+                stageTotal(.light, st?.light)
+                stageTotal(.awake, st?.awake)
+            }
+        }
+    }
+
+    private func stageTotal(_ s: Stage, _ minutes: Double?) -> some View {
+        VStack(spacing: 2) {
+            Circle().fill(HypnogramCard.color(s)).frame(width: 8, height: 8)
+            Text(s.label).font(.caption2).foregroundStyle(.secondary)
+            Text(DCFormat.minutes(minutes)).font(.caption.monospacedDigit())
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    static func color(_ s: Stage) -> Color {
+        switch s {
+        case .awake: return Theme.warm
+        case .rem: return Theme.cool
+        case .light: return Theme.mid.opacity(0.7)
+        case .deep: return Color(red: 0.30, green: 0.30, blue: 0.85)
+        }
+    }
+}
+
+struct AwakeningsCard: View {
+    let awakenings: [NightAwakening]
+    let base: Date?
+
+    var body: some View {
+        let _ = PerfProbe.render("AwakeningsCard")
+        if !awakenings.isEmpty {
+            Card {
+                SectionLabel(text: "Awake in the night (\(awakenings.count))")
+                ForEach(awakenings.indices, id: \.self) { (i: Int) in
+                    AwakeningRow(a: awakenings[i], base: base)
+                    if i < awakenings.count - 1 { Divider().opacity(0.3) }
+                }
+            }
+        }
+    }
+}
+
+struct AwakeningRow: View {
+    let a: NightAwakening
+    let base: Date?
+
+    var body: some View {
+        let _ = PerfProbe.render("AwakeningRow")
+        let when: String = DCFormat.clock(a.t, base: base) ?? "--"
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(when).font(.subheadline.monospacedDigit())
+                Text(DCFormat.minutes(a.min)).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if let c = a.cause {
+                    Text(DCKey.human(c)).font(.caption.weight(.medium))
+                }
+            }
+            if let e = a.evidence, !e.isEmpty {
+                Text(e).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct NightBodyCard: View {
+    let report: LastNightReport
+
+    var body: some View {
+        let _ = PerfProbe.render("NightBodyCard")
+        let hr = report.hr
+        let hrv = report.hrv
+        let resp = report.resp
+        let o2 = report.spo2
+        if hr != nil || hrv != nil || resp != nil || o2 != nil {
+            Card {
+                SectionLabel(text: "Heart, breathing, oxygen")
+                HStack(spacing: 8) {
+                    DCStat(title: "Lowest HR", value: DCFormat.optional(hr?.nadir, unit: "bpm"),
+                           sub: Self.nadirLine(hr))
+                    DCStat(title: "HR dip", value: DCFormat.optional(hr?.dipPct, unit: "%"),
+                           sub: "night vs evening")
+                }
+                HStack(spacing: 8) {
+                    DCStat(title: "HRV", value: DCFormat.optional(hrv?.rmssdNight, unit: "ms"),
+                           sub: Self.deepLine(hrv))
+                    DCStat(title: "Breathing", value: DCFormat.optional(resp?.rate, unit: "/min"),
+                           sub: Self.respLine(resp))
+                }
+                if o2 != nil {
+                    HStack(spacing: 8) {
+                        DCStat(title: "Lowest SpO₂", value: DCFormat.percent(o2?.min))
+                        DCStat(title: "Below 90%", value: DCFormat.minutes(o2?.below90Min))
+                    }
+                }
+            }
+        }
+    }
+
+    private static func nadirLine(_ hr: NightHeart?) -> String {
+        var parts: [String] = []
+        if let t = DCFormat.clock(hr?.nadirTime) { parts.append("at " + t) }
+        if let f = hr?.nadirFrac, f.isFinite {
+            parts.append(String(format: "%.0f%% into the night", (f <= 1 ? f * 100 : f)))
+        }
+        return parts.isEmpty ? " " : parts.joined(separator: ", ")
+    }
+
+    private static func deepLine(_ h: NightHRV?) -> String {
+        guard let d = h?.rmssdDeep else { return "RMSSD, all night" }
+        return "in deep: " + DCFormat.number(d, unit: "ms")
+    }
+
+    private static func respLine(_ r: NightBreathing?) -> String {
+        guard let v = r?.vsBaseline else { return " " }
+        if let d = v.number {
+            if abs(d) < 0.05 { return "same as usual" }
+            return (d > 0 ? "+" : "") + DCFormat.number(d) + " vs usual"
+        }
+        return v.summary
+    }
+}
+
+struct NightBedCard: View {
+    let report: LastNightReport
+
+    var body: some View {
+        let _ = PerfProbe.render("NightBedCard")
+        let t = report.temps
+        let actions: [String] = report.bedActions ?? []
+        if t != nil || !actions.isEmpty {
+            Card {
+                SectionLabel(text: "Bed and room")
+                HStack(spacing: 8) {
+                    DCStat(title: "Bed", value: DCFormat.optional(t?.bedMeanF, unit: "°F"), sub: "average")
+                    DCStat(title: "Room", value: DCFormat.optional(t?.roomMeanF, unit: "°F"), sub: "average")
+                    DCStat(title: "In band", value: DCFormat.percent(t?.inBandFrac),
+                           sub: Self.changesLine(t))
+                }
+                ForEach(actions.indices, id: \.self) { (i: Int) in
+                    Label(actions[i], systemImage: "bed.double")
+                        .font(.caption)
+                }
+            }
+        }
+    }
+}
+
+extension NightBedCard {
+    static func changesLine(_ t: NightTemps?) -> String {
+        guard let n = t?.adjustmentCount else { return " " }
+        return n == 1 ? "1 change" : "\(n) changes"
+    }
+}
+
+/// How much of the night each sensor covered.
+struct NightCoverageCard: View {
+    let coverage: NightCoverageMinutes?
+
+    private struct Part: Identifiable {
+        let id: String
+        let minutes: Double
+        let color: Color
+    }
+
+    private var parts: [Part] {
+        guard let c = coverage else { return [] }
+        let all: [Part] = [Part(id: "Watch", minutes: max(0, c.watchMin ?? 0), color: Theme.good),
+                           Part(id: "Phone", minutes: max(0, c.phoneMin ?? 0), color: Theme.cool),
+                           Part(id: "Neither", minutes: max(0, c.neitherMin ?? 0), color: Color.white.opacity(0.2))]
+        return all.filter { (p: Part) -> Bool in p.minutes > 0 }
+    }
+
+    var body: some View {
+        let _ = PerfProbe.render("NightCoverageCard")
+        let list = parts
+        let total: Double = list.reduce(0) { (s: Double, p: Part) -> Double in s + p.minutes }
+        if total > 0 {
+            Card {
+                SectionLabel(text: "Coverage")
+                GeometryReader { geo in
+                    let width: CGFloat = geo.size.width
+                    HStack(spacing: 2) {
+                        ForEach(list) { (p: Part) in
+                            let frac = CGFloat(p.minutes / total)
+                            Rectangle().fill(p.color)
+                                .frame(width: max(2, width * frac - 2))
+                        }
+                    }
+                }
+                .frame(height: 10)
+                .clipShape(Capsule())
+                .accessibilityHidden(true)
+                HStack(spacing: 12) {
+                    ForEach(list) { (p: Part) in
+                        HStack(spacing: 4) {
+                            Circle().fill(p.color).frame(width: 7, height: 7)
+                            Text(p.id + " " + DCFormat.minutes(p.minutes)).font(.caption2)
+                        }
+                    }
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
