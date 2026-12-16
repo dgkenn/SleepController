@@ -131,7 +131,11 @@ def test_live_daemon_tick_populates_history_and_blackbox(client, monkeypatch):
     async def go():
         await daemon_client.connect()
         await daemon.control_tick()
-    asyncio.new_event_loop().run_until_complete(go())
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(go())
+    finally:
+        loop.close()
 
     # (a) state_history got a row
     r = client.get("/diag/history?token=s3cret-xyz&hours=48")

@@ -87,7 +87,13 @@ def test_what_reaches_the_port_is_recorded_without_values(tmp_path):
         rows = _json.loads((tmp_path / "hds_seen.json").read_text())
         assert {(r["method"], r["outcome"]) for r in rows} == {("POST", "ok (heartRate)"),
                                                                 ("PUT", "ok (heartRate)")}
-        assert "57" not in (tmp_path / "hds_seen.json").read_text()
+        # No heart-rate VALUE is kept. Each row also carries the wall-clock time it was logged,
+        # so the values are looked for in the fields a request could have put them in: the whole
+        # file contained "57" whenever the clock's own minute or second did.
+        for r in rows:
+            assert set(r) == {"ip", "method", "path", "outcome", "last_logged"}
+            said = _json.dumps({k: v for k, v in r.items() if k != "last_logged"})
+            assert "57" not in said and "58" not in said
     finally:
         srv.shutdown()
         srv.server_close()

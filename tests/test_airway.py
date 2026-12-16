@@ -210,59 +210,78 @@ def test_onset_latency_comes_from_the_watch_too(repo):
     assert out[0].sleep_onset_latency_min == 20.0     # in bed 22:40, asleep 23:00
 
 
+def _recent(days_ago: int) -> str:
+    """A night date inside the 14 days ``watch_measured_nights`` reads, counted back from today.
+    These tests used the literal dates of the nights they were written about (2026-12-01/02),
+    which fell out of that window two weeks later and left nothing to assert on."""
+    from datetime import date as _d
+    return (_d.today() - timedelta(days=days_ago)).isoformat()
+
+
+def _at(night: str, hour: int, minute: int = 0, *, next_day: bool = False) -> datetime:
+    d = datetime.fromisoformat(night) + timedelta(days=1 if next_day else 0)
+    return d.replace(hour=hour, minute=minute)
+
+
 def test_a_session_far_longer_than_a_night_has_no_onset_latency(repo):
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
-    long = NightSummary(date="2026-12-01", total_sleep_min=564.0, sleep_onset_latency_min=82.0,
-                        bedtime=datetime(2026, 12, 1, 20, 30), wake_time=datetime(2026, 12, 2, 8, 54))
-    ok = NightSummary(date="2026-12-02", total_sleep_min=554.0, sleep_onset_latency_min=8.1,
-                      bedtime=datetime(2026, 12, 2, 22, 44), wake_time=datetime(2026, 12, 3, 8, 24))
+    d0, d1 = _recent(3), _recent(2)
+    long = NightSummary(date=d0, total_sleep_min=564.0, sleep_onset_latency_min=82.0,
+                        bedtime=_at(d0, 20, 30), wake_time=_at(d0, 8, 54, next_day=True))
+    ok = NightSummary(date=d1, total_sleep_min=554.0, sleep_onset_latency_min=8.1,
+                      bedtime=_at(d1, 22, 44), wake_time=_at(d1, 8, 24, next_day=True))
     out = recovery.watch_measured_nights(repo.conn, [long, ok], add_missing=False)
+    assert [n.date for n in out] == [d0, d1]
     assert out[0].sleep_onset_latency_min is None and out[1].sleep_onset_latency_min == 8.1
 
 
 def test_stored_session_times_as_text_are_read_too(repo):
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
-    n = NightSummary(date="2026-12-01", total_sleep_min=564.0, sleep_onset_latency_min=77.8,
-                     bedtime="2026-12-01T20:28:41", wake_time="2026-12-02T07:45:41")
-    assert recovery.watch_measured_nights(repo.conn, [n], add_missing=False)[0] \
-        .sleep_onset_latency_min is None
-
+    d0 = _recent(3)
+    n = NightSummary(date=d0, total_sleep_min=564.0, sleep_onset_latency_min=77.8,
+                     bedtime=_at(d0, 20, 28).replace(second=41).isoformat(),
+                     wake_time=_at(d0, 7, 45, next_day=True).replace(second=41).isoformat())
+    out = recovery.watch_measured_nights(repo.conn, [n], add_missing=False)
+    assert len(out) == 1 and out[0].sleep_onset_latency_min is None
 
 
 def test_a_long_session_stays_without_latency_even_with_apple_in_bed(repo):
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
-    _night(repo, "2026-12-01")
-    t = datetime.fromisoformat("2026-12-01").replace(hour=20, minute=28)
+    d0 = _recent(3)
+    _night(repo, d0)
+    t = _at(d0, 20, 28)
     repo.conn.execute("INSERT INTO health_sleep VALUES (?,?,?,?,?)",
                       (_u(t), _u(t + timedelta(hours=11)), "in_bed", "Apple Watch", "x"))
     repo.conn.commit()
     recovery.build(repo.conn)
-    n = NightSummary(date="2026-12-01", total_sleep_min=564.0, sleep_onset_latency_min=77.8,
-                     bedtime=datetime(2026, 12, 1, 20, 28), wake_time=datetime(2026, 12, 2, 7, 45))
-    assert recovery.watch_measured_nights(repo.conn, [n], add_missing=False)[0] \
-        .sleep_onset_latency_min is None
+    n = NightSummary(date=d0, total_sleep_min=564.0, sleep_onset_latency_min=77.8,
+                     bedtime=_at(d0, 20, 28), wake_time=_at(d0, 7, 45, next_day=True))
+    out = recovery.watch_measured_nights(repo.conn, [n], add_missing=False)
+    assert len(out) == 1 and out[0].sleep_onset_latency_min is None
+    assert abs(out[0].total_sleep_min - 416.0) < 1.0      # ...while Apple's total still applies
 
 
 def test_months_old_nights_drop_out_of_the_recent_list(repo):
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
-    old = NightSummary(date="2026-09-01", total_sleep_min=300.0, sleep_onset_latency_min=60.0)
-    new = NightSummary(date="2026-12-02", total_sleep_min=480.0, sleep_onset_latency_min=8.1)
+    old = NightSummary(date=_recent(92), total_sleep_min=300.0, sleep_onset_latency_min=60.0)
+    new = NightSummary(date=_recent(2), total_sleep_min=480.0, sleep_onset_latency_min=8.1)
     out = recovery.watch_measured_nights(repo.conn, [old, new], add_missing=False)
-    assert [n.date for n in out] == ["2026-12-02"]
+    assert [n.date for n in out] == [new.date]
 
 
 def test_a_partial_unstaged_apple_night_does_not_replace_ours(repo):
     from sleepctl.learning import recovery
     from sleepctl.models import NightSummary
+    d0 = _recent(2)
     recovery.ensure_schema(repo.conn)
     repo.conn.execute("INSERT INTO night_reference (date, total_sleep_min, deep_min, rem_min) "
-                      "VALUES ('2026-12-02', 479.0, 0, 0)")
-    repo.conn.execute("UPDATE night_reference SET light_min = 0 WHERE date = '2026-12-02'")
-    n = NightSummary(date="2026-12-02", total_sleep_min=554.0, sleep_onset_latency_min=8.1)
+                      "VALUES (?, 479.0, 0, 0)", (d0,))
+    repo.conn.execute("UPDATE night_reference SET light_min = 0 WHERE date = ?", (d0,))
+    n = NightSummary(date=d0, total_sleep_min=554.0, sleep_onset_latency_min=8.1)
     out = recovery.watch_measured_nights(repo.conn, [n], add_missing=False)
     assert out[0].total_sleep_min == 554.0 and out[0].sleep_onset_latency_min == 8.1
 

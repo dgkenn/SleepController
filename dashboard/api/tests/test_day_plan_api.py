@@ -129,8 +129,14 @@ def test_sick_vitals_recover_plan_and_one_daytime_push(monkeypatch, auth_client)
         # a vitals upload marks the check; the background tick runs it once the burst settles
         assert day_features.mark_vitals_synced(repo, "resting_heart_rate", 1)
         assert not day_features.mark_vitals_synced(repo, "steps", 5)
-        assert day_features.illness_tick(repo, datetime.now()) is None      # not settled yet
-        out = day_features.illness_tick(repo, datetime.now() + timedelta(minutes=2))
+        # The mark carries the wall clock. Put it at 09:00 of the same `today` the vitals were
+        # written for, so both ticks are at fixed times of that day: "now + 2 minutes" was
+        # already tomorrow in the last two minutes before midnight, and tomorrow has no vitals.
+        marked = noon.replace(hour=9)
+        assert services._kv_json(repo, day_features.ILLNESS_DIRTY_KV, None)
+        services._kv_put(repo, day_features.ILLNESS_DIRTY_KV, marked.isoformat())
+        assert day_features.illness_tick(repo, marked + timedelta(seconds=5)) is None   # not settled
+        out = day_features.illness_tick(repo, marked + timedelta(minutes=2))
         assert out is not None and out["new_episode"]
         out2 = day_features.illness_check(repo, noon, audit=audit)
         st = services._kv_json(repo, "illness_episode", None)

@@ -66,11 +66,14 @@ def test_day_meals_window(auth_client):
     repo = _repo()
     try:
         _clean(repo)
-        now = datetime.now()
+        # "Today" for meals runs 04:00 to 04:00 (a snack after midnight belongs to the evening
+        # it followed), so the meals go on that day, not the calendar one: between midnight and
+        # 04:00 the two differ, and the endpoint (rightly) reported none logged.
+        day = datetime.now() - timedelta(hours=4)
         for h in (8, 19):
             repo.conn.execute("INSERT INTO events (ts, category, severity, code, message, data) "
                               "VALUES (?, 'wellness', 'info', 'meal', 'meal', '{}')",
-                              (now.replace(hour=h, minute=0, second=0, microsecond=0).isoformat(),))
+                              (day.replace(hour=h, minute=0, second=0, microsecond=0).isoformat(),))
         repo.conn.commit()
         r = auth_client.get("/day/meals")
         assert r.status_code == 200, r.text

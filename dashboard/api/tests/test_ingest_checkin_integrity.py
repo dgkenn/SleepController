@@ -2,6 +2,7 @@
 ingest paths that keep non-finite, implausible, reversed or path-bearing data out."""
 import json
 import math
+import os
 import zipfile
 
 import pytest
@@ -204,8 +205,12 @@ def test_reversed_segments_are_rejected_by_both_sleep_ingests(conn):
 
 
 # ---------------------------------------------- 10. no exception message in the snapshot
-def test_public_summary_carries_only_the_export_error_type(conn, tmp_path):
-    missing = tmp_path / "C_Users_someone" / "apple-export.zip"
+def test_public_summary_carries_only_the_export_error_type(conn):
+    # A path that does not exist, and short: the stored detail is the first 160 characters of
+    # the message, and under a long temp directory (tmp_path) the folder name looked for
+    # below was cut off the end of it.
+    missing = os.path.join("C_Users_someone", "apple-export.zip")
+    assert not os.path.exists(missing)
     done = {}
 
     def get_conn():

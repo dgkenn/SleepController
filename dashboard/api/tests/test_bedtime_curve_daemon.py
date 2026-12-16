@@ -36,7 +36,11 @@ def _daemon():
 
 
 def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    loop = asyncio.new_event_loop()      # closed here, not whenever the collector gets to it
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
 
 
 def test_evening_window_and_not_by_day_or_in_a_session():

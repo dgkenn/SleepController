@@ -15,6 +15,7 @@ Stop (the ``stop`` command) hard-offs the side via ``turn_off_side()``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import threading
 import sys
@@ -2256,7 +2257,10 @@ class LiveDashboardDaemon:
         weather source. The bias is applied to the thermal controller and surfaced."""
         if self.weather is None:
             return
-        loop_now = asyncio.get_event_loop().time()
+        # The monotonic clock itself (it is what a loop's time() returns). This method is not a
+        # coroutine: asking asyncio for "the current loop" from plain code answers only while
+        # the thread happens to have one, and raises once anything has closed it.
+        loop_now = time.monotonic()
         if self.precomp.get("trend") is not None and (loop_now - self._precomp_checked) < 1800:
             return
         self._precomp_checked = loop_now
@@ -3635,7 +3639,7 @@ class LiveDashboardDaemon:
         """Append a throttled (~60s) copy of ``snapshot`` to ``state_history`` (see
         ``Repository.record_state_snapshot``) so /diag/history has a real trend, not just the
         latest instant. Best-effort: a DB hiccup here must never affect the control loop."""
-        now = asyncio.get_event_loop().time()
+        now = time.monotonic()           # not a coroutine: see _refresh_precomp
         if now - self._last_history_ts < 60.0:
             return
         self._last_history_ts = now
@@ -3824,6 +3828,35 @@ class LiveDashboardDaemon:
                       "bed's own movement and breathing")
             self._eight_gap_logged = True
 
+    @contextlib.contextmanager
+    def _worker_repo(self):
+        """A Repository on its OWN connection to the same database, for a background thread.
+
+        ``self.repo`` belongs to the control loop. The folder import and the plug scan / relocate
+        threads used to write and commit through that same connection, and sqlite3 keeps one
+        transaction per connection: a worker's commit landed between the loop's statement and
+        the loop's own commit (and the reverse), so either side could raise "cannot commit - no
+        transaction is active" / "cannot start a transaction within a transaction", and the
+        loop's half-written work was committed by whichever thread got there first. On separate
+        connections that is ordinary write-lock waiting (busy_timeout), the same as against the
+        API process.
+
+        An in-memory database exists only on its one connection, so there the loop's own repo
+        is handed back (and left open)."""
+        path = str(getattr(self.repo, "path", "") or "")
+        if not path or path == ":memory:" or path.startswith("file::memory:"):
+            yield self.repo
+            return
+        from sleepctl.storage.repository import Repository
+        repo = Repository(path, check_same_thread=False, ensure_schema=False)
+        try:
+            yield repo
+        finally:
+            try:
+                repo.close()
+            except Exception:
+                pass
+
     #: How often the Health Auto Export cloud-folder mirror is checked for a new export.
     HEALTH_DROP_EVERY_S = 600.0
 
@@ -3841,7 +3874,8 @@ class LiveDashboardDaemon:
         def _run():
             try:
                 from app import apple_health
-                out = apple_health.import_drop_folders(self.repo.conn)
+                with self._worker_repo() as repo:
+                    out = apple_health.import_drop_folders(repo.conn)
                 if out.get("read") or out.get("errors"):
                     self._log(f"Apple Health folder import: {out['read']} file(s), "
                               f"{out['stored']} point(s)/segment(s), {out['errors']} error(s)")
@@ -3883,7 +3917,8 @@ class LiveDashboardDaemon:
             def _run_wiz():
                 try:
                     from app import services as _svc
-                    ip = _svc.wiz_relocate(self.repo)
+                    with self._worker_repo() as repo:
+                        ip = _svc.wiz_relocate(repo)
                     if ip:
                         self._log(f"wake plug (WiZ) found at a new address ({ip})")
                 except Exception as exc:
@@ -3902,14 +3937,15 @@ class LiveDashboardDaemon:
                 ip, ver = hit.get("ip"), hit.get("version")
                 if ip and (ip != old_ip or (ver and str(ver) != str(old_ver))):
                     from app import services as _svc
-                    cur = _svc._get_plug_config(self.repo)
-                    new_cfg = dict(cur.get("config") or {})
-                    if new_cfg.get("device_id") == device_id:
-                        new_cfg["ip"] = ip
-                        if ver:
-                            new_cfg["version"] = str(ver)
-                        _svc.plug_config_update(self.repo, {"config": new_cfg})
-                        self._log(f"wake plug found at a new address ({ip})")
+                    with self._worker_repo() as repo:
+                        cur = _svc._get_plug_config(repo)
+                        new_cfg = dict(cur.get("config") or {})
+                        if new_cfg.get("device_id") == device_id:
+                            new_cfg["ip"] = ip
+                            if ver:
+                                new_cfg["version"] = str(ver)
+                            _svc.plug_config_update(repo, {"config": new_cfg})
+                            self._log(f"wake plug found at a new address ({ip})")
             except Exception as exc:
                 self._log(f"wake plug relocate skipped: {exc!r}")
             finally:
@@ -3939,7 +3975,8 @@ class LiveDashboardDaemon:
         def _run():
             try:
                 from app import services as _svc
-                out = _svc.plug_scan(self.repo)
+                with self._worker_repo() as repo:
+                    out = _svc.plug_scan(repo)
                 devs = out.get("devices") or []
                 n_wiz = sum(1 for x in devs if x.get("kind") == "wiz")
                 if out.get("configured"):

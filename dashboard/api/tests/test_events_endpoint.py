@@ -78,7 +78,11 @@ def test_live_daemon_tick_emits_at_least_one_event(client, monkeypatch):
     async def go():
         await daemon_client.connect()
         await daemon.control_tick()   # applies the 'prime' command -> a device event
-    asyncio.new_event_loop().run_until_complete(go())
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(go())
+    finally:
+        loop.close()
 
     r = client.get("/diag/events?token=s3cret-xyz&limit=50")
     assert r.status_code == 200
