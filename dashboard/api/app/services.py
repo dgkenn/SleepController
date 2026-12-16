@@ -4754,8 +4754,33 @@ def sonar_directive(repo) -> bool:
         return False
 
 
+#: The Watch's continuous 5-min heartbeat runs (ios/Watch/HeartStreamer.swift): one every 30
+#: min asleep, for the beat-pattern biomarkers (docs/BIOSIGNALS.md)
+BCG_RUN_EVERY_S = 1800
+
+
 def bcg_directive(repo, now: datetime | None = None) -> dict:
-    """``{"bcg_every_s", "reason"}`` for the Watch (returned by /watch/ingest)."""
+    """``{"bcg_every_s", "reason", "bcg_run_every_s", "run_reason"}`` for the Watch (returned by
+    /watch/ingest): how often to take a 30-s heartbeat window, and a continuous 5-min run."""
+    out = _bcg_window_directive(repo, now)
+    every, why = BCG_RUN_EVERY_S, "asleep: continuous beats for the biomarkers"
+    if out.get("reason") == "no session":
+        every, why = 0, "no session"
+    elif out.get("reason") == "beat stream from a strap":
+        every, why = 0, "the strap's beats are continuous already"
+    else:
+        try:
+            rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+            if str(rt.get("state") or "").lower() == "induction":
+                every, why = 0, "falling asleep: runs start once asleep"
+        except Exception:
+            pass
+    out["bcg_run_every_s"], out["run_reason"] = every, why
+    return out
+
+
+def _bcg_window_directive(repo, now: datetime | None = None) -> dict:
+    """``{"bcg_every_s", "reason"}``: the 30-s heartbeat windows."""
     now = now or datetime.now()
     every, reason = BCG_EVERY_DEFAULT_S, "routine"
     try:

@@ -276,6 +276,24 @@ def recent_rr_intervals(conn: sqlite3.Connection, minutes: float = 45.0,
     return out
 
 
+def rr_runs(conn: sqlite3.Connection, start_ts: float, end_ts: float) -> list[list[tuple[float, float]]]:
+    """Contiguous beat-to-beat series in [start_ts, end_ts] (unix seconds): one list of
+    ``(t, rr_ms)`` per unbroken run, oldest first, ``t`` = the beat ending the interval. For the
+    beat-pattern biomarkers (deceleration capacity, fragmentation, DFA a1, CPC). Implemented in
+    ``sleepctl.learning.biosignals.rr_runs`` (``rr_run_records`` there adds each run's source);
+    sources: the Watch's continuous 5-min runs, its 30-s windows, Apple's heartbeat series, ECGs,
+    and the strap's ``rr_intervals`` rebuilt into runs. docs/BIOSIGNALS.md."""
+    from sleepctl.learning import biosignals
+    return biosignals.rr_runs(conn, start_ts, end_ts)
+
+
+def rr_run_records(conn: sqlite3.Connection, start_ts: float, end_ts: float,
+                   sources: list | None = None) -> list[dict]:
+    """``rr_runs`` with each run's source, span and whether its beat times are exact."""
+    from sleepctl.learning import biosignals
+    return biosignals.rr_run_records(conn, start_ts, end_ts, sources)
+
+
 _ACTIGRAPHY_RETENTION_DAYS = 400
 _last_actigraphy_prune_monotonic = 0.0
 

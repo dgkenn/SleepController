@@ -50,12 +50,23 @@ KEPT = {
     "body_mass", "blood_pressure_systolic", "blood_pressure_diastolic",
     # the phone's deduplicated hourly totals (Health statistics): the daily movement target
     "steps_hourly", "active_energy_hourly",
+    # mobility, activity and exposure (2026-12-16; read by sleepctl/biomarkers): the kind the
+    # phone sends is the stored metric name
+    "walking_speed", "walking_step_length", "walking_asymmetry", "walking_double_support",
+    "walking_steadiness", "six_minute_walk_distance", "apple_exercise_time", "apple_stand_time",
+    "headphone_audio_exposure", "physical_effort",
 }
 #: Other spellings of a kept metric (export apps and watchOS versions differ).
 _METRIC_ALIASES = {
     "apple_sleeping_breathing_disturbances": "breathing_disturbances",
     "sleeping_breathing_disturbances": "breathing_disturbances",
     "oxygen_saturation": "blood_oxygen_saturation", "blood_oxygen": "blood_oxygen_saturation",
+    "heart_rate_recovery_one_minute": "heart_rate_recovery",
+    "walking_asymmetry_percentage": "walking_asymmetry",
+    "walking_double_support_percentage": "walking_double_support",
+    "apple_walking_steadiness": "walking_steadiness",
+    "six_minute_walking_test_distance": "six_minute_walk_distance",
+    "six-minute_walking_test_distance": "six_minute_walk_distance",
 }
 _STAGES = {"core": "core", "deep": "deep", "rem": "rem", "awake": "awake", "asleep": "asleep",
            "in bed": "in_bed", "inbed": "in_bed", "in_bed": "in_bed", "unspecified": "asleep"}
@@ -127,6 +138,16 @@ RANGES = {
     "blood_pressure_diastolic": (30.0, 160.0),  # mmHg
     "steps_hourly": (0.0, 50000.0),             # one hour's steps, iPhone + Watch counted once
     "active_energy_hourly": (0.0, 5000.0),      # one hour's active energy, kcal
+    "walking_speed": (0.0, 5.0),                # m/s
+    "walking_step_length": (0.0, 2.5),          # m
+    "walking_asymmetry": (0.0, 100.0),          # % of steps
+    "walking_double_support": (0.0, 100.0),     # % of the gait cycle with both feet down
+    "walking_steadiness": (0.0, 100.0),         # % (Apple's walking steadiness score)
+    "six_minute_walk_distance": (0.0, 1500.0),  # m (Apple's estimate)
+    "apple_exercise_time": (0.0, 1440.0),       # minutes in one sample
+    "apple_stand_time": (0.0, 1440.0),          # minutes in one sample
+    "headphone_audio_exposure": (0.0, 140.0),   # dBA
+    "physical_effort": (0.0, 30.0),             # kcal/hr/kg (~METs)
 }
 #: Wrist temperature sent as a deviation from baseline (Shortcuts), degrees C.
 WRIST_DEVIATION_RANGE = (-5.0, 5.0)
@@ -686,6 +707,23 @@ _NUMERIC_KINDS = {
     "bp_diastolic": "blood_pressure_diastolic",
     "blood_pressure_diastolic": "blood_pressure_diastolic",
     "steps_hourly": "steps_hourly", "active_energy_hourly": "active_energy_hourly",
+    # 2026-12-16: the phone's mobility / activity / exposure kinds (ios/App/HealthSync.swift).
+    # Two are older metrics under Apple's longer names: stored where they always were.
+    "heart_rate_recovery_one_minute": "heart_rate_recovery",
+    "sleeping_breathing_disturbances": "breathing_disturbances",
+    "apple_sleeping_breathing_disturbances": "breathing_disturbances",
+    "walking_heart_rate_average": "walking_heart_rate_average",
+    "walking_speed": "walking_speed", "walking_step_length": "walking_step_length",
+    "walking_asymmetry": "walking_asymmetry",
+    "walking_asymmetry_percentage": "walking_asymmetry",
+    "walking_double_support": "walking_double_support",
+    "walking_double_support_percentage": "walking_double_support",
+    "walking_steadiness": "walking_steadiness", "apple_walking_steadiness": "walking_steadiness",
+    "six_minute_walk_distance": "six_minute_walk_distance",
+    "apple_exercise_time": "apple_exercise_time", "exercise_time": "apple_exercise_time",
+    "apple_stand_time": "apple_stand_time", "stand_time": "apple_stand_time",
+    "headphone_audio_exposure": "headphone_audio_exposure",
+    "physical_effort": "physical_effort",
 }
 
 #: HKCategoryValueSleepAnalysis raw values, should a sample's value arrive as its number.
@@ -717,6 +755,9 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
     ends = _column(payload, "end", "endDate", "end_date")
     values = _column(payload, "value", "values")
     sources = _column(payload, "source", "sources")
+    # The phone's history backfill (ios/App/HealthSync.swift): same rows, same upsert (a re-sent
+    # batch replaces itself), only the follow-up work is batched
+    backfill = bool(payload.get("backfill"))
     n = len(starts)
     note = None
     if values and len(values) != n:
@@ -790,7 +831,11 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         else:
             return {"ok": False, "error": "kind must be one of: sleep, heart_rate, hrv, "
                     "respiratory_rate, resting_heart_rate, blood_oxygen, wrist_temperature, "
-                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout, vo2max, hr_recovery, menstrual_flow, steps_hourly, active_energy_hourly",
+                    "breathing_disturbances, daylight, caffeine, alcohol, steps, noise, mood, workout, vo2max, hr_recovery, menstrual_flow, steps_hourly, active_energy_hourly, "
+                    "walking_speed, walking_step_length, walking_asymmetry, walking_double_support, "
+                    "walking_steadiness, walking_heart_rate_average, heart_rate_recovery_one_minute, "
+                    "six_minute_walk_distance, apple_exercise_time, apple_stand_time, "
+                    "headphone_audio_exposure, sleeping_breathing_disturbances, physical_effort",
                     "got": kind[:30]}
     if kind in ("sleep", "sleep_analysis"):
         # A sleep segment stored with NO source (an early Shortcut run, 2026-12-02: iOS sends the
@@ -806,6 +851,8 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
             pass
     conn.commit()
     out: dict = {"ok": stored > 0, "kind": kind, "stored": stored, "skipped": skipped}
+    if backfill:
+        out["backfill"] = True
     if skipped:
         out["skipped_because"] = reasons
     # per writing app: [stored, skipped] -- shows at a glance whether Bevel's stages came through
@@ -817,6 +864,10 @@ def ingest_shortcut(conn: sqlite3.Connection, payload: dict) -> dict:
         out["first_unread"] = {"start": str(starts[0])[:60] if starts else None,
                                "value": str(values[0])[:30] if values else None}
     if stored and kind in ("sleep", "sleep_analysis"):
+        out["consensus"] = kick_consensus()
+    elif stored and backfill:
+        # the phone's one-time history backfill sends thousands of batches: the usual
+        # (rate-limited) rerun, not one per batch
         out["consensus"] = kick_consensus()
     elif stored:
         # heart rate completes the picture for nights with no live feed (the replay stages them

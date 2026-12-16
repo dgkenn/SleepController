@@ -83,6 +83,7 @@ ios/
     StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
     DayPlan.swift             the morning's day plan + energy headline (in /watch/today), GET /day/energy, EnergyMath (chart times, pure)
     NightCoverage.swift       whole-night coverage (pure, tested): WristCheck (Watch on the wrist?) and PhoneFallback (when the nightstand phone stands in for the Watch)
+    SyncPlans.swift           pure rules (tested): HealthBackfillPlan (history windows, batches, backoff) and BeatRunPlan (the Watch's 5-min heartbeat runs: when, parts, the Settings switch)
     Movement.swift            fitness trend, movement target, busy blocks: models + endpoints; MovementPlanner (pure, tested): break/meal-walk times, pace
     DataCenterModels.swift    Data tab models + endpoints (/biomarkers, /biomarkers/{key}?days=, /datacenter/last-night|today|trends|drivers|records); every field decoded on its own (a wrong type drops that field, a bad list entry drops that entry); JSONValue for loosely typed parts
     DataCenterMath.swift      Data tab logic (pure, tested): hypnogram [[t, stage]] -> segments, range bar / effect bar layout, status tone (colour only outside your range), trend line, biomarker groups, DCFormat
@@ -93,7 +94,7 @@ ios/
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
-    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too; heartbeat series + ECG voltage -> POST /signals/ingest; VO2max, HR recovery, cycle
+    HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too; heartbeat series + ECG voltage -> POST /signals/ingest; VO2max, HR recovery, cycle; walking/mobility, exercise + stand time, headphone levels, effort; one-time 3-year history backfill (resumable, backs off; docs/BIOSIGNALS.md)
     HealthLog.swift           the app's own Health entries: caffeine, drinks, mood (State of Mind, iOS 18)
     MovementCoach.swift       movement breaks + walk after meals: local notifications planned ahead, re-planned on new steps (docs/MOVEMENT.md); hourly steps/active energy -> POST /apple/shortcut
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
@@ -144,7 +145,7 @@ ios/
   Watch/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?" + mood (State of Mind); launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
-    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts (+ `worn`, WristCheck) -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows -> POST /signals/ingest (docs/BIOSIGNALS.md), paused off the wrist; keeps going 3 min after "I'm up" for the stand test
+    HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts (+ `worn`, WristCheck) -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows + continuous 5-min heartbeat runs every 30 min asleep (60-s parts, switch "5-min heart runs") -> POST /signals/ingest (docs/BIOSIGNALS.md), paused off the wrist; keeps going 3 min after "I'm up" for the stand test
     WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
     WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes; daytime form (2 min, no bed)
     WatchStressCoach.swift    daytime stress prompt: HR observer (background delivery) + refresh task -> StressCheck -> notification -> daytime breathing
@@ -165,4 +166,5 @@ ios/
     NightCoverageTests.swift  off-the-wrist verdict, when the phone stands in for the Watch
     MovementTests.swift       break / meal-walk timing (meetings, quiet hours), pace, the box's movement JSON
     DataCenterTests.swift     every Data tab contract decodes (full, missing fields, wrong types); hypnogram segments, range/effect bars, tones, formatting
+    SyncPlansTests.swift      Health backfill windows / batches / backoff; the Watch's heartbeat-run duty cycle and parts
 ```

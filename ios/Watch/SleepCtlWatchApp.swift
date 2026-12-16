@@ -176,6 +176,8 @@ struct WatchDial: View {
 struct WatchSleepControls: View {
     @Environment(WatchModel.self) private var model
     @Environment(HeartStreamer.self) private var heart
+    /// The continuous 5-min heartbeat runs (HeartStreamer, Shared/SyncPlans.swift), default on.
+    @AppStorage(BeatRunPlan.enabledKey) private var beatRuns = true
 
     var body: some View {
         VStack(spacing: 6) {
@@ -210,6 +212,11 @@ struct WatchSleepControls: View {
                 .tint(.orange)
                 .accessibilityIdentifier("watch.awake")
             }
+            Toggle("5-min heart runs", isOn: $beatRuns)
+                .font(.caption2)
+                .accessibilityIdentifier("watch.heart.runs")
+            Text("Twice an hour asleep, 5 minutes of beat-to-beat timing for your heart-rhythm markers. A little more battery.")
+                .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .disabled(model.busy)
     }
