@@ -15,7 +15,7 @@ permissions:
 # A job GitHub's Macs never pick up is re-run by .github/workflows/ci-retry.yml (up to 8 attempts).
 # `build` asks for macos-15 (arm, ~8 min) on attempt 1 and the Intel Macs (another pool, ~15 min,
 # picked up at once on 2026-12-16 while arm macos-15 and macos-26 were dropped 3 times running)
-# from attempt 2. `ui` goes macos-15, macos-26 (2-3), Intel (4+): its time limits assume arm.
+# from attempt 2, and so does `ui` (with longer per-shard limits there, `limit_intel`).
 # (2026-12-14..16: ~40% of macos-15 jobs were never picked up.) Build and unit tests share ONE
 # job, so a push needs one Mac, not two. GitHub retires the Intel Macs in 2027.
 
@@ -64,7 +64,7 @@ jobs:
   ui:
     needs: names
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
-    runs-on: ${{ github.run_attempt >= 4 && 'macos-15-intel' || (github.run_attempt >= 2 && 'macos-26' || 'macos-15') }}
+    runs-on: ${{ github.run_attempt >= 2 && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -78,6 +78,7 @@ jobs:
             kit: "1"
             only: "PhoneGlitchTests"
             limit: 40
+            limit_intel: 110
           - shard: iphone
             mode: uitest
             kit: "1"
@@ -85,10 +86,12 @@ jobs:
             # the glitch check has its own shard (and wants a bed nobody else has touched)
             skip: "PhoneGlitchTests"
             limit: 200
+            limit_intel: 230
           - shard: watch
             mode: watchuitest
             only: ""
             limit: 100
+            limit_intel: 200
     name: ui (${{ matrix.shard }})
     env:
       FAKEBOX_DIR: /tmp/fakebox
@@ -100,7 +103,8 @@ jobs:
       - name: Simulated bed computer
         run: bash ios/scripts/fake_box_up.sh
       - name: Press every button
-        timeout-minutes: ${{ matrix.limit }}
+        # the Intel Macs (attempt 2+) run the simulator ~3x slower
+        timeout-minutes: ${{ github.run_attempt >= 2 && matrix.limit_intel || matrix.limit }}
         env:
           ONLY: ${{ matrix.only }}
           SKIP: ${{ matrix.skip }}
