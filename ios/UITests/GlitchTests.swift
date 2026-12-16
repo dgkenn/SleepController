@@ -31,6 +31,24 @@ final class PhoneGlitchTests: CrawlTestCase {
         return Double(s)
     }
 
+    /// The dial's value once it has held for 2 s (at most 12 s of looking), else the last read.
+    private func steadyDial() -> Double? {
+        var last = dialNumber()
+        var since = Date()
+        let end = Date().addingTimeInterval(12)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.4)
+            let now = dialNumber()
+            if now != last {
+                last = now
+                since = Date()
+            } else if now != nil && Date().timeIntervalSince(since) >= 2 {
+                return now
+            }
+        }
+        return last
+    }
+
     /// The dial as the screen shows it, for a failure's detail ("dial -1.9", "off", "no dial").
     private func dialReading() -> String {
         dial.exists ? "dial value: \((dial.value as? String) ?? "?")" : "no dial"
@@ -205,7 +223,10 @@ final class PhoneGlitchTests: CrawlTestCase {
     func testQuickTapsAtNightAllLandAndStay() {
         guard openNightHome() else { return check("night Bed (full app) with the dial", false, describeScreen()) }
         let plus = app.buttons["dial.plus"]
-        guard let before = dialNumber() else {
+        // the dial can show the last known level for a moment before a fresh status replaces
+        // it (2026-12-16: read -3.0, then the bed's -1.9 arrived and five taps ended on 3.1):
+        // start from a value that has held for 2 s
+        guard let before = steadyDial() else {
             return check("the dial's value is readable", false, describeScreen())
         }
         let steps = Double(max(1, min(5, Int((10 - before).rounded(.down)))))
