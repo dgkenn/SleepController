@@ -148,6 +148,16 @@ def confirmed(conn, factor: str, outcome: Optional[str] = None, *, today: Option
     powered = [c for c in cells if min(c.get("n_with") or 0, c.get("n_without") or 0) >= min_nights]
     null = [c for c in powered if c.get("ci") and c["ci"][0] <= 0 <= c["ci"][1]
             and abs(c.get("d") or 0.0) < null_d]
+    if powered and len(null) == len(cells) and outcome is None:
+        # The drivers outcomes leave out time awake, efficiency and how rested you felt; the
+        # night-outcome score carries them. "No effect" also needs that score to agree.
+        sc = score_contrast(conn, factor, today=today, use_cache=use_cache)
+        if sc is not None and not (sc["ci"][0] <= 0 <= sc["ci"][1]
+                                   and abs(sc.get("d") or 0.0) < null_d):
+            return _blank(factor, outcome,
+                          f"Still learning: your night score differs by {sc['diff']:+.0f} "
+                          f"points with it (n={sc['n_with']} vs {sc['n_without']}), not yet a "
+                          f"confirmed effect.", n=n_with + n_without, night_score=sc)
     if powered and len(null) == len(cells):
         big = max(cells, key=lambda c: abs(c.get("d") or 0.0))
         return _blank(factor, outcome,
@@ -156,6 +166,46 @@ def confirmed(conn, factor: str, outcome: Optional[str] = None, *, today: Option
                       effect=big.get("effect"), ci=big.get("ci"), outcome_checked=len(cells))
     return _blank(factor, outcome, f"Still learning: no clear link yet (n={n_with} vs "
                                    f"{n_without} nights).", n=n_with + n_without)
+
+
+_contrast_cache: dict = {}
+
+
+def score_contrast(conn, factor: str, *, today: Optional[date] = None,
+                   use_cache: bool = True) -> Optional[dict]:
+    """Nights with vs without ``factor`` on the night-outcome score (usable nights only):
+    ``{"diff", "ci": [lo, hi], "d", "n_with", "n_without"}``, or None with fewer than
+    ``smalln.MIN_N`` scored nights on a side."""
+    from sleepctl.insight import outcomes
+    from sleepctl.learning import drivers, smalln
+    today = today or datetime.now().date()
+    if factor not in drivers.FACTORS:
+        return None
+    key = None
+    if use_cache:
+        key = (drivers._signature(conn, today), factor)
+        if key in _contrast_cache:
+            return _contrast_cache[key]
+    rows = drivers.frame(conn, today=today)
+    if not rows:
+        return None
+    _, side = drivers._split(rows, factor, drivers.FACTORS[factor][1])
+    first = date.fromisoformat(min(r["date"] for r in rows))
+    tab = outcomes.table(conn, days=min(400, (today - first).days + 1), today=today)
+    a = [tab[r["date"]]["score"] for r in rows if side(r) is True
+         and r["date"] in tab and tab[r["date"]]["usable"]]
+    b = [tab[r["date"]]["score"] for r in rows if side(r) is False
+         and r["date"] in tab and tab[r["date"]]["usable"]]
+    out = None
+    if len(a) >= smalln.MIN_N and len(b) >= smalln.MIN_N:
+        diff, lo, hi = smalln.bootstrap_diff_ci(a, b, iters=500)
+        d = smalln.cohens_d(a, b)
+        out = {"diff": round(diff, 1), "ci": [round(lo, 1), round(hi, 1)],
+               "d": None if d is None else round(d, 2), "n_with": len(a), "n_without": len(b)}
+    if key is not None:
+        _contrast_cache.clear()
+        _contrast_cache[key] = out
+    return out
 
 
 def all_factors(conn, *, today: Optional[date] = None, use_cache: bool = True) -> List[dict]:
@@ -268,6 +318,6 @@ def snapshot(conn) -> dict:
             "experiment_verdicts": len(ov)}
 
 
-__all__ = ["confirmed", "all_factors", "gate", "gates", "sent", "record_experiment",
+__all__ = ["confirmed", "score_contrast", "all_factors", "gate", "gates", "sent", "record_experiment",
            "overrides", "snapshot", "NUDGE_FACTORS", "EXEMPT", "CONFIRMED", "REFUTED",
            "UNKNOWN", "STILL_LEARNING"]

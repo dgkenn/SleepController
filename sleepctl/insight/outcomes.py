@@ -334,6 +334,32 @@ def summary(tab: Dict[str, dict]) -> dict:
             "median": round(statistics.median(usable), 1) if usable else None}
 
 
+def period_compare(conn, today: date, days: int, before_days: int) -> Optional[dict]:
+    """The night score over the last ``days`` nights against the ``before_days`` before them
+    (weekly: 7 vs 28; monthly: 30 vs 30), from usable nights only::
+
+        {"now", "before", "change", "nights", "nights_before", "not_judged",
+         "best_night": {"date", "score"}, "worst_night": {"date", "score"}}
+
+    None when no night of the period has a usable score."""
+    tab = table(conn, days=days + before_days, today=today)
+    cut = (today - timedelta(days=days)).isoformat()
+    cur = {d: o["score"] for d, o in tab.items() if d >= cut and o["usable"]}
+    prev = [o["score"] for d, o in tab.items() if d < cut and o["usable"]]
+    if not cur:
+        return None
+    now_ = statistics.fmean(cur.values())
+    before = statistics.fmean(prev) if prev else None
+    best = max(cur, key=lambda d: (cur[d], d))
+    worst = min(cur, key=lambda d: (cur[d], d))
+    return {"now": round(now_, 1), "before": None if before is None else round(before, 1),
+            "change": None if before is None else round(now_ - before, 1),
+            "nights": len(cur), "nights_before": len(prev),
+            "not_judged": sum(1 for d, o in tab.items() if d >= cut and not o["usable"]),
+            "best_night": {"date": best, "score": cur[best]},
+            "worst_night": {"date": worst, "score": cur[worst]}}
+
+
 def describe() -> List[dict]:
     """The outcome vector's definition (for the API and the docs)."""
     return [{"key": k, "label": v[0], "unit": v[1], "weight": v[2], "scores_0_at": v[3],
@@ -342,6 +368,6 @@ def describe() -> List[dict]:
             for k, v in COMPONENTS.items()]
 
 
-__all__ = ["night_outcomes", "table", "scores", "summary", "describe", "component_score",
+__all__ = ["night_outcomes", "table", "scores", "summary", "describe", "period_compare", "component_score",
            "COMPONENTS", "WEIGHTS", "THERMAL_WEIGHTS", "CORE", "CONTINUITY", "signal_coverage",
            "comfort_band"]

@@ -22,6 +22,9 @@ _METRIC_COLS = {
     "wake_events", "waso_min", "sleep_efficiency", "deep_min", "rem_min",
     "total_sleep_min", "sleep_onset_latency_min", "avg_hrv", "outcome_score",
     "recovery_score", "hrv_mean", "hr_min", "resp_mean",
+    # the composite night-outcome score (sleepctl.insight.outcomes): one definition of a good
+    # night, used by generic "change <factor>" experiments and reported beside every other.
+    "night_score",
 }
 #: Metrics that only the independent (Apple) reference measures.
 _REFERENCE_ONLY = {"recovery_score", "hrv_mean", "hr_min", "resp_mean"}
@@ -119,6 +122,9 @@ def _measured(repo, metric: str, dates: List[str]) -> tuple:
         dates = [d for d in dates if d not in drop]
     except Exception:
         pass
+    if metric == NIGHT_SCORE:
+        # nights below the coverage threshold are not judged (insight.outcomes)
+        return _night_scores(repo, dates), "night_outcomes"
     try:
         from sleepctl.learning.recovery import reference_metric
         ref = reference_metric(repo.conn, metric, dates)
@@ -130,6 +136,62 @@ def _measured(repo, metric: str, dates: List[str]) -> tuple:
     if ref and set(own) <= set(ref):
         return ref, "apple"
     return own, "controller"
+
+
+NIGHT_SCORE = "night_score"
+
+
+def _night_scores(repo, dates: List[str]) -> dict:
+    try:
+        from sleepctl.insight import outcomes
+        return outcomes.scores(repo.conn, dates)
+    except Exception:
+        return {}
+
+
+def _outcome_block(repo, exp: dict) -> Optional[dict]:
+    """The same cycle-paired contrast on the night-outcome score, for an experiment judged on
+    another metric: ``{"diff", "ci", "n_cycles", "control", "treatment", "better", "decided"}``
+    (B minus A, in score points; higher is better). None when the switch is off or no night of
+    the experiment has a usable score."""
+    try:
+        from sleepctl.insight import tunables
+        if not tunables.get(repo.conn, "outcomes_for_experiments"):
+            return None
+    except Exception:
+        return None
+    period = int(exp["min_nights_per_arm"])
+    washout = int(exp.get("washout_nights", 1))
+    assignments = exp["assignments"] or {}
+    by_date, _ = _measured(repo, NIGHT_SCORE, list(assignments.keys()))
+    if not by_date:
+        return None
+    cycles: dict = {}
+    a_all, b_all = [], []
+    for n, (date, slot) in enumerate(assignments.items()):
+        if slot == "washout" or date not in by_date:
+            continue
+        c = _cycle_of(n, period, washout)
+        cycles.setdefault(c, {"a": [], "b": []})[slot].append(by_date[date])
+        (a_all if slot == "a" else b_all).append(by_date[date])
+    diffs = []
+    for _c, arms in sorted(cycles.items()):
+        ma, mb = _mean(arms["a"]), _mean(arms["b"])
+        if ma is not None and mb is not None:
+            diffs.append(mb - ma)
+    out = {"diff": None, "ci": None, "n_cycles": len(diffs), "control": _stats(a_all),
+           "treatment": _stats(b_all), "better": None, "decided": False}
+    if diffs:
+        diff = sum(diffs) / len(diffs)
+        out["diff"] = round(diff, 2)
+        if len(diffs) >= 2:
+            sd = (sum((d - diff) ** 2 for d in diffs) / len(diffs)) ** 0.5
+            se = sd / (len(diffs) ** 0.5)
+            out["ci"] = [round(diff - 1.96 * se, 2), round(diff + 1.96 * se, 2)]
+            out["decided"] = bool(out["ci"][0] > 0 or out["ci"][1] < 0)
+        if abs(diff) > 1e-9:
+            out["better"] = "treatment" if diff > 0 else "control"
+    return out
 
 
 def _own_metric(repo, metric: str, dates: List[str]) -> dict:
@@ -212,10 +274,19 @@ def analyze_experiment(repo, exp_id: int) -> Optional[dict]:
         rec = (f"'{winner}' wins on {metric} (mean cycle Δ={diff}, 95% CI {ci}, excludes 0). "
                f"A {strength} single-subject signal across {n_cycles} cycles.")
 
-    return {"metric": metric, "lower_better": lower_better, "control": sa, "treatment": sb,
-            "diff": diff, "effect_size": effect, "winner": winner, "enough_data": enough,
-            "n_cycles": n_cycles, "cycle_diffs": cycle_diffs, "ci": ci,
-            "washout_nights": washout, "recommendation": rec, "measured_by": measured_by}
+    out = {"metric": metric, "lower_better": lower_better, "control": sa, "treatment": sb,
+           "diff": diff, "effect_size": effect, "winner": winner, "enough_data": enough,
+           "n_cycles": n_cycles, "cycle_diffs": cycle_diffs, "ci": ci,
+           "washout_nights": washout, "recommendation": rec, "measured_by": measured_by}
+    # the same contrast on the ONE definition of a good night (additive; insight.outcomes)
+    if metric != NIGHT_SCORE:
+        try:
+            block = _outcome_block(repo, exp)
+        except Exception:
+            block = None
+        if block is not None:
+            out[NIGHT_SCORE] = block
+    return out
 
 
 # Arm params that map to a learnable SetpointProfile knob (additive °F deltas). These are the

@@ -164,20 +164,16 @@ def _nightly(conn, metric: str, today: date, days: int, agg=statistics.median
 
 
 def _z(value: Optional[float], base: List[float]) -> Optional[float]:
-    if value is None or len(base) < MIN_BASELINE:
-        return None
-    med = statistics.median(base)
-    mad = statistics.median([abs(b - med) for b in base]) * 1.4826
-    sd = mad if mad > 1e-9 else (statistics.pstdev(base) or None)
-    if not sd:
-        return None
-    return (value - med) / sd
+    """Robust z against a list of history values, through the ONE baseline service
+    (``sleepctl.insight.baselines``: median, 1.4826 x MAD with the plain SD when the MAD is
+    zero, ``MIN_BASELINE`` values needed)."""
+    from sleepctl.insight import baselines
+    return baselines.of_values(base, min_n=MIN_BASELINE).z_of(value)
 
 
 def _delta(value: Optional[float], base: List[float]) -> Optional[float]:
-    if value is None or len(base) < MIN_BASELINE:
-        return None
-    return value - statistics.median(base)
+    from sleepctl.insight import baselines
+    return baselines.of_values(base, min_n=MIN_BASELINE).delta_of(value)
 
 
 def hr_dip_pct(conn, today: date) -> Optional[float]:
@@ -226,18 +222,53 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
     z = {k: _z(vals[k], bases[k]) for k in metrics}
     delta = {k: _delta(vals[k], bases[k]) for k in metrics}
 
+    # The biomarkers behind the call, each judged by the one baseline service
+    # (insight.wiring.readiness_drivers): HRV, resting heart rate, HRV stability, nadir timing,
+    # breathing rate, wrist temperature. Without biomarker values (or their baselines) they are
+    # all "insufficient" and the call is exactly the Apple Health path below.
+    drivers: List[dict] = []
+    support: List[dict] = []
+    try:
+        from sleepctl.insight import baselines as _bl, wiring as _wiring
+        _ctx = _bl.Context(conn, today)
+        drivers = _wiring.readiness_drivers(conn, today, _ctx)
+        support = _wiring.illness_support(conn, today, _ctx)
+    except Exception:
+        drivers, support = [], []
+    by_key = {d["key"]: d for d in drivers}
+    # HRV / resting HR: the Apple Health 28-day z when it exists (the path this score has
+    # always used); the biomarker's z fills in only when that baseline is missing.
+    zs = dict(z)
+    for zk, mk in (("hrv", "hrv_night_rmssd"), ("rhr", "resting_hr")):
+        d = by_key.get(mk)
+        if zs[zk] is None and d and d.get("z") is not None:
+            zs[zk] = d["z"]
+            d["filled"] = True
+
     score = 70.0
     reasons: List[str] = []
-    if z["hrv"] is not None:
-        score += 8.0 * max(-2.0, min(2.0, z["hrv"]))
-        if z["hrv"] <= -1.0:
+    if zs["hrv"] is not None:
+        pts = 8.0 * max(-2.0, min(2.0, zs["hrv"]))
+        score += pts
+        if zs["hrv"] <= -1.0:
             reasons.append("HRV below your usual")
-        elif z["hrv"] >= 1.0:
+        elif zs["hrv"] >= 1.0:
             reasons.append("HRV above your usual")
-    if z["rhr"] is not None:
-        score -= 8.0 * max(-2.0, min(2.0, z["rhr"]))
-        if z["rhr"] >= 1.0:
+        if "hrv_night_rmssd" in by_key:
+            by_key["hrv_night_rmssd"].update(points=round(pts, 1), moved=abs(zs["hrv"]) >= 1.0)
+    if zs["rhr"] is not None:
+        pts = -8.0 * max(-2.0, min(2.0, zs["rhr"]))
+        score += pts
+        if zs["rhr"] >= 1.0:
             reasons.append("resting heart rate up")
+        if "resting_hr" in by_key:
+            by_key["resting_hr"].update(points=round(pts, 1), moved=abs(zs["rhr"]) >= 1.0)
+    for d in drivers:
+        if d["key"] in ("hrv_night_rmssd", "resting_hr") or not d.get("moved"):
+            continue
+        score += float(d.get("points") or 0.0)
+        if d.get("text"):
+            reasons.append(d["text"])
     if debt_h is not None and debt_h > 0:
         score -= min(20.0, 4.0 * debt_h)
         if debt_h >= 2.0:
@@ -271,7 +302,7 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
         reasons.append(f"training load up ({load:.1f}x your usual)")
         extra_sleep = 30
     score = max(0.0, min(100.0, score))
-    known = sum(1 for k in ("hrv", "rhr") if z[k] is not None) + (1 if check else 0)
+    known = sum(1 for k in ("hrv", "rhr") if zs[k] is not None) + (1 if check else 0)
 
     # illness watch: two or more signals off baseline together
     flags = []
@@ -284,7 +315,11 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
         flags.append("resting heart rate up")
     if z["hrv"] is not None and z["hrv"] <= -1.5:
         flags.append("HRV down")
-    illness = len(flags) >= 2
+    # Supporting signals (breathing disturbances, deceleration capacity, HRV stability off
+    # your baseline): two of them beside ONE primary signal count as the second signal; alone
+    # they never trigger anything.
+    supporting = [x["text"] for x in support]
+    illness = len(flags) >= 2 or (len(flags) == 1 and len(supporting) >= 2)
 
     if illness or score < 55:
         call, advice = "Easy day", "keep training light and go to bed 30-45 min earlier tonight"
@@ -301,9 +336,11 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
            "z": {k: (round(v, 2) if v is not None else None) for k, v in z.items()},
            "baseline_nights": {k: len(v) for k, v in bases.items()},
            "illness_watch": illness, "illness_signals": flags,
+           "illness_supporting": supporting, "drivers": drivers,
            "note": "Wellness information from your own baselines, not a diagnosis."}
     if illness:
-        out["illness_text"] = ("Your body may be fighting something: " + ", ".join(flags)
+        out["illness_text"] = ("Your body may be fighting something: "
+                               + ", ".join(flags + (supporting if len(flags) < 2 else []))
                                + ". Rest, fluids, and an early night; see a clinician if you feel unwell.")
     return out
 

@@ -24,6 +24,8 @@ from sleepctl.learning import night_metrics as nm
 DAYS = 90
 TOP = 3
 MIN_SCORED_METRICS = 3
+#: Nights with a usable night-outcome score needed before it ranks best / worst nights.
+MIN_OUTCOME_NIGHTS = 5
 SLEEP_GOAL_MIN = 420
 REGULAR_BEDTIME_MIN = 30
 #: metric -> weight in the night score (sign: +1 higher is better)
@@ -142,16 +144,39 @@ def build(conn, today: Optional[date] = None, findings: Optional[List[dict]] = N
             why.append("none of the usual disruptors logged")
         return why
 
+    # ONE definition of a good night (sleepctl.insight.outcomes): when enough nights have a
+    # usable night-outcome score, best / worst are ranked by it and nights below the coverage
+    # threshold are not judged. ``score`` stays the composite z (the reasons come from it);
+    # ``night_score`` is the 0-100 outcome score. Otherwise the composite z ranks, as before.
+    night_score: Dict[str, float] = {}
+    try:
+        from sleepctl.insight import outcomes, tunables
+        if tunables.get(conn, "outcomes_for_records"):
+            night_score = {d: o["score"] for d, o in
+                           outcomes.table(conn, days=DAYS, today=today).items() if o["usable"]}
+    except Exception:
+        night_score = {}
+    judged = [s for s in scored if s["date"] in night_score]
+    out["ranked_by"] = "composite_z"
+    mid = 0.0
+    rank = lambda s: s["score"]                                    # noqa: E731
+    if len(judged) >= MIN_OUTCOME_NIGHTS:
+        scored = sorted(judged, key=lambda s: (night_score[s["date"]], s["score"]))
+        out["ranked_by"] = "night_score"
+        mid = statistics.median(night_score[s["date"]] for s in scored)
+        rank = lambda s: night_score[s["date"]]                    # noqa: E731
+
+    def row(s: dict, best: bool) -> dict:
+        return {"date": s["date"], "score": s["score"],
+                "night_score": night_score.get(s["date"]),
+                "sleep_min": table[s["date"]].get("sleep_min"), "reasons": reasons(s, best)}
+
     for s in scored[-TOP:][::-1]:
-        out["best_nights"].append({"date": s["date"], "score": s["score"],
-                                   "sleep_min": table[s["date"]].get("sleep_min"),
-                                   "reasons": reasons(s, True)})
+        out["best_nights"].append(row(s, True))
     for s in scored[:TOP]:
-        if s["score"] >= 0 or any(b["date"] == s["date"] for b in out["best_nights"]):
+        if rank(s) >= mid or any(b["date"] == s["date"] for b in out["best_nights"]):
             continue
-        out["worst_nights"].append({"date": s["date"], "score": s["score"],
-                                    "sleep_min": table[s["date"]].get("sleep_min"),
-                                    "reasons": reasons(s, False)})
+        out["worst_nights"].append(row(s, False))
     # streaks over consecutive calendar nights (a night with no record breaks nothing)
     dates = []
     d = date.fromisoformat(out["from"])

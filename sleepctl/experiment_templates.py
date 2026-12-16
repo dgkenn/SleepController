@@ -97,6 +97,50 @@ TEMPLATES = {
 }
 
 
+#: The generic "change <factor>" template (key ``change_<factor>``), for a driver no curated
+#: template fits (sleepctl.insight.loop proposes it). factor -> (name, the change to try).
+#: Habit arms: you follow them; the Watch and the phone show tonight's arm. Judged on the
+#: night-outcome score (sleepctl.insight.outcomes). No temperature factor: the bed's own
+#: learners own those, and nothing here may propose a cooler bed.
+GENERIC_PREFIX = "change_"
+FACTOR_CHANGES = {
+    "alcohol": ("alcohol", "no alcohol within 3 hours of bed"),
+    "late_meal": ("late meals", "dinner finished 3 hours before bed"),
+    "caffeine": ("late caffeine", "no caffeine after noon"),
+    "caffeine_mg": ("caffeine", "at most one coffee, before noon"),
+    "caffeine_last_h": ("late caffeine", "no caffeine after noon"),
+    "late_workout": ("evening workouts", "hard workouts finished before 19:00"),
+    "workout_min": ("exercise", "30 minutes of exercise in the day"),
+    "daylight_min": ("daylight", "30 minutes outside before noon"),
+    "irregular_bedtime": ("bedtime regularity", "asleep within 30 minutes of your usual time"),
+    "stress": ("stressful days", "10 minutes of slow breathing before bed"),
+    "screen_min": ("screen time", "screens off an hour before bed"),
+    "noisy": ("noise", "earplugs or white noise"),
+    "snoring": ("snoring", "sleeping on your side"),
+    "short_before": ("short nights", "in bed 30 minutes earlier after a short night"),
+}
+
+
+def generic_key(factor: str) -> str:
+    return GENERIC_PREFIX + str(factor)
+
+
+def generic_template(factor: str, hypothesis: Optional[str] = None) -> dict:
+    """The ``change <factor>`` spec: your usual habit vs the change, judged on the night score."""
+    if factor not in FACTOR_CHANGES:
+        raise KeyError(f"unknown experiment template {generic_key(factor)!r}")
+    what, change = FACTOR_CHANGES[factor]
+    return {
+        "name": f"Change: {what}",
+        "hypothesis": hypothesis or f"Nights with {change} are better nights for you.",
+        "variable": f"factor:{factor}",
+        "metric": "night_score",
+        "arm_a": {"label": "as usual", "params": {"habit": factor, "change": False}},
+        "arm_b": {"label": change, "params": {"habit": factor, "change": True,
+                                              "instruction": change[:1].upper() + change[1:]}},
+    }
+
+
 def list_templates() -> List[dict]:
     return [{"key": k, "name": v["name"], "hypothesis": v["hypothesis"],
              "metric": v["metric"], "variable": v["variable"],
@@ -105,6 +149,8 @@ def list_templates() -> List[dict]:
 
 
 def template(key: str) -> dict:
+    if str(key).startswith(GENERIC_PREFIX) and key not in TEMPLATES:
+        return generic_template(str(key)[len(GENERIC_PREFIX):])
     if key not in TEMPLATES:
         raise KeyError(f"unknown experiment template {key!r}")
     return dict(TEMPLATES[key])

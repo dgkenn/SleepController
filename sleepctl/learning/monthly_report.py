@@ -211,6 +211,35 @@ def build(conn, today: Optional[date] = None, active_experiment: Optional[str] =
             bit += f" ({m['trend']}, {m['change']:+g})"
         parts.append(bit)
     out["headline"] = ("Last 30 days: " + ", ".join(parts) + ".") if parts else "Last 30 days."
+    out.update(_data_center(conn, today))
+    return out
+
+
+def _data_center(conn, today: date) -> dict:
+    """The month through the data center (additive): the night-outcome score now vs the 30
+    days before (``insight.outcomes``), and each sleep metric's Trends direction against your
+    90-day band (``learning.trends``). The ``metrics`` above keep their own Apple Health /
+    Apple-staged sources: read from the data-center table they would also count nights only
+    the controller or Eight Sleep recorded, which would shift the numbers."""
+    out: dict = {"night_score": None, "trends": None}
+    try:
+        from sleepctl.insight import outcomes, tunables
+        if not tunables.get(conn, "outcomes_for_reports"):
+            return out
+        out["night_score"] = outcomes.period_compare(conn, today, DAYS, DAYS)
+    except Exception:
+        out["night_score"] = None
+    try:
+        from sleepctl.learning import trends
+        t = trends.build(conn, days=DAYS, today=today)
+        out["trends"] = [{"key": k, "label": m["label"], "unit": m["unit"],
+                          "latest": m["latest"], "mean": m["mean"],
+                          "baseline": m["baseline"], "direction": m["direction"], "n": m["n"]}
+                         for k, m in t["metrics"].items()
+                         if m["n"] and k in ("sleep_min", "efficiency", "awakenings_per_h",
+                                             "hr_nadir", "hrv", "resp_rate", "readiness")]
+    except Exception:
+        out["trends"] = None
     return out
 
 
