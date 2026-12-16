@@ -45,7 +45,7 @@ final class PhoneScreensTests: CrawlTestCase {
     }
 
     func testHomeAlarmRinging() {
-        executionTimeAllowance = 900     // the bed rings again before each ending press
+        // 900 s (CrawlTestCase.longTests): the bed rings again before each ending press
         box.scenario("ringing")
         let ringing = box.waitStatus(timeout: 120) { s in
             ((s["wake_alert"] as? [String: Any])?["ringing"] as? Bool) == true
@@ -201,7 +201,8 @@ final class PhoneScreensTests: CrawlTestCase {
     func testNightTimeline() {
         crawl("Data · a night's timeline", open: { [unowned self] in
             launch(); tab("Data")
-            if let row = self.firstNightRow() { self.tap(row) }
+            self.waitQuiet()
+            if let row = self.firstNightRow() { self.tap(self.settled(row)) }
         }, here: { [unowned self] in self.exists("screen.nightDetail") })
     }
 
@@ -287,7 +288,7 @@ final class PhoneFlowTests: CrawlTestCase {
         step(flow, "two quick taps show at once", shows, shows ? "" : describeScreen())
         let applied = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Bed applied")).firstMatch
         let confirmed = waitUntil(12) { applied.exists }
-        step(flow, "the line ends on \"Bed applied ✓\"", confirmed, confirmed ? "" : describeScreen())
+        step(flow, "the line ends on \"Bed applied ✓\"", confirmed, confirmed ? "" : dialLine() + " | " + describeScreen())
         Thread.sleep(forTimeInterval: 3)
         let n = nudges(since: r0)
         step(flow, "two quick taps go as one request", n.count == 1,
@@ -382,6 +383,15 @@ final class PhoneFlowTests: CrawlTestCase {
     private var dial: XCUIElement {
         app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Bed temperature")).firstMatch
+    }
+
+    /// The dial and the line under it, for a failure's detail: was it refused, or still on its way?
+    private func dialLine() -> String {
+        let value = dial.exists ? ((dial.value as? String) ?? "?") : "no dial"
+        let words = ["Sending", "Sent", "applied", "reach", "take", "Retry"]
+        let lines = app.staticTexts.allElementsBoundByIndex.prefix(60).map(\.label)
+            .filter { (l: String) in words.contains { l.contains($0) } }
+        return "dial \(value); line: " + (lines.isEmpty ? "(none)" : lines.joined(separator: " / "))
     }
 
     private func openControl() -> Bool {

@@ -7,6 +7,9 @@ import XCTest
 /// into the pass/fail list.
 class CrawlTestCase: XCTestCase {
     let box = FakeBox.shared
+    /// Tests that need more than the default 540 s (by test method name).
+    static let longTests: [String: TimeInterval] = ["testHomeAlarmRinging": 900]
+
     var app: XCUIApplication!
     var rows: [[String: Any]] = []
     var platform: String { "iPhone" }
@@ -15,7 +18,9 @@ class CrawlTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = true
-        executionTimeAllowance = 540
+        // XCTest reads the allowance before the test body runs: a longer one set inside a test
+        // never applies (testHomeAlarmRinging was stopped at 610 s, 2026-12-16). Set it here.
+        executionTimeAllowance = Self.longTests.first { name.contains($0.key) }?.value ?? 540
         try XCTSkipUnless(box.reachable, "the simulated box isn't running (ios/scripts/fake_box.py)")
         app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "permissions") { alert in
@@ -158,8 +163,10 @@ class CrawlTestCase: XCTestCase {
                     key = String(s.label[..<r.lowerBound])     // "Smart window, 30 min"
                 }
                 let f = s.frame
+                // clear of the tab bar by a margin: iOS 26's floating tab bar (and its edge
+                // effect) covers more than its frame, so a tap just above it can land on it
                 let visible = f.width > 1 && f.height > 1 && f.midY > screen.minY + 1
-                    && f.midY < tabTop - 1 && f.midX > 0 && f.midX < screen.maxX
+                    && f.midY < tabTop - 24 && f.midX > 0 && f.midX < screen.maxX
                 if visible && !key.isEmpty && !seen.contains(key) {
                     seen.insert(key)
                     out.append(Found(key: key, label: s.label, type: t, frame: f, enabled: s.isEnabled,
@@ -244,10 +251,36 @@ class CrawlTestCase: XCTestCase {
         return true
     }
 
+    /// Waits until the screen stops changing (the same buttons at the same places for `quiet`
+    /// seconds), at most `timeout`. Right after a launch the hero, the morning-light row and the
+    /// insight feed arrive in turn and push the rows under them down.
+    func waitQuiet(_ quiet: TimeInterval = 1.0, timeout: TimeInterval = 10) {
+        #if os(iOS)
+        func look() -> String { found().map { "\($0.key)@\(Int($0.frame.midY))" }.joined(separator: "|") }
+        var last = look()
+        var since = Date()
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = look()
+            if now != last {
+                last = now
+                since = Date()
+            } else if Date().timeIntervalSince(since) >= quiet {
+                return
+            }
+        }
+        #endif
+    }
+
+    /// Scrolls to a button and taps it once it has stopped moving. Used to open a screen right
+    /// after a launch: tapping a place taken from a snapshot while the screen is still filling
+    /// in hit a neighbour (15 tests "didn't open" their screen, 2026-12-16).
     @discardableResult
     func tapScrolling(_ key: String) -> Bool {
+        waitQuiet()
         guard let f = scrollTo(key) else { return false }
-        tap(f)
+        tap(settled(f))
         return true
     }
 

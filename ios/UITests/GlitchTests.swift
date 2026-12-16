@@ -31,6 +31,11 @@ final class PhoneGlitchTests: CrawlTestCase {
         return Double(s)
     }
 
+    /// The dial as the screen shows it, for a failure's detail ("dial -1.9", "off", "no dial").
+    private func dialReading() -> String {
+        dial.exists ? "dial value: \((dial.value as? String) ?? "?")" : "no dial"
+    }
+
     /// What the app measured about itself (debug builds; App/PerfProbe.swift): main-thread
     /// stalls and the views that re-rendered most. Recorded as an information row.
     private func perfRow(_ label: String) {
@@ -159,11 +164,17 @@ final class PhoneGlitchTests: CrawlTestCase {
         let dataTab = app.tabBars.buttons["Data"]
         check("no tab bar on the night screen", !(dataTab.exists && dataTab.isHittable))
         check("no dial of the day screen behind it", !app.buttons["dial.plus"].exists)
+        // the screen can show a beat before the first status poll lands (the buttons are
+        // disabled until the bed is known to be on): wait for it, as openNightHome does
+        let usable = waitUntil(15) { cold.isEnabled && hot.isEnabled }
+        check("Colder and Hotter are enabled during a night", usable,
+              usable ? "" : "\(dialReading()) | \(describeScreen())")
         let r0 = box.requestMark
         cold.tap()
         let line = app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@ OR label == %@ OR label CONTAINS %@", "Sending", "Sent", "applied")).firstMatch
-        check("a tap is confirmed on the line under the number", waitUntil(2.5) { line.exists }, describeScreen())
+        check("a tap is confirmed on the line under the number", waitUntil(2.5) { line.exists },
+              "\(dialReading()) | \(describeScreen())")
         Thread.sleep(forTimeInterval: 3)
         let n = nudges(since: r0)
         check("the tap reaches the bed", n.count == 1 && n.allSatisfy { $0.status < 300 },
@@ -172,7 +183,16 @@ final class PhoneGlitchTests: CrawlTestCase {
         let sheet = app.sheets.firstMatch
         let asked = sheet.waitForExistence(timeout: 5)
         check("\"I'm awake\" asks first", asked, asked ? "" : describeScreen())
-        if asked { sheet.buttons["Cancel"].firstMatch.tap() }
+        if asked {
+            // iOS 26 can show a confirmation dialog without its Cancel button (a tap outside
+            // closes it): tap Cancel when it is there, else outside, on the status text
+            let cancel = sheet.buttons["Cancel"].firstMatch
+            if cancel.exists && cancel.isHittable {
+                cancel.tap()
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.04)).tap()
+            }
+        }
         check("still on the night screen after Cancel", hot.waitForExistence(timeout: 5))
     }
 
