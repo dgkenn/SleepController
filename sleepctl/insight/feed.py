@@ -38,7 +38,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
 
-from sleepctl.insight import evidence, loop, outcomes, tunables, wiring
+from sleepctl.insight import loop, outcomes, tunables, wiring
 
 KINDS = ("action", "finding", "alert", "info")
 CONFIDENCE = {"high": 1.0, "medium": 0.75, "low": 0.5}

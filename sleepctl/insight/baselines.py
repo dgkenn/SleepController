@@ -32,8 +32,8 @@ Read-only. Never raises: an unknown key or a missing table is an ``insufficient`
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from datetime import date, datetime
+from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 from sleepctl.biomarkers import baseline as B
 from sleepctl.learning import night_metrics as nm
@@ -183,12 +183,26 @@ class Context:
         return self._tables[k]
 
     def bio_rows(self, key: str) -> list:
+        """``(date, value, quality, n, meta)`` ascending, as ``biomarkers.engine.series`` gives
+        them, read with a plain SELECT: no schema statement, so a read path (the morning
+        readiness runs in the daemon too) never creates a table or ends a caller's
+        transaction. A missing table is no rows."""
         if key not in self._bio:
+            import json
+            rows = []
             try:
-                from sleepctl.biomarkers import engine
-                self._bio[key] = engine.series(self.conn, key)
+                for d, v, q, n, m in self.conn.execute(
+                        "SELECT date, value, quality, n, meta FROM biomarkers WHERE key = ? "
+                        "ORDER BY date", (key,)).fetchall():
+                    try:
+                        meta_ = json.loads(m) if m else {}
+                    except Exception:
+                        meta_ = {}
+                    rows.append((d, float(v), q, int(n or 0), meta_ if isinstance(meta_, dict)
+                                 else {}))
             except Exception:
-                self._bio[key] = []
+                rows = []
+            self._bio[key] = rows
         return self._bio[key]
 
 

@@ -17,7 +17,7 @@ from sleepctl.biomarkers import engine as bio_engine
 from sleepctl.biomarkers import synthetic as bio_synth
 from sleepctl.insight import (baselines, evidence, feed, loop, outcomes, reward, synthetic,
                               tunables, wiring)
-from sleepctl.learning import drivers, morning, records, trends
+from sleepctl.learning import morning, records, trends
 from sleepctl.storage import schema
 
 TODAY = date(2026, 6, 1)                 # a Monday
@@ -791,9 +791,10 @@ def test_f_biomarker_fills_a_missing_apple_baseline():
 
 def test_f_illness_supporting_signals_never_trigger_alone():
     from sleepctl.learning import illness_watch as iw
-    support = lambda c: (_bio(c, "breathing_disturbances", [3.0 + 0.1 * (i % 3) for i in range(14)] + [9.0]),   # noqa: E731
-                         _bio(c, "deceleration_capacity", [8.0 + 0.2 * (i % 3) for i in range(14)] + [4.0]),
-                         _bio(c, "hrv_stability", [6.0 + 0.2 * (i % 3) for i in range(14)] + [14.0]))
+    def support(c):
+        _bio(c, "breathing_disturbances", [3.0 + 0.1 * (i % 3) for i in range(14)] + [9.0])
+        _bio(c, "deceleration_capacity", [8.0 + 0.2 * (i % 3) for i in range(14)] + [4.0])
+        _bio(c, "hrv_stability", [6.0 + 0.2 * (i % 3) for i in range(14)] + [14.0])
     c = _db()
     _vitals(c, TODAY)
     support(c)

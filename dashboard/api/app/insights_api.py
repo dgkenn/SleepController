@@ -82,7 +82,7 @@ def feed_view(repo, now: Optional[datetime] = None, limit: int = 3,
 
 
 def now_view(repo, now: Optional[datetime] = None) -> dict:
-    from sleepctl.insight import feed, wiring
+    from sleepctl.insight import feed
     now = now or datetime.now()
     session = bool(_safe(lambda: services._in_session(repo), False))
     if feed.phase_of(now, session) == "night":
