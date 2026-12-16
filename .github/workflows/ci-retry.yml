@@ -4,7 +4,7 @@ name: CI retry
 # hosted even after multiple attempts"): the job is cancelled without running a single step and
 # the run fails though nothing was built or tested (2026-12-15: most of the day's runs). This
 # re-runs exactly those jobs, on an Ubuntu runner (plentiful), with a back-off, up to 8 attempts;
-# from the 3rd attempt the iOS workflows ask for another kind of Mac (see their `runs-on`).
+# from the 2nd attempt the iOS workflows ask for another kind of Mac (see their `runs-on`).
 # A job that ran and failed is a real failure and is NOT retried; neither is a run a newer
 # commit on the same branch has replaced. Runs for every branch (workflow_run lives on the
 # default branch).

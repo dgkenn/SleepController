@@ -13,8 +13,9 @@ permissions:
   contents: read
 
 # A job GitHub's Macs never pick up is re-run by .github/workflows/ci-retry.yml (up to 8 attempts).
-# Attempts 1-2 ask for macos-15, 3-4 for macos-26 (the same Xcode 26, another image), 5+ for the
-# Intel Macs (another pool altogether): `runs-on` below.
+# Attempt 1 asks for macos-15, 2-3 for macos-26 (the same Xcode 26, another image), 4+ for the
+# Intel Macs (another pool altogether): `runs-on` below. (2026-12-14..16: ~40% of macos-15 jobs
+# were never picked up.) Build and unit tests share ONE job, so a push needs one Mac, not two.
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -34,27 +35,24 @@ jobs:
   build:
     needs: names
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
-    timeout-minutes: 45
+    runs-on: ${{ github.run_attempt >= 4 && 'macos-15-intel' || (github.run_attempt >= 2 && 'macos-26' || 'macos-15') }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Build unsigned app
+        id: build
         run: bash ios/scripts/ci_build.sh build
       - name: Upload SleepCtl.ipa
+        if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: SleepCtl-ipa
           path: ios/dist/SleepCtl.ipa
           retention-days: 30
-
-  test:
-    needs: names
-    if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
+      # on the same Mac: the test target compiles on its own, so run it even if the app build failed
       - name: Unit tests (simulator)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: bash ios/scripts/ci_build.sh test
 
   # Presses every button of the iPhone and Watch apps against a simulated bed computer (the real
@@ -64,7 +62,7 @@ jobs:
   ui:
     needs: names
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
-    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
+    runs-on: ${{ github.run_attempt >= 4 && 'macos-15-intel' || (github.run_attempt >= 2 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 240
     strategy:
       fail-fast: false

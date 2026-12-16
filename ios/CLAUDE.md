@@ -41,7 +41,7 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
   `macos-15`.
 - Read the result without a Mac: `curl -s https://api.github.com/repos/dgkenn/SleepController/commits/<sha>/check-runs`
   then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
-  annotation, `%0A`-separated). Fix until both jobs are green.
+  annotation, `%0A`-separated). Fix until the `build` job (app build + unit tests, one Mac) is green.
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
 - "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
   pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
