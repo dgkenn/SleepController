@@ -13,6 +13,9 @@ chip and a "rested" rating) and a little day data in ``apple_health``.
   and sober nights under ``alcohol="alternate"`` (with ``nights`` a multiple of 4): the
   textbook "no effect for you" dataset.
 
+Daylight alternates 40 / 60 minutes night by night, so with ``noise=False`` and
+``alcohol="none"`` it is a second textbook "no effect" factor.
+
 ``tables(conn)`` creates what the engine's own schema leaves to the API (``apple_health``,
 ``settings_kv``, ...), so a bare ``storage.schema.connect(":memory:")`` works.
 """
@@ -69,7 +72,7 @@ def fill(conn, today: date, nights: int = 60, seed: int = 0, alcohol: str = "ran
         noon = datetime(d.year, d.month, d.day, 12).astimezone(timezone.utc)
         conn.execute("INSERT OR REPLACE INTO apple_health (ts, metric, value, extra, received) "
                      "VALUES (?,?,?,?,?)", (noon.isoformat(), "time_in_daylight",
-                                            40.0 + 10.0 * step, "{}", "synthetic"))
+                                            40.0 + 20.0 * (k % 2), "{}", "synthetic"))
     conn.commit()
 
 
