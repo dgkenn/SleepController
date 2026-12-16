@@ -3,6 +3,8 @@
 Modules
 -------
 * :mod:`.respiration` -- breathing rate, breath times, breathing pauses (wrist accel / sonar)
+* :mod:`.sonar_motion` -- body movement from the phone's sonar echo (a low-confidence stand-in
+  for wrist counts)
 * :mod:`.posture` -- wrist orientation, turns, orientation clusters (proxy for body position)
 * :mod:`.bcg` -- wrist ballistocardiography beats (high-rate accelerometer, still)
 * :mod:`.ecg` -- single-lead ECG R peaks (Pan-Tompkins-lite)
@@ -17,7 +19,8 @@ returns an empty result (``[]``, ``None`` or an empty beat dict) instead of rais
 empty or malformed input.
 """
 
-from . import audio_apnea, bcg, ecg, filters, orthostatic, posture, ppg, respiration
+from . import (audio_apnea, bcg, ecg, filters, orthostatic, posture, ppg, respiration,
+               sonar_motion)
 
 __all__ = ["audio_apnea", "bcg", "ecg", "filters", "orthostatic", "posture", "ppg",
-           "respiration"]
+           "respiration", "sonar_motion"]

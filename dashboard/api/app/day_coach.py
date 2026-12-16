@@ -11,7 +11,9 @@
 
 Pushes (``send_day_nudges``, from the API's minute loop next to ``services.wellness_nudges``),
 each at most once in its window and never during a sleep session: the nap suggestion
-(12:00-14:30), the shower window, and the monthly report on the 1st.
+(12:00-14:30), the shower window, the monthly report on the 1st, and -- on an evening a drink
+is logged (17:00-23:00) -- what that many drinks usually costs YOUR night
+(``sleepctl.learning.alcohol_impact``; silent until it has enough nights to say so).
 
 The logic lives in ``sleepctl.learning`` (nap_coach, shower_timing, work_air, monthly_report);
 this module only gathers the inputs. Arming a nap enqueues the SAME ``start_nap`` command as
@@ -36,7 +38,7 @@ router = APIRouter(route_class=StrictJSONRoute)
 
 CONFIG_KV = "day_nudges_config"
 SENT_KV = "day_nudges_sent"
-KINDS = ("nap", "shower", "monthly")
+KINDS = ("nap", "shower", "monthly", "alcohol")
 NAP_NUDGE_HOURS = ((12, 0), (14, 30))
 MONTHLY_NUDGE_HOURS = (9, 20)
 WORK_ROOM = "work"
@@ -154,6 +156,30 @@ def config_update(repo, changes: dict) -> dict:
     return cfg
 
 
+def _alcohol_nudge(repo, now: datetime, sent: dict) -> Optional[dict]:
+    """The evening drink nudge, at most one an evening: a drink stamped this evening (Apple
+    Health ``alcoholic_beverages``, whichever upload brought it), 17:00-23:00 local, and the
+    personal estimate for that many drinks -- or nothing when the estimate has too few nights
+    (``alcohol_impact.drink_estimate``'s own minimum). A dose with no answer is remembered
+    (``alcohol_asked``) so the fit is not rerun every minute. Never raises."""
+    try:
+        from sleepctl.learning import alcohol_impact as ai
+        today = now.date().isoformat()
+        asked = str(sent.get("alcohol_asked") or "")
+        n = ai.evening_nudge(repo.conn, now,
+                             asked=asked.split(":", 1)[1] if asked.startswith(today + ":") else None)
+        if not n:
+            return None
+        if not n.get("body"):
+            sent = dict(_sent(repo))
+            sent["alcohol_asked"] = f"{today}:{n['bucket']}"
+            services._kv_put(repo, SENT_KV, sent)
+            return None
+        return {"kind": "alcohol", "key": today, "title": n["title"], "body": n["body"]}
+    except Exception:
+        return None
+
+
 def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
     """``[{"kind", "key", "title", "body"}]`` due now (local naive ``now``), not yet sent."""
     now = now or datetime.now()
@@ -181,6 +207,10 @@ def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
             out.append({"kind": "shower", "key": evening, "title": "Warm shower time",
                         "body": f"A warm shower or bath now (104-108 °F, 10+ min) helps you fall "
                                 f"asleep faster; you're in bed by {p.get('in_bed_by')}."})
+    if cfg["alcohol"] and sent.get("alcohol") != today:
+        n = _alcohol_nudge(repo, now, sent)
+        if n:
+            out.append(n)
     month = now.strftime("%Y-%m")
     if (cfg["monthly"] and now.day == 1 and sent.get("monthly") != month
             and MONTHLY_NUDGE_HOURS[0] <= now.hour < MONTHLY_NUDGE_HOURS[1]):
@@ -197,7 +227,7 @@ def send_day_nudges(repo, now: Optional[datetime] = None) -> list:
     due = due_day_nudges(repo, now)
     if not due:
         return []
-    sent = _sent(repo)
+    sent = _sent(repo)          # read after: the drink nudge may have noted a dose it asked
     for n in due:
         try:
             services._phone_push(repo, n["title"], n["body"][:400],
@@ -271,6 +301,7 @@ class DayNudgesBody(BaseModel):
     nap: bool | None = None
     shower: bool | None = None
     monthly: bool | None = None
+    alcohol: bool | None = None
 
 
 @router.get("/day/nudges/config")

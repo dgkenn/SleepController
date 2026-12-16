@@ -18,6 +18,7 @@ processing, no new dependencies), `sleepctl/learning/biosignals.py` (store and f
 | ECG | any ECG you take on the Watch, read from Health (512 Hz voltage); never prompted | `ecg` | beats + a morning check (RMSSD) |
 | Fingertip pulse | optional 60 s check: finger over the iPhone camera, light on | `camera_ppg` | beats + morning check |
 | Breathing with no Watch | iPhone sonar: an inaudible 19 kHz tone from the speaker; the echo's phase moves with the chest (I/Q at 10 Hz). Only when the box says no Watch data came in 10 min | `sonar` | same as wrist breathing (rate, pauses) |
+| Body movement with no Watch | the same sonar echo: energy ABOVE the breathing band (> 1.5 Hz, 5 s blocks) against the last half hour's own still level; a turn spins the echo through whole wavelengths. A LOW-confidence stand-in for wrist counts (`sleepctl/signals/sonar_motion.py`, `biosignals.recent_sonar_movement`) | `sonar` | staging only, and only while no worn wrist band sends counts: a movement in the last minutes doubts an unsure DEEP / blocks the deep signature; 5 still minutes with breathing in the echo can stand in for stillness. Never `frame.movement`: it cannot call you awake, end a night or feed bed-exit. Logged for the personal stager (`sonar_move*`) |
 | Snore → silence → gasp | iPhone loudness once a second (below 4 kHz, so the sonar tone never counts) | `audio_level` | `breath_pause` events; airway report |
 | Automatic stand test | when you get out of bed: the Watch keeps streaming 3 min after "I'm up"; the box finds the first walking after a still spell and reads the heart rate's jump | (actigraphy + HR) | morning check → readiness (a rise ≥ 8 bpm over your usual costs points) |
 | Overnight heart-rate dip | sleep HR vs. the day's | – | readiness (< 10 % dip) |
@@ -43,6 +44,9 @@ asks the Watch for heartbeat windows only every 30 minutes.
 
 - Wrist breathing and beats need stillness; a moving window is skipped, never guessed.
 - The sonar's echo depends on the phone's volume and distance (within about an arm's length).
+- Sonar movement is tested on synthetic echoes only (2026-12-16). It also sees a bed partner, a
+  pet or a fan, and its thresholds have not been checked against a recorded night; that is why
+  it only ever argues about DEEP, and why the bed's own live movement outranks it.
   Turn it off in Settings if you or a pet can hear 19 kHz.
 - Pauses here are screening signals, not a sleep-apnea test. The airway report says when a sleep
   study is worth asking about.

@@ -5079,6 +5079,8 @@ class LiveDashboardDaemon:
 
         * breathing from wrist motion (else the phone's sonar) becomes the frame's breathing rate
           when nothing else gives one -- the onset and stage logic read it;
+        * body movement from the phone's sonar echo goes to the stager (never to the frame)
+          while no worn wrist band is sending movement counts (``_sonar_movement_tick``);
         * every 5 min in a session, breathing pauses (wrist / sonar / the snore->silence->gasp
           sound) and position changes go to the night-event log, where a pause before an
           awakening marks it "breathing" (not the bed) for the controller and the learners;
@@ -5100,6 +5102,7 @@ class LiveDashboardDaemon:
             self.cycle.controller.note_breathing(self._breath_cache[1])
         except Exception as exc:
             self._skip("wrist breathing", exc)
+        self._sonar_movement_tick(mono)
         try:
             if self._session_running() and mono - getattr(self, "_derived_ev_mono", 0.0) >= 300:
                 self._derived_ev_mono = mono
@@ -5125,6 +5128,41 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("stand test", exc)
 
+    #: Seconds between looks at the phone's sonar movement (the phone uploads once a minute).
+    _SONAR_MOVEMENT_EVERY_S = 30.0
+
+    def _sonar_movement_tick(self, mono: float) -> None:
+        """The nightstand phone's sonar as a MOVEMENT input for staging, on a night the wrist is
+        not measuring it (learning.biosignals.recent_sonar_movement, signals.sonar_motion).
+
+        Handed to the controller (``note_sonar_movement``) and the stage feature log only
+        while NO worn wrist band is sending movement counts (``bridge.wrist_movement_live``:
+        the Watch not streaming, or saying it is off the wrist); otherwise, and on any failure,
+        None -- the staging chain exactly as it runs without it. It is a labelled
+        ("phone_sonar"), low-confidence reading that can doubt or allow DEEP. It is never
+        written to ``frame.movement`` or the actigraphy history, so it cannot call anyone
+        awake, end or pause a night, or feed bed-exit."""
+        mv = None
+        try:
+            if not bridge.wrist_movement_live(self.repo.conn):
+                last = getattr(self, "_sonar_mv_cache", None)
+                if last is None or mono - last[0] >= self._SONAR_MOVEMENT_EVERY_S:
+                    from sleepctl.learning import biosignals
+                    cached = getattr(self, "_breath_cache", None)
+                    last = self._sonar_mv_cache = (mono, biosignals.recent_sonar_movement(
+                        self.repo.conn, breathing=cached[1] if cached else None))
+                mv = last[1]
+        except Exception as exc:
+            mv = None
+            self._skip("sonar movement", exc)
+        self._sonar_movement = mv
+        try:
+            note = getattr(self.cycle.controller, "note_sonar_movement", None)
+            if note is not None:
+                note(mv)
+        except Exception as exc:
+            self._skip("sonar movement", exc)
+
     def _epoch_logger(self):
         lg = getattr(self, "_stage_epoch_logger", None)
         if lg is None:
@@ -5144,7 +5182,8 @@ class LiveDashboardDaemon:
             self._epoch_logger().before_decide(
                 self.repo.conn, frame, now, client=self.client, context=self.context,
                 breathing=cached[1] if cached else None,
-                night_events=getattr(self.cycle.controller, "_night_events", None))
+                night_events=getattr(self.cycle.controller, "_night_events", None),
+                sonar_movement=getattr(self, "_sonar_movement", None))
         except Exception as exc:
             self._skip("stage feature context", exc)
 

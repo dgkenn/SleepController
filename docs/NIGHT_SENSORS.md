@@ -69,6 +69,12 @@ The Watch streamed only 01:37-06:28 of a 23:00-07:21 night. Three things now clo
   phone's sensors; on a night started elsewhere, opening the app starts them (iOS allows the
   microphone to start only in the foreground). The sonar's breathing reaches the live stage even
   when a flat wrist trace is also arriving (`biosignals.recent_breathing` falls back to it).
+  Its echo is also a MOVEMENT input for the stager while no worn wrist band sends counts
+  (`bridge.wrist_movement_live` false: no actigraphy for 3 min, or the band says it is off the
+  arm): `daemon._sonar_movement_tick` -> `controller.note_sonar_movement`, labelled
+  `phone_sonar`, confidence 0.5. Staging only (it can doubt or allow DEEP); it is never written
+  to `frame.movement` or the actigraphy history, so wake detection, bed-exit and the session's
+  end read what they read before. `sonar_movement` in the tick's log says when it is in play.
 - **Gaps are visible.** `app/night_coverage.py`: minutes with the Watch, with the phone, with
   neither, off the wrist, and the longest gaps -- in the night export (`signal_coverage`), the
   morning card (`coverage`, and a sentence when the Watch missed 15 min or more) and the morning

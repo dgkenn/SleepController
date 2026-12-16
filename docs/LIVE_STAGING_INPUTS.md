@@ -12,6 +12,9 @@ The stage the controller uses each 30-s tick (`controller.decide` → `estimate_
 4. **Phone and Watch evidence** on top (`sleepctl/controller/stage_evidence.py`): a phone pickup
    or talking is awake; snoring is asleep; regular wrist / sonar breathing is NREM, irregular is
    not deep. Logged in the stage source ("openvitals+snore") for the nightly cross-check.
+   On a night without wrist counts, a body movement in the phone's sonar echo doubts an
+   unsure DEEP ("+sonar_movement") and decides stillness for the deep signature where the bed's
+   own movement does not (`signals/sonar_motion.py`; never awake, never the frame's movement).
 5. Structural rules (`hypnogram.constrain`) and hysteresis.
 
 Every night the box compares its stage with Apple, AutoSleep, Eight Sleep and OpenVitals

@@ -723,6 +723,37 @@ def read_wearable_off_arm(conn: sqlite3.Connection, max_age_s: float = WEARABLE_
         return None
 
 
+#: Wrist movement counts older than this are not "live" (services.WATCH_LIVE_S).
+WRIST_MOVEMENT_LIVE_S = 180.0
+
+
+def wrist_movement_live(conn: sqlite3.Connection, max_age_s: float = WRIST_MOVEMENT_LIVE_S) -> bool:
+    """Is a WORN wrist band's movement (actigraphy counts) arriving right now? The daemon hands
+    the phone's sonar movement to the stager only while this is False.
+
+    A source whose band says it is off the arm does not count: the Watch's own "off the wrist"
+    record (``read_wearable_off_arm(..., source="apple_watch")``) and the shared charger /
+    off-arm record of the band it names. Fails to True -- "the wrist is measuring" -- so a
+    lookup problem leaves the stager exactly as it was without the sonar."""
+    try:
+        cut = (datetime.now(timezone.utc) - timedelta(seconds=float(max_age_s))).isoformat()
+        rows = conn.execute("SELECT DISTINCT source FROM actigraphy WHERE ts >= ? "
+                            "AND pim IS NOT NULL", (cut,)).fetchall()
+        if not rows:
+            return False
+        shared = read_wearable_off_arm(conn)
+        for r in rows:
+            src = str(r[0] or "")
+            if read_wearable_off_arm(conn, source=src) is not None:
+                continue                           # this band's own word: not on the arm
+            if shared and (not shared.get("source") or str(shared.get("source")) == src):
+                continue
+            return True
+        return False
+    except Exception:
+        return True
+
+
 def read_cardiac_sample(conn: sqlite3.Connection) -> dict | None:
     """Latest dedicated-cardiac-sensor sample with a computed ``age_seconds``, or None.
 

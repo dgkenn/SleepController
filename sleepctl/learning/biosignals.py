@@ -9,8 +9,12 @@ Streams (``signal_chunks``, one row per uploaded chunk; docs/BIOSIGNALS.md):
   wrist_bcg       Watch accelerometer at 800 Hz  100 Hz  3 (g)     heartbeats (ballisto-
                   (CMBatchedSensorManager), 30 s                   cardiography) -> beat
                   windows while still, averaged                    intervals
-  sonar           iPhone 19 kHz tone + mic,      10 Hz   1         breathing without the
-                  demodulated chest-motion phase                    Watch, movement, pauses
+  sonar           iPhone 19 kHz tone + mic,      10 Hz   2 (I, Q)  breathing without the
+                  demodulated chest-motion phase                    Watch, pauses, and body
+                                                                     movement for the live
+                                                                     stage while no wrist
+                                                                     counts arrive
+                                                                     (recent_sonar_movement)
   audio_level     iPhone mic loudness (dBFS)     1 Hz    1         snore -> silence -> gasp
                                                                      pauses (airway report)
   camera_ppg      iPhone camera + torch, the     ~30 Hz  1         morning HRV + the stand
@@ -262,22 +266,98 @@ def recent_breathing(conn, now: Optional[float] = None, minutes: float = 3.0) ->
     The wrist is tried first; when it gives no clean window (a Watch off the wrist or on its
     charger sends a flat trace, an old build kept sending it) the phone's sonar still can --
     the nights the Watch misses are the nights the sonar runs (services.sonar_directive)."""
-    from sleepctl.signals import respiration
     now = now or datetime.now(timezone.utc).timestamp()
     for kind in ("wrist_acc_lf", "sonar"):
-        bi = _breath_input(conn, now - minutes * 60, now, kinds=(kind,))
-        if not bi:
-            continue
-        t0, rate, ch, kind = bi
-        if len(ch[0]) < rate * 60:
-            continue
-        wins = respiration.breathing_windows(t0, rate, *ch)
-        good = [w for w in wins if w.get("rate_bpm") and (w.get("quality") or 0) >= MIN_QUALITY]
-        if good and now - good[-1]["t"] <= 180:
-            w = good[-1]
-            return {"t": w["t"], "rate_bpm": w["rate_bpm"], "cv": w.get("cv"),
-                    "quality": w.get("quality"), "source": kind}
+        rb = _recent_breathing_of(conn, now, minutes, kind)
+        if rb:
+            return rb
     return None
+
+
+def _recent_breathing_of(conn, now: float, minutes: float, kind: str) -> Optional[dict]:
+    """``recent_breathing`` from one input (``wrist_acc_lf`` or ``sonar``), or None."""
+    from sleepctl.signals import respiration
+    bi = _breath_input(conn, now - minutes * 60, now, kinds=(kind,))
+    if not bi:
+        return None
+    t0, rate, ch, kind = bi
+    if len(ch[0]) < rate * 60:
+        return None
+    wins = respiration.breathing_windows(t0, rate, *ch)
+    good = [w for w in wins if w.get("rate_bpm") and (w.get("quality") or 0) >= MIN_QUALITY]
+    if good and now - good[-1]["t"] <= 180:
+        w = good[-1]
+        return {"t": w["t"], "rate_bpm": w["rate_bpm"], "cv": w.get("cv"),
+                "quality": w.get("quality"), "source": kind}
+    return None
+
+
+def _sonar_runs(conn, lo: float, hi: float) -> List[tuple]:
+    """The phone's sonar in [lo, hi] as contiguous runs ``[(t0, rate, I, Q), ...]``. Unlike
+    ``_stitch`` every run is kept: movement needs the whole window for its baseline, and a
+    filter must never run across a hole. A chunk that does not parse is skipped."""
+    runs: List[list] = []
+    for r in chunks(conn, "sonar", lo, hi):
+        try:
+            rate = float(r["rate_hz"])
+            vals = r["values"]
+            if int(r["channels"]) != 2 or not rate > 0 or len(vals) < 4 or len(vals) % 2:
+                continue
+            t0 = float(r["t0"])
+            i, q = [float(v) for v in vals[0::2]], [float(v) for v in vals[1::2]]
+        except Exception:
+            continue
+        cur = runs[-1] if runs else None
+        gap = None if cur is None else t0 - (cur[0] + len(cur[2]) / cur[1])
+        if cur is not None and cur[1] == rate and -1.0 <= gap <= 1.0:
+            cur[2].extend(i)
+            cur[3].extend(q)
+        elif cur is not None and gap < -1.0:
+            continue                                     # overlap: a duplicate upload
+        else:
+            runs.append([t0, rate, i, q])
+    return [tuple(r) for r in runs]
+
+
+#: Minutes of sonar the movement reading takes its baseline from.
+SONAR_MOVEMENT_WINDOW_MIN = 30.0
+
+
+def recent_sonar_movement(conn, now: Optional[float] = None,
+                          minutes: float = SONAR_MOVEMENT_WINDOW_MIN,
+                          breathing: Optional[dict] = None) -> Optional[dict]:
+    """Body movement from the phone's sonar echo over the last ``minutes``, for the live stage
+    on a night the wrist is not measuring it (``sleepctl.signals.sonar_motion``: the echo's
+    energy above the breathing band against the window's own still level)::
+
+        {"t", "index" 0..1, "moving_frac", "last_move_age_s", "still_s", "body_seen",
+         "quality", "n_blocks", "source": "phone_sonar", "confidence": 0.5}
+
+    None when there is no fresh sonar, too little of it, no tone in it, or anything fails.
+    ``body_seen`` says the same echo shows breathing right now (``breathing``, a
+    ``recent_breathing`` result, is used when it came from the sonar; else it is looked for
+    here): only then is its stillness the sleeper's and not an empty room's."""
+    try:
+        from sleepctl.signals import sonar_motion
+        now = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
+        lo = now - float(minutes) * 60.0
+        blocks: list = []
+        for t0, rate, i, q in _sonar_runs(conn, lo, now + 5.0):
+            blocks.extend(b for b in sonar_motion.blocks(t0, rate, i, q)
+                          if b[1] > lo and b[1] <= now + 5.0)
+        if not blocks or now - max(b[1] for b in blocks) > sonar_motion.MAX_AGE_S:
+            return None
+        seen = False
+        try:
+            br = breathing if (breathing or {}).get("source") == "sonar" else \
+                _recent_breathing_of(conn, now, 3.0, "sonar")
+            seen = bool(br and br.get("rate_bpm") and abs(now - float(br.get("t"))) <= 180.0
+                        and float(br.get("quality") or 0.0) >= MIN_QUALITY)
+        except Exception:
+            seen = False
+        return sonar_motion.summarize(blocks, body_seen=seen)
+    except Exception:
+        return None
 
 
 def night_summary(conn, lo: float, hi: float, snore_times: Optional[List[float]] = None) -> dict:
@@ -431,5 +511,6 @@ def latest_check(conn, within_h: float = 18.0) -> Optional[dict]:
     return out
 
 
-__all__ = ["record_chunks", "chunks", "recent_breathing", "night_summary", "latest_check",
+__all__ = ["record_chunks", "chunks", "recent_breathing", "recent_sonar_movement",
+           "night_summary", "latest_check",
            "KINDS", "BEAT_SOURCE"]

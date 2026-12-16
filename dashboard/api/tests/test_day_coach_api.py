@@ -147,12 +147,170 @@ def test_day_nudges_once_each_and_switchable(auth_client, monkeypatch):
         assert sent == ["sleepctl-day-nap", "sleepctl-day-shower"]
         # off switch
         r = auth_client.put("/day/nudges/config", json={"monthly": False})
-        assert r.json() == {"nap": True, "shower": True, "monthly": False}
+        assert r.json() == {"nap": True, "shower": True, "monthly": False, "alcohol": True}
         assert "monthly" not in [n["kind"] for n in day_coach.due_day_nudges(repo, first)]
         # never during a sleep session
         monkeypatch.setattr(services, "_in_session", lambda repo: True)
         _clear(repo)
         assert day_coach.due_day_nudges(repo, noon) == []
     finally:
+        _clear(repo)
+        repo.close()
+
+
+# ------------------------------------------------------------------ the evening drink nudge
+def _drink(repo, when, value=1.0):
+    repo.conn.execute("INSERT OR REPLACE INTO apple_health (ts, metric, value, received) "
+                      "VALUES (?,?,?,?)", (when.isoformat(), "alcoholic_beverages", value,
+                                           when.isoformat()))
+    repo.conn.commit()
+
+
+def _no_drinks(repo):
+    repo.conn.execute("DELETE FROM apple_health WHERE metric = 'alcoholic_beverages'")
+    repo.conn.commit()
+
+
+def _alcohol_setup(monkeypatch, estimate):
+    """Pushes captured; the estimate stubbed (its own data rules: tests/test_alcohol_nudge.py)."""
+    from app import day_coach, services
+    from sleepctl.learning import alcohol_impact
+    sent, asked = [], []
+    monkeypatch.setattr(services, "_in_session", lambda repo: False)
+    monkeypatch.setattr(services, "_phone_push",
+                        lambda repo, title, body, tag, level="active": sent.append((tag, title, body)))
+    monkeypatch.setattr(day_coach, "_audit", lambda repo: {})
+
+    def est(conn, drinks=1.0):
+        asked.append(drinks)
+        return estimate(drinks) if estimate else None
+    monkeypatch.setattr(alcohol_impact, "drink_estimate", est)
+    return sent, asked
+
+
+def _line(drinks):
+    word = "2 drinks" if drinks >= 2 else "a drink"
+    return {"drinks": drinks, "outcome": "deep_min", "cost": 18.0, "unit": "min", "n": 7,
+            "text": f"Heads up: {word} usually costs you about 18 min of deep sleep "
+                    "(from 7 of your nights)."}
+
+
+def test_a_drink_logged_in_the_evening_sends_one_push_with_the_estimate(auth_client, monkeypatch):
+    from app import day_coach
+    sent, asked = _alcohol_setup(monkeypatch, _line)
+    repo = _repo()
+    try:
+        _clear(repo)
+        _no_drinks(repo)
+        day_coach.config_update(repo, {"nap": False, "shower": False, "monthly": False})
+        evening = datetime(2026, 12, 15, 18, 40)
+        assert day_coach.send_day_nudges(repo, evening) == []          # nothing logged
+        _drink(repo, datetime(2026, 12, 15, 18, 35))
+        due = day_coach.send_day_nudges(repo, evening)
+        assert [n["kind"] for n in due] == ["alcohol"]
+        assert sent == [("sleepctl-day-alcohol", "Tonight's drink and your sleep",
+                         "Heads up: a drink usually costs you about 18 min of deep sleep "
+                         "(from 7 of your nights).")]
+        # one an evening: not again a minute later, nor for a second drink
+        assert day_coach.send_day_nudges(repo, datetime(2026, 12, 15, 18, 41)) == []
+        _drink(repo, datetime(2026, 12, 15, 20, 0))
+        assert day_coach.send_day_nudges(repo, datetime(2026, 12, 15, 20, 1)) == []
+        assert len(sent) == 1
+        # the next evening it may speak again (two drinks: the 2-drink line)
+        _drink(repo, datetime(2026, 12, 16, 19, 0), 2.0)
+        due = day_coach.send_day_nudges(repo, datetime(2026, 12, 16, 19, 1))
+        assert [n["kind"] for n in due] == ["alcohol"] and "2 drinks" in sent[-1][2]
+    finally:
+        _no_drinks(repo)
+        _clear(repo)
+        repo.close()
+
+
+def test_the_drink_nudge_keeps_to_the_evening_the_switch_and_the_night(auth_client, monkeypatch):
+    from app import day_coach, services
+    sent, asked = _alcohol_setup(monkeypatch, _line)
+    repo = _repo()
+    try:
+        _clear(repo)
+        _no_drinks(repo)
+        day_coach.config_update(repo, {"nap": False, "shower": False, "monthly": False})
+        # a lunch drink is not an evening drink; an evening drink is not nudged after 23:00
+        _drink(repo, datetime(2026, 12, 15, 13, 0))
+        assert day_coach.due_day_nudges(repo, datetime(2026, 12, 15, 18, 0)) == []
+        _drink(repo, datetime(2026, 12, 15, 22, 50))
+        assert day_coach.due_day_nudges(repo, datetime(2026, 12, 15, 23, 0)) == []
+        assert day_coach.due_day_nudges(repo, datetime(2026, 12, 16, 0, 30)) == []
+        assert day_coach.due_day_nudges(repo, datetime(2026, 12, 16, 9, 0)) == []
+        at = datetime(2026, 12, 15, 22, 55)
+        assert [n["kind"] for n in day_coach.due_day_nudges(repo, at)] == ["alcohol"]
+        # never during a sleep session
+        monkeypatch.setattr(services, "_in_session", lambda repo: True)
+        assert day_coach.send_day_nudges(repo, at) == []
+        monkeypatch.setattr(services, "_in_session", lambda repo: False)
+        # the switch (default on) in the same config as the other day nudges
+        assert auth_client.get("/day/nudges/config").json()["alcohol"] is True
+        r = auth_client.put("/day/nudges/config", json={"alcohol": False})
+        assert r.status_code == 200 and r.json()["alcohol"] is False
+        assert day_coach.send_day_nudges(repo, at) == []
+        assert sent == []
+        auth_client.put("/day/nudges/config", json={"alcohol": True})
+        assert [n["kind"] for n in day_coach.send_day_nudges(repo, at)] == ["alcohol"]
+        assert len(sent) == 1
+    finally:
+        _no_drinks(repo)
+        _clear(repo)
+        repo.close()
+
+
+def test_without_enough_nights_the_drink_nudge_stays_silent(auth_client, monkeypatch):
+    from app import day_coach
+    sent, asked = _alcohol_setup(monkeypatch, None)                    # no honest estimate
+    repo = _repo()
+    try:
+        _clear(repo)
+        _no_drinks(repo)
+        day_coach.config_update(repo, {"nap": False, "shower": False, "monthly": False})
+        _drink(repo, datetime(2026, 12, 15, 19, 0))
+        for minute in range(1, 6):
+            assert day_coach.send_day_nudges(repo, datetime(2026, 12, 15, 19, minute)) == []
+        assert sent == [] and asked == [1.0]            # asked once for this dose, not every minute
+        _drink(repo, datetime(2026, 12, 15, 20, 0))     # a second drink: the other bucket, once
+        for minute in range(1, 4):
+            assert day_coach.send_day_nudges(repo, datetime(2026, 12, 15, 20, minute)) == []
+        assert sent == [] and asked == [1.0, 2.0]
+        # a broken estimate is silence too, never an error in the minute loop
+        from sleepctl.learning import alcohol_impact
+
+        def boom(conn, drinks=1.0):
+            raise RuntimeError("x")
+        monkeypatch.setattr(alcohol_impact, "drink_estimate", boom)
+        _clear(repo)
+        day_coach.config_update(repo, {"nap": False, "shower": False, "monthly": False})
+        assert day_coach.send_day_nudges(repo, datetime(2026, 12, 15, 21, 0)) == []
+    finally:
+        _no_drinks(repo)
+        _clear(repo)
+        repo.close()
+
+
+def test_the_real_estimate_runs_against_the_box_database(auth_client, monkeypatch):
+    """Unstubbed: whatever the database holds, a logged drink ends in a push or in silence."""
+    from app import day_coach, services
+    sent = []
+    monkeypatch.setattr(services, "_in_session", lambda repo: False)
+    monkeypatch.setattr(services, "_phone_push",
+                        lambda repo, title, body, tag, level="active": sent.append(tag))
+    monkeypatch.setattr(day_coach, "_audit", lambda repo: {})
+    repo = _repo()
+    try:
+        _clear(repo)
+        _no_drinks(repo)
+        day_coach.config_update(repo, {"nap": False, "shower": False, "monthly": False})
+        _drink(repo, datetime(2026, 12, 15, 19, 0))
+        due = day_coach.send_day_nudges(repo, datetime(2026, 12, 15, 19, 1))
+        assert [n["kind"] for n in due] in ([], ["alcohol"])
+        assert sent == ["sleepctl-day-alcohol"] * len(due)
+    finally:
+        _no_drinks(repo)
         _clear(repo)
         repo.close()
