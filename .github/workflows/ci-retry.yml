@@ -39,16 +39,18 @@ jobs:
         run: |
           set -uo pipefail
           jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
-          # never picked up = ended without a runner and without one step
+          # never picked up (no runner, no step: "not acquired by Runner"), or the Mac itself died
+          # mid-job ("lost communication with the server"): infrastructure, not the code
           ids=$(echo "$jobs" | jq -r '.jobs[]
-                | select(.conclusion == "cancelled" or .conclusion == "failure")
-                | select(((.runner_id // 0) == 0) and (((.steps // []) | length) == 0)) | .id')
+                | select(.conclusion == "cancelled" or .conclusion == "failure") | .id')
           dropped=0
           for id in $ids; do
             if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2>/dev/null \
-                 | grep -q "not acquired by Runner"; then dropped=$((dropped + 1)); fi
+                 | grep -qE "not acquired by Runner|runner lost communication with the server"; then
+              dropped=$((dropped + 1))
+            fi
           done
-          echo "attempt $ATTEMPT: $dropped job(s) never got a Mac"
+          echo "attempt $ATTEMPT: $dropped job(s) never got a Mac or lost it"
           if [ "$dropped" -eq 0 ]; then echo "nothing to retry (real failures are not retried)"; exit 0; fi
           # a newer commit on the branch has its own run: leave this one (re-running it would join
           # the branch's concurrency group and CANCEL the newer run, 2026-12-16). Checked again
