@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+# A job GitHub's Macs never pick up is re-run by .github/workflows/ci-retry.yml (up to 8 attempts).
+# Attempts 1-2 ask for macos-15, 3-4 for macos-26 (the same Xcode 26, another image), 5+ for the
+# Intel Macs (another pool altogether): `runs-on` below.
+
 concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
@@ -19,7 +23,7 @@ concurrency:
 jobs:
   build:
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: macos-15
+    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +38,7 @@ jobs:
 
   test:
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: macos-15
+    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +51,7 @@ jobs:
   # limit, so every shard's results (check-run annotations) come back even if one hangs.
   ui:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
-    runs-on: macos-15
+    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -65,6 +69,8 @@ jobs:
             mode: uitest
             kit: "1"
             only: ""
+            # the glitch check has its own shard (and wants a bed nobody else has touched)
+            skip: "PhoneGlitchTests"
             limit: 200
           - shard: watch
             mode: watchuitest
@@ -84,6 +90,7 @@ jobs:
         timeout-minutes: ${{ matrix.limit }}
         env:
           ONLY: ${{ matrix.only }}
+          SKIP: ${{ matrix.skip }}
           KIT: ${{ matrix.kit }}
         run: bash ios/scripts/ci_build.sh ${{ matrix.mode }}
       - name: Results
