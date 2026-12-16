@@ -18,7 +18,7 @@ jobs:
       group: ios-testflight
       cancel-in-progress: false
     # dropped by GitHub's Macs? ci-retry.yml re-runs it; another kind of Mac from the 3rd attempt
-    runs-on: ${{ github.run_attempt >= 4 && 'macos-15-intel' || (github.run_attempt >= 2 && 'macos-26' || 'macos-15') }}
+    runs-on: ${{ github.run_attempt >= 2 && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}

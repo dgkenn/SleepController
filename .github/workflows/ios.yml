@@ -13,9 +13,11 @@ permissions:
   contents: read
 
 # A job GitHub's Macs never pick up is re-run by .github/workflows/ci-retry.yml (up to 8 attempts).
-# Attempt 1 asks for macos-15, 2-3 for macos-26 (the same Xcode 26, another image), 4+ for the
-# Intel Macs (another pool altogether): `runs-on` below. (2026-12-14..16: ~40% of macos-15 jobs
-# were never picked up.) Build and unit tests share ONE job, so a push needs one Mac, not two.
+# `build` asks for macos-15 (arm, ~8 min) on attempt 1 and the Intel Macs (another pool, ~15 min,
+# picked up at once on 2026-12-16 while arm macos-15 and macos-26 were dropped 3 times running)
+# from attempt 2. `ui` goes macos-15, macos-26 (2-3), Intel (4+): its time limits assume arm.
+# (2026-12-14..16: ~40% of macos-15 jobs were never picked up.) Build and unit tests share ONE
+# job, so a push needs one Mac, not two. GitHub retires the Intel Macs in 2027.
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -35,7 +37,7 @@ jobs:
   build:
     needs: names
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: ${{ github.run_attempt >= 4 && 'macos-15-intel' || (github.run_attempt >= 2 && 'macos-26' || 'macos-15') }}
+    runs-on: ${{ github.run_attempt >= 2 && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4

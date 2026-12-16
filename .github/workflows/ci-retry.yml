@@ -4,7 +4,7 @@ name: CI retry
 # hosted even after multiple attempts"): the job is cancelled without running a single step and
 # the run fails though nothing was built or tested (2026-12-15: most of the day's runs). This
 # re-runs exactly those jobs, on an Ubuntu runner (plentiful), with a back-off, up to 8 attempts;
-# from the 2nd attempt the iOS workflows ask for another kind of Mac (see their `runs-on`).
+# from the 2nd attempt the iOS workflows ask for another kind of Mac (Intel for build/TestFlight) (see their `runs-on`).
 # A job that ran and failed is a real failure and is NOT retried; neither is a run a newer
 # commit on the same branch has replaced. Runs for every branch (workflow_run lives on the
 # default branch).
@@ -62,7 +62,8 @@ jobs:
             [ -n "$newest" ] && [ "$newest" != "$RUN_ID" ] && echo "superseded by run $newest"
           }
           if superseded; then exit 0; fi
-          wait=$((ATTEMPT * 180)); [ "$wait" -gt 900 ] && wait=900
+          # attempt 2 goes to another pool of Macs (Intel): no point waiting for it
+          wait=$(((ATTEMPT - 1) * 180)); [ "$wait" -gt 900 ] && wait=900
           echo "waiting ${wait}s for Mac capacity, then re-running the dropped job(s)"
           sleep "$wait"
           if superseded; then exit 0; fi
