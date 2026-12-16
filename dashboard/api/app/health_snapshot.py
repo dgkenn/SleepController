@@ -367,6 +367,17 @@ def _biomarkers_block(repo) -> dict:
         return {"error": type(exc).__name__}
 
 
+def _insight_block(repo) -> dict:
+    """The insight spine (docs/INSIGHT_SPINE.md): feed items by kind, evidence-gate decisions,
+    which reward Autopilot's nights used, experiment verdicts. Counts only -- never a value, a
+    factor, a direction or a date (public branch)."""
+    try:
+        from app import insights_api
+        return insights_api.snapshot(repo)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+
+
 def _automation_block(repo) -> dict:
     """iPhone sleep-schedule automations: event counts and what the last one did, no times."""
     try:
@@ -489,6 +500,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "learning_program": _learning_block(repo),
         "data_center": _data_center_block(repo),
         "biomarkers": _biomarkers_block(repo),
+        "insight": _insight_block(repo),
         "dreamt": _dreamt_block(_resolve_run_dir(run_dir)),
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }

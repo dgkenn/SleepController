@@ -750,6 +750,7 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
     hist = _kv_get(conn, "autopilot_plans", {}) or {}
     today = datetime.now().date()
     scored = []
+    rewards: Dict[str, str] = {}
     # Once per scoring change, every night is rescored whatever its age, so the fit never mixes
     # two scales (2: awakenings weighted by time awake).
     rescore_all = int(_kv_get(conn, KV_SCORE_VERSION, 1) or 1) < SCORE_VERSION
@@ -777,9 +778,24 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
         rows = score_night(conn, nd, rec, lag_min=lag_min)
         if rows:
             scored.append(nd)
+            # The night's reward (sleepctl.insight.reward): the night-outcome score in this
+            # model's own unit, the old awakening reward logged beside it. A night below the
+            # coverage threshold is not learned from; a night without a score, or any failure
+            # here, keeps the awakening reward score_night just wrote. No bound is touched:
+            # only the ``awakenings`` number of the rows above can change.
+            try:
+                from sleepctl.insight import reward as _reward
+                rewards[nd] = _reward.apply(conn, nd, rows)["used"]
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                rewards[nd] = "awakenings"
     if rescore_all:
         _kv_set(conn, KV_SCORE_VERSION, SCORE_VERSION)
-    state = {"updated": datetime.now().isoformat(timespec="seconds"), "scored": scored}
+    state = {"updated": datetime.now().isoformat(timespec="seconds"), "scored": scored,
+             "reward": rewards}
     try:
         f = fit(conn)
         state.update(best=f["best"], nights=f["nights"])

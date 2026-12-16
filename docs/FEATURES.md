@@ -176,3 +176,13 @@ snapshot.
 Private throughout: the new endpoints are login-gated like the rest, and nothing is added to the
 public health snapshot. Permissions are asked only from a button (never automatically, never under
 the UI tests).
+## Added 2026-12-16: the insight spine
+
+| Feature | Where | Doc | Verified by |
+|---|---|---|---|
+| One baseline service ("normal for you" for any metric or biomarker), used by the morning readiness, the readiness drivers, the illness support signals and the night outcomes | box | `INSIGHT_SPINE.md` (A) | `tests/test_insight_spine.py` |
+| One definition of a good night: the outcome vector, the 0-100 night score, a per-night coverage score; experiments, records, weekly / monthly reports and Autopilot's reward use it (`GET /insights/outcomes`, `/insights/autopilot-reward`) | box | `INSIGHT_SPINE.md` (B) | `tests/test_insight_spine.py`, `dashboard/api/tests/test_insights_spine_api.py` |
+| Evidence gate on nudges: the daylight and drink pushes (and the phone's caffeine / meal / movement reminders, via `nudge` in `/day/*`) go out with a confirmed personal effect, as a rate-limited gentle default while still unknown, never when your data says "no effect"; every nudge carries `why` | box, iPhone | `INSIGHT_SPINE.md` (C) | same |
+| Insight feed: every module's findings ranked, de-duplicated, dismissible (`GET /insights/feed`, `POST /insights/feed/{id}/dismiss`), and the one thing for Home (`GET /insights/now`) | box, iPhone | `INSIGHT_SPINE.md` (D) | same |
+| Closed loop: the strongest confirmed driver is offered as a 2-week experiment (generic `change_<factor>` template); its result is published and fed back as a confirmed / refuted effect | box, iPhone | `INSIGHT_SPINE.md` (E) | same |
+| Readiness and day plan name the markers that moved the call (`drivers`); illness watch gains supporting signals; `/watch/today` gains `attention` and `tonight.suggested_bed` / `regularity_note`; the doctor report gains the breathing markers; `GET /tonight/context` (advisory: tonight's factors, confirmed effects, a controller-neutral adjustment) | box, Watch, iPhone | `INSIGHT_SPINE.md` (F) | same |

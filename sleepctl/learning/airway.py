@@ -386,8 +386,28 @@ def report(conn, nights: int = 14) -> dict:
         if s_share >= 0.7 and m_share <= 0.5:
             notes.append(f"Most snoring ({s_share:.0%}) happens in one sleeping position you spend "
                          f"only {m_share:.0%} of the night in: positional snoring, often the back.")
+    # The breathing biomarkers against YOUR usual range, with the breathing-rate trend
+    # (sleepctl.insight.wiring.airway_markers; additive).
+    markers: dict = {"markers": [], "resp_rate_trend": None}
+    try:
+        from sleepctl.insight import wiring
+        markers = wiring.airway_markers(conn)
+        for m in markers["markers"]:
+            if m.get("status") in ("high", "low") and m["key"] != "spo2_min":
+                word = "above" if m["status"] == "high" else "below"
+                notes.append(f"{m['name']} is {word} your own usual range.")
+        tr = markers.get("resp_rate_trend") or {}
+        if tr.get("direction") in ("rising", "falling"):
+            notes.append(f"Overnight breathing rate has been {tr['direction']} over the last "
+                         f"30 days ({tr['slope_per_week']:+.2f}/min per week).")
+    except Exception:
+        pass
+    summary["snore_min_total"] = (sum(r["snore_min"] for r in snore_known if r["snore_min"])
+                                  if snore_measured else None)
+    summary["spo2_min_night_mean"] = _mean(r["spo2_min"] for r in spo2_nights)
     return {
         "generated": datetime.now().isoformat(timespec="minutes"),
+        "markers": markers["markers"], "resp_rate_trend": markers["resp_rate_trend"],
         "summary": summary, "nights": rows, "stands_out": notes, "not_measured": missing,
         "caveats": [
             "Consumer devices (Apple Watch, Eight Sleep Pod): not a diagnostic sleep study.",

@@ -310,6 +310,9 @@ def add_to_watch_today(repo, out: dict, audit: Optional[dict], now: datetime) ->
         "earlier_by_min": bed.get("earlier_by_min"),
         "actions": p.get("actions"), "illness": p.get("illness"),
         "tonight_comfort": p.get("tonight_comfort"), "focus_window": p.get("focus_window"),
+        # which markers moved the call (insight.wiring.readiness_drivers)
+        "drivers": [{k: d.get(k) for k in ("key", "name", "status", "text")}
+                    for d in p.get("drivers") or []],
     }
     e = p.get("energy") or {}
     if e:

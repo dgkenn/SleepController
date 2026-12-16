@@ -919,6 +919,18 @@ def perfect_weights_view(repo) -> dict:
             "is_personalized": learned != prior,
             "rationale": t.rationale,
         }
+    # ONE definition of a good night (sleepctl.insight.outcomes), beside the index
+    try:
+        from sleepctl.insight import outcomes, tunables
+        if tunables.get(repo.conn, "outcomes_for_perfect_weights"):
+            tab = outcomes.table(repo.conn, days=30)
+            last = tab[max(tab)] if tab else None
+            out["night_score"] = {
+                "latest": None if last is None else {k: last[k] for k in (
+                    "date", "score", "usable", "components", "coverage")},
+                "summary": outcomes.summary(tab), "definition": outcomes.describe()}
+    except Exception:
+        out["night_score"] = None
     return out
 
 
@@ -4868,6 +4880,10 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
         out["calendar"] = audit["calendar"]
     if t:
         out["tonight"] = {k: t.get(k) for k in ("in_bed_by", "asleep_by", "lights_down_by", "wake")}
+        # advice fields from sleep regularity + body-clock phase (advisory; insight.wiring)
+        for k in ("suggested_bed", "suggested_wake_window", "regularity_note"):
+            if k in t:
+                out["tonight"][k] = t.get(k)
         out["wake_is_usual"] = bool(t.get("wake_is_usual"))
         try:
             hh, mm = (int(x) for x in str(t["in_bed_by"]).split(":"))
@@ -4957,8 +4973,19 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
         if r:
             out["readiness"] = {k: r.get(k) for k in ("score", "call", "advice", "reasons",
                                                       "illness_watch", "illness_text")}
+            # which markers moved the call (insight.wiring.readiness_drivers)
+            out["readiness"]["drivers"] = [
+                {k: d.get(k) for k in ("key", "name", "status", "value", "unit", "points",
+                                       "text")}
+                for d in r.get("drivers") or [] if d.get("moved")]
     except Exception:
         pass
+    # the one marker out of your range, else null (Watch face / widgets)
+    try:
+        from sleepctl.insight import wiring
+        out["attention"] = wiring.attention(repo.conn, now.date())
+    except Exception:
+        out["attention"] = None
     try:
         from sleepctl.learning import shift_plan
         p = shift_plan.active(repo.conn)
@@ -5262,7 +5289,9 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
                 out.append({"kind": "air", "key": now.isoformat(timespec="minutes"),
                             "title": "Stale bedroom air",
                             "body": f"CO2 is {ppm:.0f} ppm in the bedroom. Open a window a crack "
-                                    f"or run a fan before bed; sleep is lighter above ~1000."})
+                                    f"or run a fan before bed; sleep is lighter above ~1000.",
+                            "why": f"The bedroom sensor reads {ppm:.0f} ppm (exempt from the "
+                                   f"evidence gate: air quality)."})
         except Exception:
             pass
     # daylight: late morning, none yet
@@ -5272,9 +5301,15 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
             and _health_live(repo, datetime.now(timezone.utc))):
         dl, _ = _health_today(repo, "time_in_daylight", now)
         if dl < DAYLIGHT_NUDGE_BELOW_MIN:
-            out.append({"kind": "daylight", "key": today, "title": "Get some daylight",
-                        "body": "No outdoor light yet today. 15 minutes outside before noon "
-                                "keeps your body clock early, so tonight's sleep comes on time."})
+            # A behavioural nudge about a factor: only with a confirmed personal effect, or as
+            # a rate-limited gentle default while there is too little data to judge; never when
+            # your data says daylight makes no difference (sleepctl.insight.evidence).
+            g = nudge_gate(repo, "daylight", now)
+            if g["allowed"]:
+                out.append({"kind": "daylight", "key": today, "title": "Get some daylight",
+                            "body": "No outdoor light yet today. 15 minutes outside before noon "
+                                    "keeps your body clock early, so tonight's sleep comes on "
+                                    "time.", "why": g["why"], "gentle": g["gentle"]})
     # weekly review: Sunday evening
     wk = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]:02d}"
     if (cfg["weekly"] and now.weekday() == WEEKLY_NUDGE_DAY and sent.get("weekly") != wk
@@ -5283,8 +5318,32 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
         if rv.get("nights", 0) >= 3:
             sug = (rv.get("suggestion") or {}).get("text") or ""
             out.append({"kind": "weekly", "key": wk, "title": "Your week of sleep",
-                        "body": (rv.get("headline") or "") + (" " + sug if sug else "")})
+                        "body": (rv.get("headline") or "") + (" " + sug if sug else ""),
+                        "why": (rv.get("suggestion") or {}).get("why")
+                        or "The last 7 nights against the 4 weeks before."})
     return out
+
+
+def nudge_gate(repo, kind: str, now: datetime | None = None, record: bool = True) -> dict:
+    """The evidence gate's decision for a nudge kind (sleepctl.insight.evidence.gate). A gate
+    that cannot be computed lets the nudge through as before, saying so."""
+    try:
+        from sleepctl.insight import evidence
+        return evidence.gate(repo.conn, kind, now, record=record)
+    except Exception:
+        return {"allowed": True, "decision": "error", "status": None, "gentle": False,
+                "why": "Still learning.", "kind": kind, "factor": None, "evidence": None,
+                "next_gentle": None}
+
+
+def nudge_sent(repo, n: dict, now: datetime | None = None) -> None:
+    """A nudge went out: a gentle default starts its rate limit."""
+    if n.get("gentle"):
+        try:
+            from sleepctl.insight import evidence
+            evidence.sent(repo.conn, n["kind"], now)
+        except Exception:
+            pass
 
 
 def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
@@ -5299,6 +5358,7 @@ def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
                         level="active")
         except Exception:
             pass
+        nudge_sent(repo, n, now)
         sent[n["kind"]] = n["key"]
         try:
             repo.log_event("wellness", "info", f"nudge_{n['kind']}", n["body"][:200], {})
