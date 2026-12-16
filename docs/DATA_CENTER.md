@@ -164,7 +164,8 @@ or `[{key, label, unit, series}]`. Anything else, or any error, means no biomark
   `snoring`, `short_before` (binary), and `caffeine_mg`, `caffeine_last_h`, `workout_min`,
   `daylight_min`, `room_temp_f`, `bed_temp_f`, `mood`, `screen_min` (dose: split at your own
   median, given as `threshold`).
-- Outcomes: `deep_min`, `rem_min`, `awakenings`, `hr_nadir`, `hrv`, `onset_latency_min`,
+- Outcomes: `deep_min`, `rem_min`, `awakenings`, `waso_min` (time awake in the night),
+  `hr_nadir`, `hrv`, `onset_latency_min`,
   `next_mood` (the next day's State of Mind), `readiness` (next-morning recovery score).
 - Gating: a factor / cell is judged only with 5 nights on each side (else `not_enough` and
   "Not enough data yet (n=a vs b)"). Each judged cell: Mann-Whitney U, then Benjamini-Hochberg
@@ -224,7 +225,10 @@ Cached 15 minutes (until any source table grows). Associations, not causes.
 }
 ```
 
-The night score is the mean of each measure's robust z against your 90-day baseline (sleep,
+Best / worst nights are ranked by the night-outcome score (`night_score`, 0-100;
+`ranked_by: "night_score"`, docs/INSIGHT_SPINE.md) once 5 nights have a usable one; nights
+below the coverage threshold are not judged. Until then, and always as `score`, the composite z
+ranks: the mean of each measure's robust z against your 90-day baseline (sleep,
 efficiency, deep, REM, awakenings/h, HRV, lowest HR at half weight, readiness), signed so higher
 is better; a night needs 3 measures. "likely" marks a factor present that night that the drivers
 analysis found to worsen your numbers.

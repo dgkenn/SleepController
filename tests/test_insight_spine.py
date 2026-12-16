@@ -279,6 +279,21 @@ def test_b_experiments_are_scored_with_the_night_score():
     assert "night_score" not in ex.analyze_experiment(repo, exp["id"])
 
 
+def test_b_the_standing_programme_judges_new_experiments_on_the_night_score_when_it_can():
+    from sleepctl.learning import auto_experiments as ae
+    today = datetime.now().date()
+    c = schema.connect(":memory:")
+    synthetic.tables(c)
+    repo = _repo(c)
+    assert ae.metric(repo) == "recovery_score"                  # no scored nights: as before
+    synthetic.fill(c, today, nights=20, seed=5)
+    assert ae.metric(repo) == "night_score"
+    assert ae._spec(ae.PROGRAM[0], ae.metric(repo))["metric"] == "night_score"
+    assert ae._spec(ae.PROGRAM[0])["metric"] == "recovery_score"
+    tunables.update(c, {"outcomes_for_experiments": False})
+    assert ae.metric(repo) == "recovery_score"
+
+
 # ============================================================ Autopilot's reward
 def _ap_rows(nd, early=1.0, middle=2.0, late=1.0, mw_late=0):
     return [(nd, "early", -0.5, "mild", 3.0, early, 0, 0, "apple", 0, 1.0, ""),

@@ -162,3 +162,14 @@ snapshot.
 | Adaptive daily movement target: your usual day × readiness (push ×1.1 / maintain / recover ×0.8), pace by your own daily rhythm, from Health's deduplicated hourly steps (`GET /day/movement`) | Today tab, Watch day screen, box | `MOVEMENT.md` | `tests/test_movement_target.py`, `ios/Tests/MovementTests.swift` |
 | Movement breaks after ~50 min still: notifications planned ahead and re-planned on new steps, skipped in meetings (`GET /day/busy`), quiet hours, asleep, away; reach the Watch as a tap (off by default) | iPhone, Watch, box | `MOVEMENT.md` | `tests/test_movement_target.py`, `ios/Tests/MovementTests.swift` |
 | Walk after meals: "I just ate" → a reminder ~12 min later, cancelled by 600+ steps; meals shown walked / pending / missed | Today tab, box | `MOVEMENT.md` | `dashboard/api/tests/test_movement_api.py`, `ios/Tests/MovementTests.swift` |
+
+## Added 2026-12-16: the insight spine
+
+| Feature | Where | Doc | Verified by |
+|---|---|---|---|
+| One baseline service ("normal for you" for any metric or biomarker), used by the morning readiness, the readiness drivers, the illness support signals and the night outcomes | box | `INSIGHT_SPINE.md` (A) | `tests/test_insight_spine.py` |
+| One definition of a good night: the outcome vector, the 0-100 night score, a per-night coverage score; experiments, records, weekly / monthly reports and Autopilot's reward use it (`GET /insights/outcomes`, `/insights/autopilot-reward`) | box | `INSIGHT_SPINE.md` (B) | `tests/test_insight_spine.py`, `dashboard/api/tests/test_insights_spine_api.py` |
+| Evidence gate on nudges: the daylight and drink pushes (and the phone's caffeine / meal / movement reminders, via `nudge` in `/day/*`) go out with a confirmed personal effect, as a rate-limited gentle default while still unknown, never when your data says "no effect"; every nudge carries `why` | box, iPhone | `INSIGHT_SPINE.md` (C) | same |
+| Insight feed: every module's findings ranked, de-duplicated, dismissible (`GET /insights/feed`, `POST /insights/feed/{id}/dismiss`), and the one thing for Home (`GET /insights/now`) | box, iPhone | `INSIGHT_SPINE.md` (D) | same |
+| Closed loop: the strongest confirmed driver is offered as a 2-week experiment (generic `change_<factor>` template); its result is published and fed back as a confirmed / refuted effect | box, iPhone | `INSIGHT_SPINE.md` (E) | same |
+| Readiness and day plan name the markers that moved the call (`drivers`); illness watch gains supporting signals; `/watch/today` gains `attention` and `tonight.suggested_bed` / `regularity_note`; the doctor report gains the breathing markers; `GET /tonight/context` (advisory: tonight's factors, confirmed effects, a controller-neutral adjustment) | box, Watch, iPhone | `INSIGHT_SPINE.md` (F) | same |

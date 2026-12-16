@@ -5,7 +5,8 @@ on a few Watch outcomes. This generalises it to the whole data center: more fact
 ones taken straight from ``disruptors`` -- the check-in chips, late meals, evening workouts,
 noisy nights -- and DOSE factors split at your own median: caffeine mg, the time of the last
 caffeine, workout minutes, daylight, bedtime irregularity, room and bed temperature, mood,
-screen time) against more outcomes (deep and REM minutes, awakenings, lowest heart rate, HRV,
+screen time) against more outcomes (deep and REM minutes, awakenings, time awake in the night,
+lowest heart rate, HRV,
 time to fall asleep, the next day's mood and readiness), over every night the box knows
 (``learning.night_metrics``: Apple's, ours and Eight Sleep's whole history).
 
