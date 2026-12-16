@@ -70,7 +70,7 @@ final class WatchStressCoach: NSObject, UNUserNotificationCenterDelegate, @unche
         let read: Set<HKObjectType> = [hr, HKQuantityType(.restingHeartRate),
                                        HKQuantityType(.stepCount), HKObjectType.workoutType()]
         do {
-            try await store.requestAuthorization(toShare: [], read: read)
+            try await store.ask(toShare: [], read: read)
         } catch {
             return
         }

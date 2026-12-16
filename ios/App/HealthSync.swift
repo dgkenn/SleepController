@@ -74,7 +74,7 @@ final class HealthSync: @unchecked Sendable {
 
     func requestAuthorization() async throws {
         let read = Set(kinds.map { $0.0 as HKObjectType })
-        try await store.requestAuthorization(toShare: [], read: read)
+        try await store.ask(toShare: [], read: read)
     }
 
     /// Ask HealthKit to wake the app when any of these types gets new samples.

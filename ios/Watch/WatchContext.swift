@@ -14,7 +14,7 @@ struct WatchContextView: View {
     @Environment(HeartStreamer.self) private var heart
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tl in
+        WatchTicking { tl in
             let phase = DayContext.phase(now: tl.date,
                                          sessionRunning: model.status?.isSessionRunning ?? false,
                                          today: model.today)
@@ -297,7 +297,7 @@ enum WatchLog {
 
     private static func save(_ s: HKSample, _ t: HKSampleType) async -> Bool {
         do {
-            try await store.requestAuthorization(toShare: [t], read: [])
+            try await store.ask(toShare: [t], read: [])
             try await store.save(s)
             return true
         } catch {

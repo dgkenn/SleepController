@@ -53,10 +53,20 @@ final class AppModel {
     var lastUpdated: Date? = Store.shared.lastStatusAt
 
     /// The day at a glance (GET /watch/today) and where you are: the Home card follows them.
-    var today: WatchToday?
+    /// Cached (under a day old) so Home opens with the same cards as last time: without it
+    /// the day's cards arrived a moment after launch and pushed the dial down under a finger.
+    var today: WatchToday? = AppModel.cachedToday()
     var place: Place = .unknown
     private var todayAt: Date?
     private var roomAt: Date?
+
+    private static func cachedToday() -> WatchToday? {
+        guard Store.testBox == nil,             // each UI test starts from its own scenario
+              let at = Store.shared.defaults.object(forKey: "phone.today.at") as? Date,
+              Date().timeIntervalSince(at) < 18 * 3600,
+              let d = Store.shared.defaults.data(forKey: "phone.today") else { return nil }
+        return try? JSON.decoder.decode(WatchToday.self, from: d)
+    }
 
     private let api = APIClient.shared
     private var pollTask: Task<Void, Never>?
@@ -205,7 +215,13 @@ final class AppModel {
                 try? await api.presence(atHome: true, source: "phone-wifi")
             }
             place = p
-            today = try? await api.watchToday()
+            if let t = try? await api.watchToday() {
+                today = t
+                if let d = try? JSON.encoder.encode(t) {
+                    Store.shared.defaults.set(d, forKey: "phone.today")
+                    Store.shared.defaults.set(Date(), forKey: "phone.today.at")
+                }
+            }
         }
         if alertsAt == nil || Date().timeIntervalSince(alertsAt!) > 300 {
             alertsAt = Date()
@@ -248,25 +264,41 @@ final class AppModel {
     }
 
     /// Run an action, show its error, then refresh.
-    func run(_ name: String, _ action: @escaping () async throws -> Void) async {
-        guard !inFlight.contains(name) else { return }
+    /// The newest action asked for while one of the same name was still on its way
+    /// (`latestWins`): sent when the first is back.
+    private var queued: [String: () async throws -> Void] = [:]
+
+    /// One action to the box. A second tap on the same button while the first is in flight is
+    /// dropped (a double-tapped Snooze snoozed twice) -- unless `latestWins`: for a control with
+    /// several positions (Auto / Manual / View, power) the second tap is a DIFFERENT choice, and
+    /// dropping it left the control showing a choice the bed never got.
+    func run(_ name: String, latestWins: Bool = false,
+             _ action: @escaping () async throws -> Void) async {
+        guard !inFlight.contains(name) else {
+            if latestWins { queued[name] = action }
+            return
+        }
         inFlight.insert(name)
         busy = name
-        defer {
-            inFlight.remove(name)
-            busy = inFlight.first
+        var next: (() async throws -> Void)? = action
+        while let act = next {
+            do {
+                try await act()
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            next = queued.removeValue(forKey: name)
         }
-        do {
-            try await action()
-            error = nil
+        inFlight.remove(name)
+        busy = inFlight.first
+        if error == nil {
             // the daemon applies within ~1 s; the refresh after it must not hold every button
             // disabled (it did, for ~2 s after any tap)
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 await self?.refresh()
             }
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 
@@ -356,15 +388,15 @@ final class AppModel {
     func setMode(_ mode: String) async {
         pendingMode = mode
         pendingAt = Date()
-        await run("mode") { try await self.api.setMode(mode) }
-        if error != nil { pendingMode = nil }
+        await run("mode", latestWins: true) { try await self.api.setMode(mode) }
+        if error != nil, !inFlight.contains("mode") { pendingMode = nil }
     }
 
     func setPower(_ on: Bool) async {
         pendingPower = on
         pendingAt = Date()
-        await run("power") { try await self.api.power(on) }
-        if error != nil { pendingPower = nil }
+        await run("power", latestWins: true) { try await self.api.power(on) }
+        if error != nil, !inFlight.contains("power") { pendingPower = nil }
     }
 
     func snooze(minutes: Int? = nil) async {

@@ -16,7 +16,7 @@ enum HealthLog {
     }
 
     static func authorize() async throws {
-        try await store.requestAuthorization(toShare: shareTypes, read: [])
+        try await store.ask(toShare: shareTypes, read: [])
     }
 
     static func caffeine(mg: Double, at date: Date = Date()) async throws {

@@ -148,7 +148,7 @@ struct WatchDial: View {
             if let w = s?.wake?.wakeTime {
                 Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
             }
-            TimelineView(.periodic(from: .now, by: 30)) { tl in
+            WatchTicking { tl in
                 if let t = model.lastUpdated, tl.date.timeIntervalSince(t) > 90 {
                     Text("Last update \(Int(tl.date.timeIntervalSince(t) / 60)) min ago")
                         .font(.system(size: 10)).foregroundStyle(.orange)
@@ -334,7 +334,7 @@ enum WatchMood {
         let store = HKHealthStore()
         let type = HKSampleType.stateOfMindType()
         do {
-            try await store.requestAuthorization(toShare: [type], read: [])
+            try await store.ask(toShare: [type], read: [])
             let mood = HKStateOfMind(date: Date(), kind: .dailyMood,
                                      valence: max(-1, min(1, valence)), labels: [], associations: [])
             try await store.save(mood)

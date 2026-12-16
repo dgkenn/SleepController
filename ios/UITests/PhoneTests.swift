@@ -247,8 +247,20 @@ final class PhoneFlowTests: CrawlTestCase {
             return (a?["ringing"] as? Bool) != true && a?["snoozed_until"] as? String == nil
         }
         step(flow, "Alarm off: not ringing, not snoozed", quiet)
+        // "Alarm off, keep sleeping": the night goes on, and with the next status Home goes back
+        // to the dim night screen. Let it (the alarm card's own "I'm awake" disappears under a
+        // tap aimed at it during the change), then use whichever "I'm awake" is showing.
+        Thread.sleep(forTimeInterval: 3)
         let r2 = box.requestMark, c2 = box.commandMark
-        if app.buttons["alarm.awake"].waitForExistence(timeout: 10) {
+        _ = waitUntil(10) {
+            self.app.buttons["alarm.awake"].exists || self.app.buttons["session.awake"].exists
+                || self.app.buttons["night.awake"].exists
+        }
+        if app.buttons["night.awake"].exists {
+            app.buttons["night.awake"].tap()
+            let yes = app.sheets.buttons["I'm awake"].firstMatch
+            if yes.waitForExistence(timeout: 5) { yes.tap() }
+        } else if app.buttons["alarm.awake"].exists {
             app.buttons["alarm.awake"].tap()
         } else if app.buttons["session.awake"].exists {
             app.buttons["session.awake"].tap()

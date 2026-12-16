@@ -229,7 +229,7 @@ class CrawlTestCase: XCTestCase {
     func record(_ screen: String, _ key: String, _ intent: Intent?, _ result: String, _ detail: String,
                 requests: [FakeBox.Request] = []) {
         let sent = requests.filter { !($0.method == "GET" && $0.path == "/status") }
-            .map(\.line)
+            .map(\.detail)
         rows.append(["platform": platform, "screen": screen, "button": key,
                      "does": intent?.does ?? "(not in the catalog)", "result": result,
                      "detail": detail, "requests": Array(sent.prefix(6)),
@@ -297,7 +297,11 @@ class CrawlTestCase: XCTestCase {
         } else if let i = intent {
             if i.leavesApp { _ = waitUntil(2.5) { app.state != .runningForeground } }
             for c in i.calls {
-                if let miss = waitCall(c, since: req0, cmdSince: cmd0) { ok = false; notes.append(miss) }
+                if let miss = waitCall(c, since: req0, cmdSince: cmd0) {
+                    ok = false
+                    notes.append(miss)
+                    if miss.hasPrefix("no ") { notes.append(describeScreen()) }
+                }
             }
             if let o = i.opens, !waitUntil(6, { exists(o) }) { ok = false; notes.append("did not open \(o)") }
             if i.leavesApp && app.state == .runningForeground { notes.append("stayed in the app") }
@@ -310,9 +314,31 @@ class CrawlTestCase: XCTestCase {
         return true
     }
 
+    /// The element where it is NOW, once it has stopped moving. The iPhone crawler taps a
+    /// point, and a card arriving above (the day's plan, an alert, a check-in) moves everything
+    /// under it: the tap then lands on a neighbour or on nothing ("no POST ... arrived", with
+    /// only the screen's own GETs sent). Waits for two looks 0.25 s apart to agree.
+    func settled(_ f: Found) -> Found {
+        #if os(iOS)
+        var last = f
+        for _ in 0..<6 {
+            Thread.sleep(forTimeInterval: 0.25)
+            guard let now = found().first(where: { $0.key == f.key && $0.type == f.type }) else { return last }
+            if abs(now.frame.midY - last.frame.midY) < 2 && abs(now.frame.midX - last.frame.midX) < 2 {
+                return now
+            }
+            last = now
+        }
+        return last
+        #else
+        return f
+        #endif
+    }
+
     /// Taps a button and checks it; a confirmation it raises has its buttons pressed too.
     @discardableResult
-    func press(_ f: Found, screen: String) -> Bool {
+    func press(_ seen: Found, screen: String) -> Bool {
+        let f = settled(seen)
         let intent = Catalog.intent(f.key, in: table)
         let req0 = box.requestMark, cmd0 = box.commandMark
         tap(f)

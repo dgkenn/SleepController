@@ -85,7 +85,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
 
     func authorize() async throws {
         let hr = HKQuantityType(.heartRate)
-        try await store.requestAuthorization(toShare: [HKQuantityType.workoutType()], read: [hr])
+        try await store.ask(toShare: [HKQuantityType.workoutType()], read: [hr])
     }
 
     /// Set while start() awaits Health: a second start in that moment (the phone's launch and a

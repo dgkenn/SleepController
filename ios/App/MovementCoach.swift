@@ -65,7 +65,7 @@ final class MovementCoach: @unchecked Sendable {
         var read = Set<HKObjectType>()
         if let s = stepType { read.insert(s) }
         if let e = energyType { read.insert(e) }
-        try? await store.requestAuthorization(toShare: [], read: read)
+        try? await store.ask(toShare: [], read: read)
         _ = await AlarmNotifications.shared.requestPermission()
         start()
         await refresh(force: true)

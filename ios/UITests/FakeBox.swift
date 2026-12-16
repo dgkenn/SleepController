@@ -19,6 +19,13 @@ final class FakeBox {
         let body: Any?
 
         var line: String { "\(method) \(path) → \(status)" }
+        /// With what was sent (a wrong body is the difference between "sent" and "did its job").
+        var detail: String {
+            guard method != "GET", let b = body, !(b is NSNull),
+                  let d = try? JSONSerialization.data(withJSONObject: b, options: [.sortedKeys, .fragmentsAllowed]),
+                  let t = String(data: d.prefix(120), encoding: .utf8) else { return line }
+            return "\(method) \(path) \(t) → \(status)"
+        }
     }
 
     // MARK: plumbing
