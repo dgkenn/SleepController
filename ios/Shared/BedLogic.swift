@@ -379,25 +379,26 @@ public enum Hero {
     }
 
     /// A bed alert (water tank empty, Pod offline) takes the card over; the buttons stay.
-    public static func alert(title: String, more: Int, base: HeroContent) -> HeroContent {
+    public static func alert(title: String, message: String?, more: Int, base: HeroContent) -> HeroContent {
         var out = base
         out.eyebrow = more > 0 ? "Bed alert · \(more) more" : "Bed alert"
         out.headline = title
-        out.detail = "The bed needs a hand. It keeps its last setting until this is sorted."
+        let said: String = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        out.detail = said.isEmpty ? "The bed needs a hand. It keeps its last setting until this is sorted."
+                                  : said
         out.alert = true
         return out
     }
 }
 
-/// What takes the top of the Bed tab: an alarm, the offline card, a bed alert (inside the hero
-/// card) or the morning light come before the hero.
+/// What takes the top of the Bed tab: the alarm's buttons, then the offline card, then a bed
+/// alert (shown in the hero card's place, at its size), then the hero.
 public enum BedTop: Equatable, Sendable {
-    case alarm, offline, alert, morningLight, hero
+    case alarm, offline, alert, hero
 
-    public static func now(alarmNear: Bool, offline: Bool, alerts: Int, morningLight: Bool) -> BedTop {
+    public static func now(alarmNear: Bool, offline: Bool, alerts: Int) -> BedTop {
         if alarmNear { return .alarm }
         if offline { return .offline }
-        if morningLight { return .morningLight }
         if alerts > 0 { return .alert }
         return .hero
     }
@@ -635,6 +636,23 @@ public struct MoreRow: Equatable, Sendable, Identifiable {
 }
 
 public enum BedMore {
+    /// The newest night with a date.
+    public static func lastNight(_ nights: [NightBrief]) -> NightBrief? {
+        var best: NightBrief?
+        for n in nights {
+            guard let d = n.date else { continue }
+            if let b = best?.date, b >= d { continue }
+            best = n
+        }
+        return best
+    }
+
+    /// Its hours of sleep.
+    public static func lastNightHours(_ nights: [NightBrief]) -> Double? {
+        guard let m = lastNight(nights)?.totalSleepMin, m.isFinite else { return nil }
+        return m / 60
+    }
+
     /// Everything that used to be a card on Home, as rows opening a screen each. What matters
     /// at this time of day comes first; rows with nothing behind them are left out.
     public static func rows(phase: DayPhase, sessionRunning: Bool, checkinDue: Bool,

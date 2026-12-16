@@ -1,143 +1,165 @@
+import Observation
 import SwiftUI
 import UserNotifications
 import WatchConnectivity
 
-// Home's coaching cards: connection, bed alerts, setup, the morning check-in and last night,
-// the evening's wind-down, and the alarm with its sleep math.
+// The Bed tab's coaching pieces: the connection pill, setup, the morning check-in, the
+// evening's wind-down, and the alarm editor. Each opens from a row or a button on Bed.
 
 // MARK: - connection
 
-/// Home · Away · Offline, and how fresh the numbers are.
+/// One pill for the connection: Home · Away · Connected · Offline · Not answering, and how
+/// fresh the numbers are once they are over 30 s old. Amber at worst, never a red banner; a
+/// single dropped poll changes nothing here.
 struct ConnectionPill: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let _ = PerfProbe.render("ConnectionPill")
-        Ticking { tl in
-            let info = state
-            let text = info.text
-            let color = info.color
-            let icon = info.icon
+        Ticking { (tl: Tick) in
+            let link: BedLink = ConnectionStatus.link(unreachable: model.boxUnreachable,
+                                                      failing: model.pollTrouble, place: model.place)
+            let text: String = ConnectionStatus.label(link)
+            let color: Color = Self.color(link)
+            let age: String? = ConnectionStatus.freshness(lastUpdated: model.lastUpdated, now: tl.date)
             HStack(spacing: 4) {
-                Image(systemName: icon)
+                Image(systemName: Self.icon(link))
                 Text(text)
-                if let t = model.lastUpdated, tl.date.timeIntervalSince(t) > 30 {
-                    Text("· \(Self.ago(t, tl.date))").foregroundStyle(.secondary)
+                if let a = age {
+                    Text("· \(a)").foregroundStyle(.secondary)
                 }
             }
             .font(.caption2.weight(.semibold))
+            .monospacedDigit()
             .foregroundStyle(color)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(color.opacity(0.14), in: Capsule())
-            .accessibilityLabel("\(text)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(age == nil ? text : "\(text), updated \(age ?? "")")
+            .accessibilityIdentifier("bed.connection")
         }
     }
 
-    private var state: (text: String, color: Color, icon: String) {
-        if model.boxUnreachable { return ("Offline", .orange, "wifi.slash") }
-        switch model.place {
-        case .away: return ("Away", Theme.mid, "airplane")
-        case .home: return ("Home", Theme.good, "house.fill")
-        case .unknown: return ("Connected", Theme.good, "dot.radiowaves.left.and.right")
+    static func color(_ l: BedLink) -> Color {
+        switch l {
+        case .home, .connected: return Theme.good
+        case .away: return Theme.mid
+        case .offline, .trouble: return Color.orange
         }
     }
 
-    static func ago(_ t: Date, _ now: Date) -> String {
-        let s = Int(now.timeIntervalSince(t))
-        if s < 60 { return "\(s) s ago" }
-        if s < 3600 { return "\(s / 60) min ago" }
-        return "\(s / 3600) h ago"
-    }
-}
-
-// MARK: - alerts
-
-struct AlertsBanner: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        let _ = PerfProbe.render("AlertsBanner")
-        ForEach(model.alerts) { a in
-            Label(a.text.replacingOccurrences(of: "Bed alert: ", with: ""),
-                  systemImage: "exclamationmark.octagon.fill")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+    static func icon(_ l: BedLink) -> String {
+        switch l {
+        case .home: return "house.fill"
+        case .away: return "airplane"
+        case .connected: return "dot.radiowaves.left.and.right"
+        case .offline: return "wifi.slash"
+        case .trouble: return "exclamationmark.circle"
         }
     }
 }
 
 // MARK: - setup
 
-/// Until everything that makes the system work is switched on (hide it any time).
-struct SetupChecklist: View {
-    @Environment(AppModel.self) private var model
-    @AppStorage("setup.hidden") private var hidden = false
-    @State private var notifications: Bool?
-    @State private var eight = EightModel.shared
+/// What makes the system work, and whether each is switched on. Read by the Bed tab's "More"
+/// row ("Finish setting up · 3 of 5") and by the setup screen. Reading the notification
+/// setting never asks for permission.
+@MainActor
+@Observable
+final class SetupProgress {
+    static let shared = SetupProgress()
+    var notifications: Bool?
+    private init() {}
 
-    private struct Item: Identifiable {
+    struct Item: Identifiable {
         let id: String
         let title: String
         let done: Bool
-        let action: (() -> Void)?
+        /// Has a "Turn on" button (the others are done elsewhere).
+        let canTurnOn: Bool
     }
 
-    private var items: [Item] {
-        let watch = WCSession.isSupported() && WCSession.default.isPaired
+    func items(alarmSet: Bool, eightSignedIn: Bool) -> [Item] {
+        let watch: Bool = WCSession.isSupported() && WCSession.default.isPaired
             && WCSession.default.isWatchAppInstalled
         return [
-            Item(id: "health", title: "Apple Health connected", done: HealthSync.shared.lastSync != nil) {
-                Task {
-                    try? await HealthSync.shared.requestAuthorization()
-                    HealthSync.shared.enableBackgroundDelivery()
-                    _ = await HealthSync.shared.sync()
-                }
-            },
-            Item(id: "notify", title: "Alarm notifications allowed", done: notifications ?? false) {
-                Task {
-                    notifications = await AlarmNotifications.shared.requestPermission()
-                }
-            },
-            Item(id: "watch", title: "SleepCtl on your Apple Watch", done: watch) {
-                WatchBridge.shared.pushConfig()
-            },
-            Item(id: "alarm", title: "An alarm set", done: model.status?.wake?.wakeTime != nil, action: nil),
-            Item(id: "eight", title: "Eight Sleep backup sign-in (Settings)", done: eight.signedIn, action: nil),
+            Item(id: "health", title: "Apple Health connected",
+                 done: HealthSync.shared.lastSync != nil, canTurnOn: true),
+            Item(id: "notify", title: "Alarm notifications allowed",
+                 done: notifications ?? false, canTurnOn: true),
+            Item(id: "watch", title: "SleepCtl on your Apple Watch", done: watch, canTurnOn: true),
+            Item(id: "alarm", title: "An alarm set", done: alarmSet, canTurnOn: false),
+            Item(id: "eight", title: "Eight Sleep backup sign-in (Settings)", done: eightSignedIn,
+                 canTurnOn: false),
         ]
     }
 
+    func refresh() async {
+        let s = await UNUserNotificationCenter.current().notificationSettings()
+        notifications = s.authorizationStatus == .authorized
+            || s.authorizationStatus == .provisional
+    }
+}
+
+/// Until everything that makes the system work is switched on (hide it any time). Opened from
+/// the Bed tab's "More" list. Permissions are asked for only by a "Turn on" tap.
+struct SetupChecklist: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("setup.hidden") private var hidden = false
+    @State private var setup = SetupProgress.shared
+    @State private var eight = EightModel.shared
+
     var body: some View {
         let _ = PerfProbe.render("SetupChecklist")
-        let list = items
-        let done = list.filter(\.done).count
-        if !hidden && done < list.count && model.status != nil {
-            Card {
-                HStack {
-                    SectionLabel(text: "Set up · \(done) of \(list.count)")
-                    Spacer()
+        let list: [SetupProgress.Item] = setup.items(alarmSet: model.status?.wake?.wakeTime != nil,
+                                                    eightSignedIn: eight.signedIn)
+        let done: Int = list.filter { (i: SetupProgress.Item) -> Bool in i.done }.count
+        Card {
+            HStack {
+                SectionLabel(text: "Set up · \(done) of \(list.count)")
+                Spacer()
+                if !hidden && done < list.count {
                     Button("Hide") { hidden = true }.font(.caption).foregroundStyle(.secondary)
                 }
-                ProgressView(value: Double(done), total: Double(list.count)).tint(Theme.good)
-                ForEach(list) { i in
-                    HStack {
-                        Image(systemName: i.done ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(i.done ? Theme.good : .secondary)
-                        Text(i.title).font(.subheadline)
-                            .foregroundStyle(i.done ? .secondary : .primary)
-                        Spacer()
-                        if !i.done, let a = i.action {
-                            Button("Turn on", action: a).font(.caption).buttonStyle(.bordered)
-                                .accessibilityIdentifier("setup.turnon.\(i.id)")
-                        }
+            }
+            ProgressView(value: Double(done), total: Double(max(list.count, 1))).tint(Theme.good)
+            ForEach(list) { (i: SetupProgress.Item) in
+                HStack {
+                    Image(systemName: i.done ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(i.done ? Theme.good : Color.secondary)
+                    Text(i.title).font(.subheadline)
+                        .foregroundStyle(i.done ? Color.secondary : Color.primary)
+                    Spacer()
+                    if !i.done && i.canTurnOn {
+                        Button("Turn on") { turnOn(i.id) }.font(.caption).buttonStyle(.bordered)
+                            .accessibilityIdentifier("setup.turnon.\(i.id)")
                     }
                 }
+                .frame(minHeight: 34)
             }
-            .task {
-                let s = await UNUserNotificationCenter.current().notificationSettings()
-                notifications = s.authorizationStatus == .authorized
-                    || s.authorizationStatus == .provisional
+            if hidden {
+                Text("Hidden from the Bed tab. Settings can show it again.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .task { await setup.refresh() }
+    }
+
+    private func turnOn(_ id: String) {
+        switch id {
+        case "health":
+            Task {
+                try? await HealthSync.shared.requestAuthorization()
+                HealthSync.shared.enableBackgroundDelivery()
+                _ = await HealthSync.shared.sync()
+            }
+        case "notify":
+            Task {
+                setup.notifications = await AlarmNotifications.shared.requestPermission()
+            }
+        case "watch":
+            WatchBridge.shared.pushConfig()
+        default:
+            break
         }
     }
 }
@@ -154,6 +176,8 @@ struct CheckinCard: View {
     @State private var onset: String?
     @State private var factors: Set<String> = []
     @State private var saved = false
+    /// On its own screen (opened from the Bed tab): says so when nothing is due.
+    var standalone = false
 
     private let chips: [(String, String)] = [("stress", "Stress"), ("late_work", "Worked late"),
                                              ("alcohol", "Alcohol"), ("caffeine", "Late caffeine"),
@@ -213,18 +237,25 @@ struct CheckinCard: View {
                                 : Dictionary(uniqueKeysWithValues: chips.map { ($0.0, factors.contains($0.0)) })
                             await model.submitCheckin(rested: r, grogginess: groggy, awakenings: wakes,
                                                       onset: onset, factors: f)
-                            if model.error == nil { saved = true }
+                            if !model.phase("checkin").isFailed { saved = true }
                         }
                     } label: {
                         Text("Save").frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent).tint(Theme.mid)
-                    .disabled(rested == nil || model.busy != nil)
+                    .disabled(rested == nil || model.phase("checkin").inFlight)
                     .accessibilityIdentifier("checkin.save")
                     .sensoryFeedback(.success, trigger: saved)
+                    SendStateLine(phase: model.phase("checkin"))
                     Text("Only \"rested\" is needed. The rest teaches the alarm and the bed what works for you.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
+            }
+        } else if standalone {
+            Card {
+                SectionLabel(text: "Morning check-in")
+                Text("Nothing to check in right now. It opens each morning after a night in bed.")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }
@@ -267,65 +298,6 @@ struct ReadinessRing: View {
         }
         .frame(width: 72, height: 72)
         .accessibilityLabel("Readiness \(Int(score)), \(call)")
-    }
-}
-
-/// Last night against your usual, with the way into the night's detail.
-struct LastNightCard: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = PerfProbe.render("LastNightCard")
-        let ns = model.recentNights
-        let last = ns.filter { $0.date != nil }.max { ($0.date ?? "") < ($1.date ?? "") }
-        if let n = last, let total = n.totalSleepMin {
-            NavigationLink {
-                NightDetailView(night: n)
-            } label: {
-                Card {
-                    HStack {
-                        SectionLabel(text: "Last night")
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(String(format: "%.1f h", total / 60)).font(.title.bold())
-                        if let v = Trends.versusUsual(ns, \.totalSleepMin) {
-                            Delta(diff: (v.last - v.usual) / 60, format: "%+.1f h vs usual", higherIsBetter: true)
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        MiniStat(title: "Deep", value: mins(n.deepMin), sub: usual(ns, \.deepMin))
-                        MiniStat(title: "REM", value: mins(n.remMin), sub: usual(ns, \.remMin))
-                        MiniStat(title: "Wake-ups", value: n.wakeEvents.map { "\(Int($0))" } ?? "--",
-                                 sub: usual(ns, \.wakeEvents, unit: ""))
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home.lastNight")
-        }
-    }
-
-    private func mins(_ m: Double?) -> String { m.map { "\(Int($0.rounded())) min" } ?? "--" }
-
-    private func usual(_ ns: [NightBrief], _ k: KeyPath<NightBrief, Double?>, unit: String = " min") -> String {
-        guard let v = Trends.versusUsual(ns, k) else { return " " }
-        return "usual \(Int(v.usual.rounded()))\(unit)"
-    }
-}
-
-/// "+0.4 h vs usual" in green or orange.
-struct Delta: View {
-    let diff: Double
-    let format: String
-    let higherIsBetter: Bool
-    var body: some View {
-        let _ = PerfProbe.render("Delta")
-        let good = (diff >= 0) == higherIsBetter
-        Text(String(format: format, diff))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(abs(diff) < 0.05 ? .secondary : (good ? Theme.good : .orange))
     }
 }
 
@@ -392,53 +364,9 @@ struct WindDownCard: View {
 
 // MARK: - alarm
 
-struct AlarmCard: View {
-    @Environment(AppModel.self) private var model
-    @State private var editing = false
-
-    var body: some View {
-        let _ = PerfProbe.render("AlarmCard")
-        let s = model.status
-        let w = s?.wake
-        Button { editing = true } label: {
-            Card {
-                HStack {
-                    SectionLabel(text: "Alarm")
-                    Spacer()
-                    Text("Edit").font(.caption).foregroundStyle(Theme.mid)
-                }
-                HStack(alignment: .firstTextBaseline) {
-                    Text(Fmt.clock(w?.wakeTime)).font(.title.weight(.semibold))
-                    Spacer()
-                    if let win = w?.windowMin, win > 0 {
-                        Text("smart window \(win) min").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Ticking { tl in
-                    if let m = SleepWindow.opportunityMin(alarm: s?.wakeDate(now: tl.date), now: tl.date) {
-                        let enough = m >= 7 * 60 + 30
-                        Label(s?.isSessionRunning ?? false
-                              ? "\(DayContext.span(m)) until your alarm"
-                              : "\(DayContext.span(m)) of sleep if you're in bed now",
-                              systemImage: enough ? "bed.double.fill" : "exclamationmark.circle")
-                            .font(.footnote)
-                            .foregroundStyle(enough ? Color.secondary : Color.orange)
-                    }
-                }
-                if let p = w?.vibrationPower {
-                    Text(p == 0 ? "No vibration (warm-up only)" : "Vibration \(p)%")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("home.alarmCard")
-        .sheet(isPresented: $editing) {
-            AlarmEditor().presentationDetents([.medium, .large])
-        }
-    }
-}
-
+/// The alarm's time, smart window and vibration, as a sheet from the Bed tab's Alarm row.
+/// "Set" closes it once the bed's computer has the alarm; if it could not be reached the sheet
+/// stays and says so (the Alarm row then shows "Sent" → "Bed applied ✓").
 struct AlarmEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -448,12 +376,15 @@ struct AlarmEditor: View {
 
     var body: some View {
         let _ = PerfProbe.render("AlarmEditor")
+        let phase: SendPhase = model.phase("setWake")
         NavigationStack {
             Form {
                 DatePicker("Wake at", selection: $time, displayedComponents: .hourAndMinute)
                     .datePickerStyle(.wheel)
                 Picker("Smart window", selection: $window) {
-                    ForEach([0, 10, 20, 30, 45, 60], id: \.self) { w in Text(w == 0 ? "Auto" : "\(w) min").tag(w) }
+                    ForEach([0, 10, 20, 30, 45, 60], id: \.self) { (w: Int) in
+                        Text(w == 0 ? "Auto" : "\(w) min").tag(w)
+                    }
                 }
                 Picker("Vibration", selection: $vibration) {
                     Text("Off").tag(0)
@@ -462,15 +393,15 @@ struct AlarmEditor: View {
                     Text("High").tag(100)
                 }
                 Section {
-                    let c = Calendar.current.dateComponents([.hour, .minute], from: time)
-                    let alarm = DayContext.morning(String(format: "%02d:%02d", c.hour ?? 7, c.minute ?? 0), now: Date())
-                    if let m = SleepWindow.opportunityMin(alarm: alarm, now: Date()) {
-                        Text("\(DayContext.span(m)) from now").foregroundStyle(.secondary)
-                    }
+                    SendStateLine(phase: phase.isFailed || phase.inFlight ? phase : .idle,
+                                  idle: sleepLeft, retry: { save() })
                 }
                 if model.status?.wake != nil {
                     Button("Clear alarm", role: .destructive) {
-                        Task { await model.clearWake(); dismiss() }
+                        Task {
+                            await model.clearWake()
+                            if !model.phase("setWake").isFailed { dismiss() }
+                        }
                     }
                 }
             }
@@ -480,16 +411,9 @@ struct AlarmEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Set") {
-                        let c = Calendar.current.dateComponents([.hour, .minute], from: time)
-                        let hhmm = String(format: "%02d:%02d", c.hour ?? 7, c.minute ?? 0)
-                        Task {
-                            await model.setWake(time: hhmm, windowMin: window == 0 ? nil : window,
-                                                vibrationPower: vibration)
-                            dismiss()
-                        }
-                    }
-                    .bold()
+                    Button("Set") { save() }
+                        .bold()
+                        .disabled(phase.inFlight)
                 }
             }
             .onAppear {
@@ -499,6 +423,28 @@ struct AlarmEditor: View {
                     vibration = w.vibrationPower ?? 50
                 }
             }
+        }
+    }
+
+    private var hhmm: String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: time)
+        return String(format: "%02d:%02d", c.hour ?? 7, c.minute ?? 0)
+    }
+
+    /// "7 h 40 min from now" for the time on the wheel.
+    private var sleepLeft: String {
+        let alarm: Date? = DayContext.morning(hhmm, now: Date())
+        guard let m = SleepWindow.opportunityMin(alarm: alarm, now: Date()) else { return "" }
+        return "\(DayContext.span(m)) from now"
+    }
+
+    private func save() {
+        let t: String = hhmm
+        let w: Int? = window == 0 ? nil : window
+        let v: Int = vibration
+        Task {
+            await model.setWake(time: t, windowMin: w, vibrationPower: v)
+            if !model.phase("setWake").isFailed { dismiss() }
         }
     }
 }
