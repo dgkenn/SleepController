@@ -10,7 +10,7 @@ You only need one of these triggers.
 
 | Trigger | Set up once |
 |---|---|
-| **Home tab → "Going to sleep"** (iPhone) | Nothing. |
+| **Bed tab → "Going to sleep"** (iPhone: the hero's button in the hour before bed, or More → Going to sleep) | Nothing. |
 | **Watch app → "Going to sleep"** | Nothing. |
 | **Siri**: "SleepCtl bedtime" or "Going to sleep with SleepCtl" | Nothing: the app's App Shortcuts are registered when it installs. Works on the iPhone and on the Watch. |
 | **Apple Watch Ultra Action button** | On the Watch: Settings → Action Button → Shortcut → **Going to sleep** (the SleepCtl Watch shortcut). |

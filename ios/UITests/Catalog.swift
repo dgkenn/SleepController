@@ -63,8 +63,10 @@ enum Catalog {
         // Bed: the insight feed (GET /insights/feed)
         "insight.why.*": Intent(does: "Shows why: the reason, the evidence, how sure"),
         "insight.action.*": Intent(does: "Does what the insight suggests (opens its screen, starts its experiment)"),
+        // after the row's other buttons (the row goes), each on a fresh screen
         "insight.dismiss.*": Intent(does: "Dismisses the insight: tomorrow, a week, or for good",
-                                    calls: [Call(method: "POST", path: "/insights/feed/*")], menu: true),
+                                    calls: [Call(method: "POST", path: "/insights/feed/*")], last: true,
+                                    menu: true),
         // Bed: More (rows opening a screen each)
         "home.lastNight": Intent(does: "Opens last night's stages, heart rate and temperatures",
                                  opens: "screen.nightDetail"),
