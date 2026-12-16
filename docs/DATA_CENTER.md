@@ -1,6 +1,7 @@
 # The data center (night and day)
 
-The app's data center tab reads five endpoints on the box. The iOS app relies on these shapes:
+The app's data center tab reads seven endpoints on the box (five sections, the aligned night
+timeline and the System screen). The iOS app relies on these shapes:
 **every field is optional and may be `null`**, and a list may be empty. A part that fails to
 build comes back `null` rather than failing the call. All five are login-gated like the rest of
 the app (`AuthDep`), read-only, and private: the public health snapshot carries counts only.
@@ -262,6 +263,118 @@ nights_seen, nights_kept, segments_added, oldest_night, newest_night, interval_p
 intervals_kept, errors, last_error, requested, quiet_hours, pace_s, window_days}`.
 The daemon log says "Eight Sleep history backfill finished: ..." once it is done.
 
+## 7. `GET /datacenter/night-timeline?date=YYYY-MM-DD`
+
+One night on ONE 1-minute grid, for the app's aligned timeline (stages, heart rate, bed surface
+and commanded temperature, room, movement, with markers). `date` defaults to the most recent
+night; a malformed date is `400`. Composed in `app/datacenter.py: night_timeline` from the same
+sources as section 1 (the hypnogram IS section 1's), so the two always agree.
+
+```jsonc
+{
+  "date": "2026-12-15", "source": "timeline",      // as section 1; "rollup" / null: no grid
+  "start_unix": 1765857600, "end_unix": 1765886460, "epoch_s": 60, "n": 481,
+  "in_bed": {"start": "2026-12-15T23:00", "end": "2026-12-16T07:00", "source": "..."},
+  "series": {                    // each list has exactly n entries; entry i is the minute at
+                                 // start_unix + i * epoch_s; null where nothing measured it
+    "stage":    ["awake", "light", null, "deep", "rem"],
+    "hr":       [62.1, 61.8, null],        // bpm, the minute's mean
+    "hrv":      [45.0, null],              // ms (RMSSD)
+    "resp":     [14.1, null],              // breaths / min
+    "bed_f":    [80.2, 80.3],              // the measured bed surface, °F
+    "target_f": [79.0, 79.0],              // what the bed was commanded to (its level as °F)
+    "room_f":   [68.0, null],
+    "movement": [0.1, 0.6]                 // the minute's peak (0..1 ours; toss-and-turns, Pod)
+  },
+  "sources": {"stage": "consensus", "hr": "ours|apple|eightsleep", "target_f": "commanded"},
+  "band_f": [77.0, 84.0],                  // the comfort band in force, or null
+  "markers": [                             // in time order
+    {"t_unix": 1765868400, "t": "2026-12-16T02:00", "kind": "awakening", "type": "cold",
+     "min": 3.0, "label": "Awake 3 min (cold)", "detail": "the controller logged it as too cold",
+     "before_bed_min": null},
+    {"t_unix": 1765868580, "t": "2026-12-16T02:03", "kind": "bed", "type": "warmer", "count": 1,
+     "label": "Warmer 1.0°F", "magnitude_f": 1.0, "detail": "cold wake", "before_bed_min": null},
+    {"t_unix": 1765850400, "t": "2026-12-15T21:00", "kind": "event", "type": "meal",
+     "label": "Late meal", "detail": "2.0 h before bed", "value": null, "before_bed_min": 120}
+  ]
+}
+```
+
+- A series nothing measured is absent from `series` (an Eight-Sleep-only night has no
+  `target_f`); a night with no timeline has `n: 0`, `series: {}`, `markers: []`. Nights longer
+  than 20 h are cut at 20 h.
+- Fallbacks per series: ours (`raw_samples`), then Apple Health (heart rate), then the Pod's own
+  5-minute series (`eight_nights`), named in `sources`.
+- `kind: "bed"`: `interventions` (`type` = the action: `warmer`, `cooler`, `hold`, `revert`,
+  `escalate`...) and the steady hold's corrections (`type` `hold_warmer` / `hold_cooler`, from
+  `events` code `steady_hold_correction`, docs/THERMAL_STRATEGY.md). Runs of the same action
+  within 10 minutes are one marker with `count`.
+- `kind: "event"`: `meal` (`events` code `meal`, up to 6 h before bed; "Late" within 3 h),
+  `caffeine` (Apple Health `dietary_caffeine`, 10 h), `alcohol` (`alcoholic_beverages`, 8 h),
+  `lights` (any `events` row whose code names a light, 3 h; none is logged today) and `sound`
+  (what the nightstand phone heard: one marker per kind per 5 minutes, at most 60).
+  `before_bed_min` is set when it happened before `start_unix`.
+
+The app thins each series to at most 600 points and reads "every value at this minute" from the
+grid (`ios/Shared/NightTimeline.swift`). On a box without this endpoint it builds the same
+timeline (stages, heart rate, HRV, bed, room) from `GET /nights/{date}/samples`.
+
+## 8. `GET /datacenter/system`
+
+The app's System screen in one read: the native replacement for the read-mostly parts of the
+web dashboard's Diagnostics, Admin and Learning pages. Composed in `app/datacenter.py: system`
+from the functions behind `/diagnostics`, `/status`, `/autopilot`, `/wearable/pipeline`,
+`/staging/personal`, `/biomarkers`, `/thermal/strategy` and `/alerts`; a part that fails is
+`null`. Login-gated, read-only.
+
+```jsonc
+{
+  "generated": "2026-12-16T09:12:00",
+  "health": {"verdict": "HEALTHY|DEGRADED|DOWN", "headline": "...", "primary_remedy": null,
+             "counts": {"fail": 0, "warn": 1, "ok": 41, "info": 6},
+             "checks": [{"id": "remote_access", "title": "Remote access", "status": "warn",
+                         "detail": "...", "remedy": "..."}],     // fail, warn, ok, info
+             "version": {"sha": "98f01aa", "branch": "..."}, "generated_at": "..."},
+  "daemon": {"alive": true, "stale": false, "live": true, "updated": "...", "state": "IDLE",
+             "mode": "auto", "in_session": false},
+  "device": {"online": true, "has_water": true, "priming": false, "needs_priming": false,
+             "sensor_connected": true, "firmware_version": "...", "simulated": null,
+             "power_on": true, "away": false, "error": null, "bed_now_f": 80.2,
+             "heading_f": 79.0, "room_f": 68.0,
+             "reported": true,                    // false: the daemon has not read the Pod yet
+             "hold": {"live": true, "status": "holding", "reference_f": 85.2,
+                      "measured_f": 84.9, "error_f": -0.3, "correcting": false}},   // or null
+  "wearable": {"verdict": "streaming_full|...", "headline": "...", "remedy": null,
+               "battery_pct": 80.0, "watch_live": false},
+  "learning": {
+    "autopilot": {"enabled": true, "nights": 12, "best": {"early": -0.5, "middle": 0, "late": 1},
+                  "tonight": {"early": -0.5, "middle": 0, "late": 1}, "why": "...",
+                  "explore_phase": "late"},
+    "comfort_band": {"cool_edge_f": 76.0, "neutral_f": 80.0, "warm_edge_f": 84.0,
+                     "source": "revealed", "user_chosen": true, "recorded": true,
+                     "computed_at": "..."},                       // null: no band yet
+    "staging_trust": {"trusted": false, "reason": "...", "nights": 0, "passing": 0,
+                      "mean_kappa": null},
+    "personal_stager": {"enabled": false, "nights": 0, "trained_at": null, "reason": "...",
+                        "logged_nights": 3, "min_nights": 8},
+    "model": {"confidence": 0.74, "clean_nights": 18, "min_nights": 14},
+    "biomarkers": {"total": 37, "with_value": 12, "with_range": 9, "outside_range": 2,
+                   "backfill_complete": false, "last_run": null},
+    "thermal_strategy": {"nights_recorded": 4, "wrist_validated": false,
+                         "nights_excluded_from_learning": 0,
+                         "tonight": {"status": "...", "terms": {}, "extra_f": 0.4},   // or null
+                         "surface_loop": {"nights_active": 2, "mean_abs_div_f": 0.6,
+                                          "actuates": false},
+                         "steady_hold": {"nights": 3, "held_min": 600.0, "pct_within_05": 91.2,
+                                         "pct_within_1": 99.0, "corrections": 14}}
+  },
+  "alerts": [{"id": 1, "ts": "...", "type": "short_sleep", "severity": "info", "message": "..."}],
+  "nights": {"last_30_days": 21, "with_stages": 21}
+}
+```
+
+The Pod block carries flags, levels and the firmware version only (no serials, no account).
+
 ## Health snapshot
 
 `data_center` in `latest.json` (public): `{"nights": {"ours", "apple_reference",
@@ -278,7 +391,10 @@ tables. Each reply carries both:
 |---|---|---|
 | `/datacenter/trends` | `metrics: [{key, name, unit, series, baseline, trend{slope_per_week, p, direction}, latest, n, better}]` | `metrics_by_key` |
 | `/datacenter/drivers` | `findings[]` (+ `n`, `strength`), `waiting: [{factor, outcome, n, needed}]` | `matrix`, `not_enough` |
-| `/datacenter/records` | `baselines: [{key, name, unit, median, low, high, n}]`, `best` / `worst: [{date, why}]`, `streaks: [...]` | `baselines_by_key`, `best_nights`, `worst_nights`, `streaks_by_key` |
+| `/datacenter/records` | `baselines: [{key, name, unit, median, low, high, n, better}]`, `best` / `worst: [{date, why}]`, `streaks: [...]` | `baselines_by_key`, `best_nights`, `worst_nights`, `streaks_by_key` |
+
+`/datacenter/night-timeline` and `/datacenter/system` (sections 7 and 8) are read as documented
+there (`ios/Shared/NightTimeline.swift`, `ios/Shared/SystemModels.swift`).
 
 Trends takes `days` = 7, 30, 90 or 365. Biomarker series join Trends as `bio_<key>` through
 `sleepctl.biomarkers.trend_series`. `ios/Tests/BoxDataFlowTests.swift` decodes every one of

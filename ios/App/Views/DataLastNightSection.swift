@@ -1,10 +1,11 @@
 import Charts
 import SwiftUI
 
-/// Data tab, Last night (GET /datacenter/last-night): the summary, the hypnogram, each
-/// awakening and what likely caused it, heart / HRV / breathing / oxygen, the bed and the room,
-/// what the bed did, how much of the night was covered, and notes. Below: the sleep window and
-/// the recent nights (the old Sleep tab), each opening its own night.
+/// Data tab, Last night (GET /datacenter/last-night): the summary against your usual ranges,
+/// the night on one time axis (NightTimelineView.swift), each awakening and what likely caused
+/// it, heart / HRV / breathing / oxygen, the bed and the room, what the bed did, how much of
+/// the night was covered, and notes. Below: the sleep window and the recent nights (the old
+/// Sleep tab), each opening its own night.
 struct DataLastNightSection: View {
     private var store: DataCenterStore { DataCenterStore.shared }
 
@@ -16,26 +17,7 @@ struct DataLastNightSection: View {
             DCLoadNote(load: load, hasData: r != nil,
                        collecting: "Last night's full report isn't on the bed's computer yet. Your recent nights are below.")
             if let r, !r.isEmpty {
-                LastNightSummaryCard(report: r)
-                HypnogramCard(report: r, segments: store.lastNightSegments)
-                AwakeningsCard(awakenings: r.awakenings ?? [], base: DataCenterMath.moment(r.inBed?.start))
-                NightBodyCard(report: r)
-                NightBedCard(report: r)
-                NightCoverageCard(coverage: r.coverage)
-                if let c = r.comparisons, c.hasContent {
-                    Card {
-                        SectionLabel(text: "Against your usual")
-                        DCLooseRows(value: c)
-                    }
-                }
-                if let notes = r.notes, !notes.isEmpty {
-                    Card {
-                        SectionLabel(text: "Notes")
-                        ForEach(notes, id: \.self) { (n: String) in
-                            Text(n).font(.footnote)
-                        }
-                    }
-                }
+                NightReportContent(report: r, segments: store.lastNightSegments)
             } else if r != nil {
                 DCCollectingCard(text: "No night recorded yet. Wear the Watch to bed or start the night from Home.")
             }
@@ -45,7 +27,56 @@ struct DataLastNightSection: View {
         .task {
             await DataCenterStore.shared.loadLastNight()
             await DataCenterStore.shared.loadNights()
+            await DataCenterStore.shared.loadRecords()
         }
+    }
+}
+
+/// One night in full, the same for last night and for any past night (NightDetailView): the
+/// summary, the aligned timeline, the awakenings, the body, the bed, coverage, notes.
+struct NightReportContent: View {
+    let report: LastNightReport
+    /// the plain hypnogram, shown only when the night has no timeline
+    let segments: [StageSegment]
+
+    var body: some View {
+        let _ = PerfProbe.render("NightReportContent")
+        let r: LastNightReport = report
+        let date: String = String((r.date ?? "").prefix(10))
+        LastNightSummaryCard(report: r)
+        NightTimelineSection(date: date, report: r, segments: segments)
+        AwakeningsCard(awakenings: r.awakenings ?? [], base: DataCenterMath.moment(r.inBed?.start))
+        NightBodyCard(report: r)
+        NightBedCard(report: r)
+        NightCoverageCard(coverage: r.coverage)
+        if let c = r.comparisons, c.hasContent {
+            Card {
+                SectionLabel(text: "Against your usual")
+                DCLooseRows(value: c)
+            }
+        }
+        if let notes = r.notes, !notes.isEmpty {
+            Card {
+                SectionLabel(text: "Notes")
+                ForEach(notes, id: \.self) { (n: String) in
+                    Text(n).font(.footnote)
+                }
+            }
+        }
+    }
+}
+
+/// A night's number in the grammar: against your usual range for that measure, when the box
+/// has one (Records, else Trends).
+enum NightGrammar {
+    @MainActor
+    static func display(_ title: String, _ value: Double?, unit: String?, key: String?,
+                        valueText: String? = nil) -> MetricDisplay {
+        var usual: MetricUsual?
+        if let k = key { usual = DataCenterStore.shared.usuals[DCKey.norm(k)] }
+        return MetricGrammar.display(title: title, value: value, unit: unit, low: usual?.low,
+                                     high: usual?.high, goodDirection: usual?.goodDirection,
+                                     readings: usual?.n, valueText: valueText)
     }
 }
 
@@ -88,21 +119,37 @@ struct LastNightSummaryCard: View {
         let _ = PerfProbe.render("LastNightSummaryCard")
         let start: String? = DCFormat.clock(report.inBed?.start)
         let end: String? = DCFormat.clock(report.inBed?.end)
+        let st: NightStageMinutes? = report.stages
+        let eff: Double? = report.efficiency.map { (e: Double) -> Double in e <= 1 ? e * 100 : e }
+        let asleep = NightGrammar.display("Asleep", report.asleepMin, unit: "min", key: "sleep_min")
+        let efficiency = NightGrammar.display("Efficiency", eff, unit: "%", key: "efficiency",
+                                              valueText: DCFormat.percent(report.efficiency))
+        let deep = NightGrammar.display("Deep", st?.deep, unit: "min", key: "deep_min")
+        let rem = NightGrammar.display("REM", st?.rem, unit: "min", key: "rem_min")
         Card {
-            HStack(alignment: .firstTextBaseline) {
-                Text(DCFormat.minutes(report.asleepMin) + " asleep").font(.title2.bold())
-                Spacer()
-                if let d = report.date {
-                    Text(DCFormat.day(d)).font(.footnote).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(DCFormat.minutes(report.asleepMin) + " asleep").font(.title2.bold())
+                    Spacer()
+                    Text(DCFormat.day(report.date)).font(.footnote).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(DCFormat.minutes(report.asleepMin) + " asleep").font(.title2.bold())
+                    Text(DCFormat.day(report.date)).font(.footnote).foregroundStyle(.secondary)
                 }
             }
             if let s = start, let e = end {
                 Text("In bed \(s) – \(e)").font(.footnote).foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                DCStat(title: "In bed", value: DCFormat.minutes(report.inBedMin))
-                DCStat(title: "Efficiency", value: DCFormat.percent(report.efficiency))
-                DCStat(title: "Fell asleep", value: DCFormat.minutes(report.onsetLatencyMin), sub: "after lights out")
+            MetricTileGrid {
+                MetricTile(display: asleep)
+                MetricTile(display: efficiency)
+                MetricTile(display: deep)
+                MetricTile(display: rem)
+                MetricTile(title: "Light", value: st?.light, unit: "min", sub: "core sleep")
+                MetricTile(title: "Awake", value: st?.awake, unit: "min", sub: "in bed, not asleep")
+                MetricTile(title: "In bed", value: report.inBedMin, unit: "min", sub: "getting in to getting up")
+                MetricTile(title: "Fell asleep", value: report.onsetLatencyMin, unit: "min", sub: "after lights out")
             }
         }
     }
@@ -140,7 +187,9 @@ struct HypnogramCard: View {
                     }
                 }
                 .frame(height: 170)
-                .accessibilityLabel("Hypnogram")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Sleep stages")
+                .accessibilityValue(NightTimelineMath.stageSummary(segments))
             }
             HStack(spacing: 10) {
                 stageTotal(.deep, st?.deep)
@@ -195,19 +244,26 @@ struct AwakeningRow: View {
     var body: some View {
         let _ = PerfProbe.render("AwakeningRow")
         let when: String = DCFormat.clock(a.t, base: base) ?? "--"
+        let cause: String = a.cause.map { (c: String) -> String in DCKey.human(c) } ?? ""
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(when).font(.subheadline.monospacedDigit())
-                Text(DCFormat.minutes(a.min)).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if let c = a.cause {
-                    Text(DCKey.human(c)).font(.caption.weight(.medium))
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(when).font(.subheadline.monospacedDigit())
+                    Text(DCFormat.minutes(a.min)).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(cause).font(.caption.weight(.medium))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(when + "  " + DCFormat.minutes(a.min)).font(.subheadline.monospacedDigit())
+                    Text(cause).font(.caption.weight(.medium))
                 }
             }
             if let e = a.evidence, !e.isEmpty {
                 Text(e).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -220,47 +276,42 @@ struct NightBodyCard: View {
         let hrv = report.hrv
         let resp = report.resp
         let o2 = report.spo2
+        let nadir = NightGrammar.display("Lowest heart rate", hr?.nadir, unit: "bpm", key: "hr_nadir")
+        let variability = NightGrammar.display("HRV", hrv?.rmssdNight, unit: "ms", key: "hrv")
+        let breathing = NightGrammar.display("Breathing", resp?.rate, unit: "/min", key: "resp_rate")
         if hr != nil || hrv != nil || resp != nil || o2 != nil {
             Card {
                 SectionLabel(text: "Heart, breathing, oxygen")
-                HStack(spacing: 8) {
-                    DCStat(title: "Lowest HR", value: DCFormat.optional(hr?.nadir, unit: "bpm"),
-                           sub: Self.nadirLine(hr))
-                    DCStat(title: "HR dip", value: DCFormat.optional(hr?.dipPct, unit: "%"),
-                           sub: "night vs evening")
-                }
-                HStack(spacing: 8) {
-                    DCStat(title: "HRV", value: DCFormat.optional(hrv?.rmssdNight, unit: "ms"),
-                           sub: Self.deepLine(hrv))
-                    DCStat(title: "Breathing", value: DCFormat.optional(resp?.rate, unit: "/min"),
-                           sub: Self.respLine(resp))
-                }
-                if o2 != nil {
-                    HStack(spacing: 8) {
-                        DCStat(title: "Lowest SpO₂", value: DCFormat.percent(o2?.min))
-                        DCStat(title: "Below 90%", value: DCFormat.minutes(o2?.below90Min))
+                MetricTileGrid {
+                    MetricTile(display: nadir, sub: Self.nadirLine(hr))
+                    MetricTile(title: "Heart rate dip", value: hr?.dipPct, unit: "%", sub: "night vs evening")
+                    MetricTile(display: variability, sub: Self.deepLine(hrv))
+                    MetricTile(display: breathing, sub: Self.respLine(resp))
+                    if o2 != nil {
+                        MetricTile(title: "Lowest SpO₂", value: o2?.min, unit: "%", sub: "Watch spot readings")
+                        MetricTile(title: "Below 90%", value: o2?.below90Min, unit: "min", sub: "approximate")
                     }
                 }
             }
         }
     }
 
-    private static func nadirLine(_ hr: NightHeart?) -> String {
+    private static func nadirLine(_ hr: NightHeart?) -> String? {
         var parts: [String] = []
         if let t = DCFormat.clock(hr?.nadirTime) { parts.append("at " + t) }
         if let f = hr?.nadirFrac, f.isFinite {
             parts.append(String(format: "%.0f%% into the night", (f <= 1 ? f * 100 : f)))
         }
-        return parts.isEmpty ? " " : parts.joined(separator: ", ")
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    private static func deepLine(_ h: NightHRV?) -> String {
-        guard let d = h?.rmssdDeep else { return "RMSSD, all night" }
+    private static func deepLine(_ h: NightHRV?) -> String? {
+        guard let d = h?.rmssdDeep else { return nil }
         return "in deep: " + DCFormat.number(d, unit: "ms")
     }
 
-    private static func respLine(_ r: NightBreathing?) -> String {
-        guard let v = r?.vsBaseline else { return " " }
+    private static func respLine(_ r: NightBreathing?) -> String? {
+        guard let v = r?.vsBaseline else { return nil }
         if let d = v.number {
             if abs(d) < 0.05 { return "same as usual" }
             return (d > 0 ? "+" : "") + DCFormat.number(d) + " vs usual"
@@ -276,18 +327,22 @@ struct NightBedCard: View {
         let _ = PerfProbe.render("NightBedCard")
         let t = report.temps
         let actions: [String] = report.bedActions ?? []
+        let bed = NightGrammar.display("Bed", t?.bedMeanF, unit: "°F", key: "bed_temp_f")
+        let room = NightGrammar.display("Room", t?.roomMeanF, unit: "°F", key: "room_temp_f")
+        let band: Double? = t?.inBandFrac.map { (f: Double) -> Double in f <= 1 ? f * 100 : f }
         if t != nil || !actions.isEmpty {
             Card {
                 SectionLabel(text: "Bed and room")
-                HStack(spacing: 8) {
-                    DCStat(title: "Bed", value: DCFormat.optional(t?.bedMeanF, unit: "°F"), sub: "average")
-                    DCStat(title: "Room", value: DCFormat.optional(t?.roomMeanF, unit: "°F"), sub: "average")
-                    DCStat(title: "In band", value: DCFormat.percent(t?.inBandFrac),
-                           sub: Self.changesLine(t))
+                MetricTileGrid {
+                    MetricTile(display: bed, sub: bed.range == nil ? "average" : nil)
+                    MetricTile(display: room, sub: room.range == nil ? "average" : nil)
+                    MetricTile(title: "In your comfort band", value: band, unit: "%",
+                               sub: Self.changesLine(t))
                 }
                 ForEach(actions.indices, id: \.self) { (i: Int) in
                     Label(actions[i], systemImage: "bed.double")
                         .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -296,14 +351,21 @@ struct NightBedCard: View {
 
 extension NightBedCard {
     static func changesLine(_ t: NightTemps?) -> String {
-        guard let n = t?.adjustmentCount else { return " " }
-        return n == 1 ? "1 change" : "\(n) changes"
+        guard let n = t?.adjustmentCount else { return "of the night" }
+        return n == 1 ? "1 change by the bed" : "\(n) changes by the bed"
     }
 }
 
 /// How much of the night each sensor covered.
 struct NightCoverageCard: View {
     let coverage: NightCoverageMinutes?
+
+    static func legend(_ name: String, _ minutes: Double, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(name + " " + DCFormat.minutes(minutes)).font(.caption2)
+        }
+    }
 
     private struct Part: Identifiable {
         let id: String
@@ -339,11 +401,15 @@ struct NightCoverageCard: View {
                 .frame(height: 10)
                 .clipShape(Capsule())
                 .accessibilityHidden(true)
-                HStack(spacing: 12) {
-                    ForEach(list) { (p: Part) in
-                        HStack(spacing: 4) {
-                            Circle().fill(p.color).frame(width: 7, height: 7)
-                            Text(p.id + " " + DCFormat.minutes(p.minutes)).font(.caption2)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        ForEach(list) { (p: Part) in
+                            NightCoverageCard.legend(p.id, p.minutes, p.color)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(list) { (p: Part) in
+                            NightCoverageCard.legend(p.id, p.minutes, p.color)
                         }
                     }
                 }

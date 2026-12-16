@@ -281,11 +281,14 @@ public struct DCBaseline: Decodable, Equatable, Sendable {
 public struct DCTrend: Decodable, Equatable, Sendable {
     public var slopePerWeek: Double?
     public var p: Double?
+    /// improving | worsening | steady | rising | falling (Trends; nil below 4 points)
+    public var direction: String?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DCAnyKey.self)
         slopePerWeek = c.dcNumber("slope_per_week")
         p = c.dcNumber("p")
+        direction = c.dcText("direction")
     }
 }
 
@@ -652,6 +655,8 @@ public struct TrendMetric: Decodable, Equatable, Sendable, Identifiable {
     public var series: [DCDayValue]?
     public var baseline: DCBaseline?
     public var trend: DCTrend?
+    /// 1 higher is better, -1 lower, 0 neither
+    public var better: Int?
 
     public var id: String { key ?? name ?? "metric" }
     public var title: String { name ?? key.map { DCKey.human($0) } ?? "Measure" }
@@ -664,6 +669,7 @@ public struct TrendMetric: Decodable, Equatable, Sendable, Identifiable {
         series = c.dcList(DCDayValue.self, "series")
         baseline = c.dc(DCBaseline.self, "baseline")
         trend = c.dc(DCTrend.self, "trend")
+        better = c.dcInt("better")
     }
 }
 
@@ -751,6 +757,10 @@ public struct RecordBaseline: Decodable, Equatable, Sendable {
     public var low: Double?
     public var high: Double?
     public var unit: String?
+    public var median: Double?
+    public var n: Int?
+    /// 1 higher is better, -1 lower, 0 neither
+    public var better: Int?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DCAnyKey.self)
@@ -759,6 +769,9 @@ public struct RecordBaseline: Decodable, Equatable, Sendable {
         low = c.dcNumber("low")
         high = c.dcNumber("high")
         unit = c.dcText("unit")
+        median = c.dcNumber("median")
+        n = c.dcInt("n")
+        better = c.dcInt("better")
     }
 }
 

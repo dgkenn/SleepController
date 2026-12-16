@@ -20,7 +20,8 @@ enum DataSection: String, CaseIterable, Identifiable {
 }
 
 /// What the Data tab has fetched, kept in memory while the app runs: each section loads when
-/// it is first shown, again after 5 minutes, or on pull-to-refresh. A missing endpoint (404,
+/// it is first shown, again after 5 minutes, or on pull-to-refresh. Also a night's timeline and
+/// report (by date), the System screen's read and the nights history. A missing endpoint (404,
 /// a box not updated yet) is "collecting data", not an error. Decoding and the hypnogram's
 /// segments are worked out off the main actor (APIClient's functions are not isolated).
 @MainActor
@@ -46,6 +47,20 @@ final class DataCenterStore {
     var today: TodayReport?
     var trends: TrendsReport?
     var trendPoints: [String: [DayPoint]] = [:]
+    /// each trend's sparkline, thinned and scaled when the reply arrives
+    var trendSparks: [String: SparkLayout] = [:]
+    /// your usual range for each measure (Records, else Trends), by `DCKey.norm` of its key
+    var usuals: [String: MetricUsual] = [:]
+    /// a night's minute-by-minute timeline, by night date (the last few opened)
+    var timelines: [String: NightTimeline] = [:]
+    /// a past night's report (opened from Records, the nights list, History), by night date
+    var nightReports: [String: LastNightReport] = [:]
+    private var nightOrder: [String] = []
+    /// GET /datacenter/system, and the same as the screen's rows
+    var system: SystemReport?
+    var systemScreen: SystemScreen?
+    /// the last 90 nights, newest first (System > Nights)
+    var history: [NightBrief] = []
     /// the span `trends` holds
     private(set) var trendsDays: Int?
     var biomarkers: BiomarkersReport?
@@ -104,15 +119,98 @@ final class DataCenterStore {
     // MARK: loads
 
     func loadLastNight(force: Bool = false) async {
-        guard begin("lastNight", force: force) else { return }
+        if begin("lastNight", force: force) {
+            do {
+                let r = try await APIClient.shared.lastNightReport(date: nil)
+                let segs = await DataCenterMath.segmentsAsync(r)
+                lastNight = r
+                lastNightSegments = segs
+                finish("lastNight", nil)
+            } catch {
+                finish("lastNight", error)
+            }
+        }
+        // its timeline too (kept for the last few nights opened: fetched again if it was dropped)
+        if let d = lastNight?.date, d.count >= 10 {
+            await loadTimeline(date: String(d.prefix(10)), force: force)
+        }
+    }
+
+    /// A night's report, whichever way it was loaded.
+    func report(for date: String) -> LastNightReport? {
+        if let r = nightReports[date] { return r }
+        if let r = lastNight, let d = r.date, d.hasPrefix(date), !date.isEmpty { return r }
+        return nil
+    }
+
+    /// A past night in full: its report and its timeline.
+    func loadNight(date: String, force: Bool = false) async {
+        guard date.count >= 10 else { return }
+        let key = "night." + date
+        if report(for: date) != nil && !force {
+            if state(key) == .idle { states[key] = .ready }
+        } else if begin(key, force: force) {
+            do {
+                let r = try await APIClient.shared.lastNightReport(date: date)
+                nightReports[date] = r
+                remember(date)
+                finish(key, nil)
+            } catch {
+                finish(key, error)
+            }
+        }
+        await loadTimeline(date: date, force: force)
+    }
+
+    /// GET /datacenter/night-timeline?date= (from the night's samples on a box without it),
+    /// thinned for the charts off the main actor.
+    func loadTimeline(date: String, force: Bool = false) async {
+        let key = "timeline." + date
+        guard begin(key, force: force) else { return }
         do {
-            let r = try await APIClient.shared.lastNightReport(date: nil)
-            let segs = await DataCenterMath.segmentsAsync(r)
-            lastNight = r
-            lastNightSegments = segs
-            finish("lastNight", nil)
+            let t = try await Self.timeline(date: date, report: report(for: date))
+            timelines[date] = t
+            remember(date)
+            finish(key, nil)
         } catch {
-            finish("lastNight", error)
+            finish(key, error)
+        }
+    }
+
+    /// The last few nights opened stay in memory; older ones are fetched again.
+    private func remember(_ date: String) {
+        nightOrder.removeAll { (d: String) -> Bool in d == date }
+        nightOrder.append(date)
+        while nightOrder.count > 6 {
+            let old = nightOrder.removeFirst()
+            timelines[old] = nil
+            nightReports[old] = nil
+            states["timeline." + old] = nil
+            states["night." + old] = nil
+        }
+    }
+
+    func loadSystem(force: Bool = false) async {
+        guard begin("system", force: force) else { return }
+        do {
+            let r = try await APIClient.shared.systemReport()
+            let screen = await Self.screen(of: r)
+            system = r
+            systemScreen = screen
+            finish("system", nil)
+        } catch {
+            finish("system", error)
+        }
+    }
+
+    func loadHistory(force: Bool = false) async {
+        guard begin("history", force: force) else { return }
+        do {
+            let list = try await APIClient.shared.nightHistory(limit: 90)
+            history = list.sorted { (a: NightBrief, b: NightBrief) -> Bool in (a.date ?? "") > (b.date ?? "") }
+            finish("history", nil)
+        } catch {
+            finish("history", error)
         }
     }
 
@@ -134,9 +232,12 @@ final class DataCenterStore {
         do {
             let r = try await APIClient.shared.trendsReport(days: days)
             let pts = await Self.points(of: r)
+            let sparks = await Self.sparks(of: r, points: pts)
             trends = r
             trendPoints = pts
+            trendSparks = sparks
             trendsDays = days
+            usuals = MetricGrammar.usuals(records: records, trends: r)
             finish(key, nil)
         } catch {
             finish(key, error)
@@ -182,7 +283,9 @@ final class DataCenterStore {
     func loadRecords(force: Bool = false) async {
         guard begin("records", force: force) else { return }
         do {
-            records = try await APIClient.shared.recordsReport()
+            let r = try await APIClient.shared.recordsReport()
+            records = r
+            usuals = MetricGrammar.usuals(records: r, trends: trends)
             finish("records", nil)
         } catch {
             finish("records", error)
@@ -211,6 +314,7 @@ final class DataCenterStore {
         case .lastNight:
             await loadLastNight(force: true)
             await loadNights(force: true)
+            await loadRecords(force: true)
         case .today:
             await loadToday(force: true)
         case .trends:
@@ -238,5 +342,35 @@ final class DataCenterStore {
 
     nonisolated private static func points(of s: [DCDayValue]?) async -> [DayPoint] {
         DataCenterMath.points(s)
+    }
+
+    nonisolated private static func sparks(of r: TrendsReport, points: [String: [DayPoint]]) async
+        -> [String: SparkLayout] {
+        var out: [String: SparkLayout] = [:]
+        for m in r.metrics ?? [] {
+            let values: [Double] = (points[m.id] ?? []).map { (p: DayPoint) -> Double in p.value }
+            out[m.id] = MetricGrammar.spark(values, low: m.baseline?.low, high: m.baseline?.high)
+        }
+        return out
+    }
+
+    nonisolated private static func screen(of r: SystemReport) async -> SystemScreen {
+        SystemMath.screen(r)
+    }
+
+    nonisolated private static func timeline(date: String, report: LastNightReport?) async throws
+        -> NightTimeline? {
+        do {
+            let r = try await APIClient.shared.nightTimeline(date: date)
+            return NightTimelineMath.prepare(r)
+        } catch let e as APIError {
+            // a box without the endpoint yet: the same night from its samples
+            guard case .http(let code, _) = e, code == 404 || code == 405 else { throw e }
+            let samples = try await APIClient.shared.nightSamples(date: date)
+            let base: Date? = DataCenterMath.moment(report?.inBed?.start)
+            let r = NightTimelineMath.reply(fromSamples: samples, date: date,
+                                            awakenings: report?.awakenings ?? [], base: base)
+            return NightTimelineMath.prepare(r)
+        }
     }
 }

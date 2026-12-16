@@ -23,6 +23,7 @@ struct DataRecordsSection: View {
                     SectionLabel(text: "Your usual ranges")
                     ForEach(baselines.indices, id: \.self) { (i: Int) in
                         RecordBaselineRow(b: baselines[i])
+                        if i < baselines.count - 1 { Divider().opacity(0.3) }
                     }
                 }
             }
@@ -46,19 +47,16 @@ struct DataRecordsSection: View {
     }
 }
 
+/// One usual range in the grammar: the range is the value, the band has no dot.
 struct RecordBaselineRow: View {
     let b: RecordBaseline
 
     var body: some View {
         let _ = PerfProbe.render("RecordBaselineRow")
         let name: String = b.name ?? b.key.map { DCKey.human($0) } ?? "Measure"
-        HStack {
-            Text(name).font(.footnote)
-            Spacer()
-            Text(DCFormat.optional(b.low) + "–" + DCFormat.optional(b.high, unit: b.unit))
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
+        let display: MetricDisplay = MetricGrammar.rangeDisplay(title: name, low: b.low, high: b.high,
+                                                                median: b.median, unit: b.unit, readings: b.n)
+        MetricRow(display: display)
     }
 }
 
@@ -99,7 +97,9 @@ struct RecordDayRow: View {
                     text
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

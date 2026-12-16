@@ -78,6 +78,31 @@ final class BoxDataFlowTests: XCTestCase {
             XCTAssertNotNil(r.baselines, "records' baselines must arrive as a list")
             return "\(r.baselines?.count ?? 0) baselines"
         }
+        // the aligned night timeline: last night is seeded minute by minute (fake_box.py)
+        await read("GET /datacenter/night-timeline") {
+            let r = try await self.api.nightTimeline()
+            let t = try XCTUnwrap(NightTimelineMath.prepare(r), "last night must have a timeline")
+            XCTAssertTrue(t.hasStages, "stages")
+            XCTAssertFalse(t.hr.isEmpty, "heart rate")
+            XCTAssertFalse(t.bed.isEmpty, "bed surface")
+            XCTAssertFalse(t.target.isEmpty, "what the bed was set to")
+            XCTAssertFalse(t.movement.isEmpty, "movement")
+            XCTAssertLessThanOrEqual(t.hr.count, 600)
+            XCTAssertTrue(t.markers.contains { $0.kind == .awakening }, "the awakening")
+            XCTAssertTrue(t.markers.contains { $0.kind == .bed }, "what the bed did")
+            return "\(t.count) min, \(t.markers.count) markers"
+        }
+        await read("GET /datacenter/system") {
+            let r = try await self.api.systemReport()
+            let h = try XCTUnwrap(r.health, "health")
+            XCTAssertNotNil(h.verdict)
+            XCTAssertFalse(h.checks.isEmpty, "checks must arrive as a list")
+            let s = SystemMath.screen(r)
+            XCTAssertFalse(s.control.isEmpty, "controller rows")
+            XCTAssertFalse(s.learning.isEmpty, "learning rows")
+            return "\(h.verdict ?? "-"), \(h.checks.count) checks"
+        }
+        await read("GET /nights?limit=90") { "\(try await self.api.nightHistory().count) nights" }
     }
 
     /// The Control Center / lock screen / Live Activity / Siri buttons: each one's intent, run.

@@ -183,6 +183,37 @@ final class PhoneScreensTests: CrawlTestCase {
         }, here: { [unowned self] in self.exists("data.section.drivers") })
     }
 
+    /// Data > System: health, the Pod, learning; its checks and its nights list.
+    func testSystem() {
+        crawl("Data · System", open: { [unowned self] in
+            launch(); tab("Data"); tapScrolling("data.system")
+        }, here: { [unowned self] in self.app.navigationBars["System"].exists })
+    }
+
+    func testSystemNights() {
+        crawl("Data · System · Nights", open: { [unowned self] in
+            launch(); tab("Data"); tapScrolling("data.system"); tapScrolling("system.nights")
+        }, here: { [unowned self] in self.app.navigationBars["Nights"].exists })
+    }
+
+    /// A night opened from the Data tab's list (the newest: seeded minute by minute): the
+    /// aligned timeline, and each marker's row.
+    func testNightTimeline() {
+        crawl("Data · a night's timeline", open: { [unowned self] in
+            launch(); tab("Data")
+            if let row = self.firstNightRow() { self.tap(row) }
+        }, here: { [unowned self] in self.exists("screen.nightDetail") })
+    }
+
+    /// The first night in the Data tab's "Recent nights" list.
+    private func firstNightRow() -> Found? {
+        for n in 0...8 {
+            if let f = found().first(where: { $0.key.hasPrefix("night.row.") }) { return f }
+            if n < 8 { app.swipeUp(); Thread.sleep(forTimeInterval: 0.4) }
+        }
+        return nil
+    }
+
     func testToday() {
         crawl("Today", open: { launch(); tab("Today") },
               here: { [unowned self] in self.app.navigationBars["Today"].exists })

@@ -1,9 +1,13 @@
 import SwiftUI
 import WebKit
 
-/// Everything else, exactly as it is today: the full web dashboard (Data, Learning, Airway,
-/// Experiments, settings for lights, phone alarm, gym, shift...) inside the app, already signed
-/// in (the app's token is handed to the page as its session cookie).
+/// "Advanced (web)": the web dashboard inside the app, already signed in (the app's token is
+/// handed to the page as its session cookie), for what has no native screen yet: settings for
+/// lights, the phone alarm, the wake plug, gym, shift and calendar; comfort calibration, the bed
+/// self-test and priming; the learning pages' detail (phases, ledger, autopilot's evidence,
+/// efficacy trials, decisions and parameters); the doctor's report; night notes; hypnogram
+/// import; logs and recent events. Health, the Pod, learning status and every night's timeline
+/// are native now (SystemView.swift, NightTimelineView.swift).
 struct DashboardView: View {
     @AppStorage("dashboardPath") private var path = "/"
     @State private var reloadToken = 0

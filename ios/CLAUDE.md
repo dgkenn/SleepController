@@ -88,6 +88,25 @@ for anything added to Bed (`App/Views/BedView.swift`):
 - **Night mode** (`NightHomeView`): pure black, no bars, targets of 88 pt or more, "I'm awake"
   behind its confirmation. It returns by itself (`NightMode`); keep it free of new chrome.
 
+## Showing a number (every tab)
+
+One grammar, in `App/Views/MetricViews.swift` (logic in `Shared/MetricGrammar.swift`): a value
+with its unit, your usual range as a bar with the band shaded and today's dot, the trend as an
+arrow and words, and a colour ONLY when the value is outside your own range. Never invent
+another layout for a metric; use these, from plain values:
+
+```swift
+MetricRow(title: "Resting heart rate", value: 52, unit: "bpm", low: 50, high: 58,
+          goodDirection: "lower", slopePerWeek: -0.4, history: last30Days)
+MetricTile(title: "HRV", value: 61, unit: "ms", low: 40, high: 56, goodDirection: "higher")
+MetricTileGrid { MetricTile(...); MetricTile(...) }       // two across, one at the largest text
+Sparkline(values: last30Days, low: 50, high: 58)
+```
+
+Without `low` / `high` the row says "Not enough data yet" (pass `readings:` to say how many it
+has). Work out long series off the main actor (`MetricGrammar.display` / `.spark`) and pass
+`MetricRow(display:spark:)`.
+
 ## File map (purpose of every file)
 
 ```
@@ -121,10 +140,13 @@ ios/
     NotificationPrefs.swift   the notification centre: the box's settings + catalog (GET/PUT /notifications/prefs), the phone's own notifications and their switches (LocalNotify), the cap's ledger (NudgeLedger) and rules (NotifyRules), all tested
     Coverage.swift            Your data: GET /coverage models, DataSource rows, CoverageMath (meter, "Finish setup (n left)", what arrived from a source), tested
     PlainWords.swift          the one sentence a card leads with (movement, caffeine, body clock, last meal); the shared words (Colder / Hotter), tested
+    MetricGrammar.swift       the ONE grammar every number is shown in (pure, tested): MetricDisplay from plain values (value + unit, your range, tone only outside it, trend arrow + words, "not enough data"), SparkLayout, your usual ranges by measure key
+    NightTimeline.swift       a night on one time axis (pure, tested): GET /datacenter/night-timeline, each 1-minute series thinned to <= 600 chart points (runs break at gaps), stage segments, markers, "every value at this minute" readout, hour ticks; the same from /nights/{date}/samples for an older box
+    SystemModels.swift        the System screen's read (pure, tested): GET /datacenter/system; SystemMath turns health / Pod / controller / learning / alerts into rows of words
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions (`run(name, confirm:)` marks each one sending / sent / applied / failed); the dial's batch and its state line; the selected tab; the hero + insight feed (cached for the next launch, 404 = hidden); night-mode return
-    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh
+    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh; also a night's report + timeline by date (last 6 opened), your usual ranges, trend sparklines, the System read, the nights history
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account); registers every notification category (the check-ins' too) and routes their buttons
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
@@ -151,7 +173,7 @@ ios/
     Views/BedParts.swift      SendStateLine ("Sending…" → "Sent" → "Bed applied ✓" / Retry), BedRow, RowGroup, DetailScreen
     Views/NightViews.swift    NightHomeView (true night mode: black, no bars, 132 pt Colder / Hotter, optional red light, "I'm awake" confirmed), CantSleepView, BreatheView
     Views/CoachViews.swift    ConnectionPill (Home · Away · Offline + freshness), SetupProgress + SetupChecklist, CheckinCard, WindDownCard, AlarmEditor (sheet)
-    Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
+    Views/DashboardView.swift the web dashboard in a WKWebView, signed in with the app's token: "Advanced (web)", for what has no native screen yet (see SystemView.swift's header)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
     Views/TodayView.swift     Today tab: the one-tap logging bar on top, caffeine in one sentence (CaffeineTodayRow -> CaffeineView), movement, DaylightCard + MealTimingCard, the day coach, body clock in plain words (details behind a tap), TravelView (jet-lag plan), links to experiments, the pulse check and Health
     Views/CaffeineView.swift  caffeine on board: the day's mg curve with threshold + "last coffee by" cutoff lines, late-caffeine review (#11); DaylightCard (#12) and MealTimingCard (#13) for Today
@@ -164,15 +186,19 @@ ios/
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
     RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
     WorkRoomAir.swift         HomeKit work room -> POST /room/climate with room "work"; "open a window" notification from the box's reply
-    Views/DataCenterView.swift  Data tab (was Sleep): section chips Last night · Today · Trends · Biomarkers · What moves you · Records; web dashboard button
+    Views/DataCenterView.swift  Data tab (was Sleep): section chips Last night · Today · Trends · Biomarkers · What moves you · Records; top left System, top right Advanced (web dashboard)
+    Views/MetricViews.swift   ONE VISUAL GRAMMAR, for every tab: MetricRow, MetricTile (+ MetricTileGrid), Sparkline; initialisers take plain values; colour only outside your range; wraps at large text; one VoiceOver element each
+    Views/NightTimelineView.swift  the aligned night timeline: stages / heart rate / bed + set-to + comfort band / room / movement on one axis, marker strip, scrub (drag, tap or slider) with a readout of every value at that minute, marker list; lanes are Equatable (scrubbing redraws no chart)
+    Views/SystemView.swift    Data > System: health verdict + checks, the Pod, controller + sensors, what has been learned, alerts, Nights (history -> a night's timeline), Advanced (web); `SystemView()` works in any NavigationStack
     Views/DataCenterComponents.swift  Data tab pieces: range bar, banded chart (your range shaded), status tag, effect bar, "collecting data", loose cards
-    Views/DataLastNightSection.swift  Last night: summary, hypnogram (Swift Charts), awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
+    Views/DataLastNightSection.swift  Last night: NightReportContent (shared with NightDetailView): summary tiles against your ranges, the aligned timeline, awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
+    Views/NightDetailView.swift  any night (nights list, Records, System > Nights, Home): the same content as Last night, by date; SleepWindowCard (CBT-I sleep window coach)
     Views/DataTodaySection.swift  Today: readiness, plan, energy, movement, daylight, caffeine, last meal, stress, air (loosely typed cards)
-    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure against your range -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts
-    Views/DataBiomarkersSection.swift  Biomarkers by group (Heart, Heart & breathing, Rhythm, Daytime); MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
+    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure as a MetricRow with its sparkline -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts
+    Views/DataBiomarkersSection.swift  Biomarkers by group (Heart, Heart & breathing, Rhythm, Daytime), each a MetricRow; MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
     Views/DataDriversSection.swift  What moves you: findings with effect + 95% CI + n, still-collecting progress; disruptors + mood & alcohol
-    Views/DataRecordsSection.swift  Records: usual ranges, best / hardest nights (open the night), streaks
-    Views/ReportsView.swift   the old Sleep tab's cards, now inside Data: RecentNightsCharts, NightsListCard, WeeklyReviewCard, DisruptorsCard, TrendTiles, NightRow
+    Views/DataRecordsSection.swift  Records: usual ranges (MetricRow, range only), best / hardest nights (open the night), streaks
+    Views/ReportsView.swift   the old Sleep tab's cards, now inside Data: RecentNightsCharts, NightsListCard, WeeklyReviewCard, DisruptorsCard, TrendTiles (MetricTiles), NightRow
     Views/MonthlyReportView.swift  Data > Trends: the month in health (30-day trends, one focus, start its experiment)
     Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air
     Views/WorkRoomSettings.swift  Settings: pick the HomeKit work room
@@ -214,6 +240,9 @@ ios/
     NightCoverageTests.swift  off-the-wrist verdict, when the phone stands in for the Watch
     MovementTests.swift       break / meal-walk timing (meetings, quiet hours), pace, the box's movement JSON
     DataCenterTests.swift     every Data tab contract decodes (full, missing fields, wrong types); hypnogram segments, range/effect bars, tones, formatting
+    MetricGrammarTests.swift  the grammar: value + unit, range, tone only outside it, trend words, "not enough data", minutes as hours, usual ranges, sparkline thinning
+    NightTimelineTests.swift  the timeline reply decodes; one shared axis; downsampling (<= 600, peaks, gaps); markers; the scrub readout; hour ticks; the samples fallback
+    SystemModelsTests.swift   GET /datacenter/system decodes (whole, in part, wrong types); the rows of words for health, Pod, controller, learning, alerts
     SyncPlansTests.swift      Health backfill windows / batches / backoff; the Watch's heartbeat-run duty cycle and parts
     BedLogicTests.swift       the insight contract decodes (full, wrong types, bad entries); /status hold; routes, the hero, the temperature read-out, tap state lines, the connection pill, night mode, the More rows
     QuickLogTests.swift       what a tap logs, the Undo window, today's totals, the evening's drinks, the box's replies

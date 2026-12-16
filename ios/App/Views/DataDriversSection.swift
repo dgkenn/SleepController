@@ -64,6 +64,7 @@ struct DriverFindingRow: View {
             }
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 
     private static func headline(_ f: DriverFinding) -> String {
@@ -94,16 +95,22 @@ struct DriverWaitingRow: View {
         let _ = PerfProbe.render("DriverWaitingRow")
         let factor: String = item.factor.map { DCKey.human($0) } ?? "A factor"
         let outcome: String = item.outcome.map { DCKey.human($0).lowercased() } ?? "your nights"
+        let count: String = item.needed.map { (need: Int) -> String in "\(item.n ?? 0) of \(need) nights" } ?? ""
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(factor + " → " + outcome).font(.caption)
-                Spacer()
-                if let need = item.needed {
-                    Text("\(item.n ?? 0) of \(need) nights").font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(factor + " → " + outcome).font(.caption)
+                    Spacer()
+                    Text(count).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(factor + " → " + outcome).font(.caption)
+                    Text(count).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             ProgressView(value: item.progress).tint(Theme.mid)
+                .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .combine)
     }
 }
