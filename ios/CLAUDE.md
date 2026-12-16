@@ -61,6 +61,29 @@ night is running: morning, day, evening, bedtime, night. Home vs away is "does t
 address answer" (no location permission). `Watch/WatchContext.swift` lays out each phase. Keep
 phase logic pure and covered by `Tests/DayContextTests.swift`; views only read it.
 
+## The Bed tab: one thing now, and nothing jumps
+
+Tabs: **Bed, Data, Today, Settings** (`BedTab`; Home and Tonight were merged into Bed). Rules
+for anything added to Bed (`App/Views/BedView.swift`):
+
+- **The temperature control never moves.** Above it is exactly one card of a fixed size (the
+  hero: `lineLimit(_, reservesSpace: true)`, a button row with a `minHeight`). Async content
+  holds its space with a placeholder (`.redacted`) and is cached for the next launch
+  (`AppModel.cachedNow/Feed/Today`). A line that can be empty is still drawn (`" "`). Anything
+  that comes and goes sits BELOW the control. UI check: `testTemperatureControlNeverMoves`.
+- **Every tap is confirmed.** Send through `model.run(name, confirm:)` (or the dial's batch) and
+  show `SendStateLine(phase: model.phase(name), retry:)`: "Sending…" → "Sent" → "Bed applied ✓"
+  (the status passed `confirm`), or "Didn't reach the bed · Retry" inline. No error banners on
+  Bed, no spinners (an endless animation stalls the UI tests), and a failed poll never disables
+  a control. Never cancel a request that is already on its way (cancel only the debounce).
+- **New things are a row in "More"** (`BedMore.rows`, a `BedScreen`, a `BedDetail` case), not
+  another card. Alarm and Control are sheets (`BedSheet`).
+- **The box decides the hero and the feed** (`GET /insights/now`, `/insights/feed`); a 404 hides
+  them (`APIError.endpointMissing`) and the hero falls back to the day's own card
+  (`Hero.fallback`). Where a button leads is `InsightRouter` (pure, tested): add targets there.
+- **Night mode** (`NightHomeView`): pure black, no bars, targets of 88 pt or more, "I'm awake"
+  behind its confirmation. It returns by itself (`NightMode`); keep it free of new chrome.
+
 ## File map (purpose of every file)
 
 ```
@@ -71,7 +94,9 @@ ios/
   scripts/testflight.sh       CI: cloud-signed archive + upload to TestFlight (results as annotations)
   Shared/                     compiled into the app, the widget and the Watch app (Foundation only)
     Dial.swift                Eight Sleep dial (-10..+10) <-> device level <-> water °F; mirrors sleepctl/controller/calibration.py
-    Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case)
+    Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case); HoldInfo (/status `hold`: your level held steady on the measured surface, never fails the status)
+    InsightFeed.swift         the Bed tab's box contract: GET /insights/now, GET /insights/feed, POST /insights/feed/{id}/dismiss; read field by field through JSONValue; APIError.endpointMissing (404 = hide)
+    BedLogic.swift            Bed tab logic (pure, tested): BedTab / BedScreen, InsightRouter (where a button leads), Hero (the one card: box "now" over the day's own), BedTop, BedReadout ("Bed now … → heading to … · ~12 min", who is in control), SendPhase / SendLine (every tap confirmed), ConnectionStatus (the pill), NightMode, BedMore (the "More" rows)
     Store.swift               box addresses, token (Keychain + App Group copy), last status cache
     APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
     Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
@@ -89,7 +114,7 @@ ios/
     DataCenterMath.swift      Data tab logic (pure, tested): hypnogram [[t, stage]] -> segments, range bar / effect bar layout, status tone (colour only outside your range), trend line, biomarker groups, DCFormat
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
-    AppModel.swift            observable app state; 5 s polling while open; all user actions
+    AppModel.swift            observable app state; 5 s polling while open; all user actions (`run(name, confirm:)` marks each one sending / sent / applied / failed); the dial's batch and its state line; the selected tab; the hero + insight feed (cached for the next launch, 404 = hidden); night-mode return
     DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
@@ -104,16 +129,22 @@ ios/
     LiveNight.swift           starts/updates/ends the night Live Activity; uploads its push token (the box updates it overnight)
     WakeAlarm.swift           iOS 26 AlarmKit alarm (I'm awake / Snooze to the box); #if canImport(AlarmKit), else notifications
     Assets.xcassets           app icon (PNG generated in CI from dashboard/web/public/icon-512.png)
-    Views/RootView.swift      sign-in gate + tab bar (Home, Tonight, Data, Today, Settings); LoginView
-    Views/HomeView.swift      dial card (+/-, bed now, heading to, room), snooze card, alarm, session buttons
-    Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
+    Views/RootView.swift      sign-in gate + tab bar (Bed, Data, Today, Settings; the selection is `model.tab`); LoginView
+    Views/BedView.swift       the Bed tab (was Home + Tonight): BedView (night screen or BedContent; sheets + pushed screens), BedTopSlot (alarm / offline / hero), HeroCard (fixed size), QuickRows (Alarm, Control), MoreList, BedDetail (the screens behind the rows), TroubleRow
+    Views/TempControl.swift   the one temperature control: dial number, ThermalBar, big Colder / Hotter (.rapidTap), the tap's state line, "Bed now … → heading to …", who is in control, power chip; nothing in it changes height
+    Views/InsightFeedView.swift  the insight feed on Bed (top 3): row with "Why?", action button, ✕ menu (tomorrow / a week / for good), row-sized placeholders
+    Views/BedCards.swift      OfflineCard (direct Eight Sleep control), SnoozeCard (the alarm takes the top), MorningLightRow, SessionCard (Going to sleep / I'm awake / End), NightstandLine, MiniStat
+    Views/BedControlSheet.swift  Control sheet (was the Tonight tab): Auto / Manual / View, Manual temperature, power, each with its state line
+    Views/BedParts.swift      SendStateLine ("Sending…" → "Sent" → "Bed applied ✓" / Retry), BedRow, RowGroup, DetailScreen
+    Views/NightViews.swift    NightHomeView (true night mode: black, no bars, 132 pt Colder / Hotter, optional red light, "I'm awake" confirmed), CantSleepView, BreatheView
+    Views/CoachViews.swift    ConnectionPill (Home · Away · Offline + freshness), SetupProgress + SetupChecklist, CheckinCard, WindDownCard, AlarmEditor (sheet)
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
     Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan); links CaffeineView, shows DaylightCard + MealTimingCard
     Views/CaffeineView.swift  caffeine on board: the day's mg curve with threshold + "last coffee by" cutoff lines, late-caffeine review (#11); DaylightCard (#12) and MealTimingCard (#13) for Today
     Views/MoodReport.swift    InsightsReportView: "what lifts your mood" (#19) and your personal alcohol dose-response (#14), with CIs and n; linked from Data > What moves you
-    Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
-    Views/DayPlanCard.swift   top of Home, morning + day: Push / Maintain / Recover, training (for Zone), caffeine cutoff, bed + wind-down, 1-2 actions
+    Views/DayCard.swift       Bed > More > Today's plan: the day's own card like the Watch's (readiness + why, caffeine/daylight, bedtime, early-meeting alarm); its headline is the hero's fallback
+    Views/DayPlanCard.swift   Bed > More > Today's plan, morning + day: Push / Maintain / Recover, training (for Zone), caffeine cutoff, bed + wind-down, 1-2 actions
     Views/EnergyChart.swift   Swift Charts energy forecast (GET /day/energy): focus window, afternoon dip, calendar events (inside DayPlanCard)
     Views/ExperimentsView.swift  your n-of-1 experiments (start from a template, results, stop)
     Views/HomeSettings.swift  Settings: "This is home" (geofence) and the HomeKit bedroom sensor
@@ -167,4 +198,12 @@ ios/
     MovementTests.swift       break / meal-walk timing (meetings, quiet hours), pace, the box's movement JSON
     DataCenterTests.swift     every Data tab contract decodes (full, missing fields, wrong types); hypnogram segments, range/effect bars, tones, formatting
     SyncPlansTests.swift      Health backfill windows / batches / backoff; the Watch's heartbeat-run duty cycle and parts
+    BedLogicTests.swift       the insight contract decodes (full, wrong types, bad entries); /status hold; routes, the hero, the temperature read-out, tap state lines, the connection pill, night mode, the More rows
+  UITests/                    the UI lane (`[ui]`), against scripts/fake_box.py (the real API + daemon, a simulated Pod)
+    Catalog.swift             what every button is for (request, command, screen); keys = accessibility identifiers
+    Crawler.swift             presses every button of a screen and checks it; `tab("Bed")` (no tab bar on the night screen), `tapChip`, `backTo` (returns to the test's tab)
+    PhoneTests.swift          every screen crawled (Bed through the day, its sheets and More screens, Data, Today, Settings); flows: dial taps, alarm from ringing to up, mode and power, insight feed, check-in
+    GlitchTests.swift         "is it glitchy?": launch time, quick taps land and stay, the temperature control never moves, the night screen is big and bare, tabs switch fast
+    FakeBox.swift             the tests' handle on the simulated box
+  scripts/fake_box.py         the simulated box; stands in for /insights/now + /insights/feed only while the API answers 404
 ```
