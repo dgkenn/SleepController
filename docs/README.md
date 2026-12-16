@@ -30,6 +30,7 @@ How the controller decides what temperature to run, reconciles competing goals, 
 | [SHORT_SLEEP.md](SHORT_SLEEP.md) | Optimizing for the user's dominant regime: chronically short sleep from a fixed early wake. The inverse bedtime calculator, chronic-shortfall tracking, catch-up naps. |
 | [SLEEP_DEPRIVATION.md](SLEEP_DEPRIVATION.md) | The cross-shift planner for rotating/on-call schedules: proactive sleep banking, anchor sleep, post-call recovery safety. |
 | [CBTI.md](CBTI.md) | **New.** Advisory-only CBT-I sleep-window guidance (`sleepctl/cbti.py`) — sleep restriction / stimulus control, computed and explained, never enforced. Shift-safety guards refuse to recommend restriction before on-call duty or when already sleep-deprived. |
+| [DATA_CENTER.md](DATA_CENTER.md) | **New.** The app's night-and-day data center: the exact shapes of `GET /datacenter/last-night`, `/today`, `/trends`, `/drivers` (personal factor x outcome effects with CIs and small-n gating) and `/records`, and the paced, read-only Eight Sleep history backfill. The iOS app relies on these shapes. |
 
 ## Sensing & hardware
 

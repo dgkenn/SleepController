@@ -316,6 +316,32 @@ def _learning_block(repo) -> dict:
     return out
 
 
+def _data_center_block(repo) -> dict:
+    """The app's data center (docs/DATA_CENTER.md): how many nights each store holds, the Eight
+    Sleep history backfill's progress, and the drivers analysis' counts. Counts only -- never a
+    night's value, a date's physiology or which way a factor moves anything (public branch)."""
+    out: dict = {"nights": {}}
+    for key, sql in (("ours", "SELECT COUNT(*) FROM nightly_summaries"),
+                     ("apple_reference", "SELECT COUNT(*) FROM night_reference"),
+                     ("eightsleep", "SELECT COUNT(*) FROM eight_nights"),
+                     ("eight_intervals", "SELECT COUNT(*) FROM eight_intervals")):
+        try:
+            out["nights"][key] = int(repo.conn.execute(sql).fetchone()[0])
+        except Exception:
+            out["nights"][key] = None
+    try:
+        from sleepctl.learning import eight_backfill
+        out["eight_backfill"] = eight_backfill.snapshot(repo.conn)
+    except Exception as exc:
+        out["eight_backfill"] = {"error": type(exc).__name__}
+    try:
+        from sleepctl.learning import drivers
+        out["drivers"] = drivers.snapshot(repo.conn)
+    except Exception as exc:
+        out["drivers"] = {"error": type(exc).__name__}
+    return out
+
+
 def _consensus_block(repo) -> dict:
     """Our stager vs Apple vs Bevel: agreement figures and the calibration's state only."""
     try:
@@ -445,6 +471,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "sleep_automation": _automation_block(repo),
         "staging_consensus": _consensus_block(repo),
         "learning_program": _learning_block(repo),
+        "data_center": _data_center_block(repo),
         "dreamt": _dreamt_block(_resolve_run_dir(run_dir)),
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }

@@ -4066,3 +4066,9 @@ def insights_mood(repo=Depends(repo_dep), user: str = AuthDep):
 from app import movement_api  # noqa: E402
 
 app.include_router(movement_api.router)
+
+# The app's night-and-day data center: /datacenter/* and the Eight Sleep history backfill's
+# token-gated controls (app/datacenter.py, docs/DATA_CENTER.md)
+from app import datacenter  # noqa: E402
+
+app.include_router(datacenter.router)

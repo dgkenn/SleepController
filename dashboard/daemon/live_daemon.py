@@ -3103,29 +3103,44 @@ class LiveDashboardDaemon:
 
     #: one-time pull of every night Eight Sleep has (it only serves what is asked for)
     EIGHT_BACKFILL_KEY = "eight_history_backfilled"
+    #: how often the paced backfill checks whether a step is due (it is cheap when it is not)
+    EIGHT_BACKFILL_CHECK_S = 60.0
 
     async def _eight_backfill(self) -> None:
-        fn = getattr(self.client, "backfill_history", None)
-        if fn is None or getattr(self, "_eight_backfill_done", False):
+        """The account's whole Eight Sleep history, a window at a time (learning.eight_backfill):
+        read-only GETs, one per ~2 min, in daytime quiet hours (or when asked through the diag
+        action), NEVER while a night or nap session is running; resumable and idempotent."""
+        if not callable(getattr(self.client, "fetch_trends_window", None)):
+            return                                     # free-sleep, the simulator
+        mono = time.monotonic()
+        last = getattr(self, "_eight_backfill_mono", None)
+        if last is not None and mono - last < self.EIGHT_BACKFILL_CHECK_S:
             return
-        self._eight_backfill_done = True
+        self._eight_backfill_mono = mono
         try:
-            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
-                                         (self.EIGHT_BACKFILL_KEY,)).fetchone()
-            if row:
+            from sleepctl.learning import eight_backfill
+            busy = bool(self._session_running() or getattr(self, "nap_deadline", None) is not None
+                        or (getattr(self, "comfort", None) is not None
+                            and not getattr(self.comfort, "done", True)))
+            res = await eight_backfill.step(self.repo.conn, self.client, session_running=busy)
+            if not res.get("ran"):
                 return
-            days = await fn()
-            from sleepctl.learning.wearable_consensus import store_eight_nights, store_pod_hypnogram
-            n = store_eight_nights(self.repo.conn, days)
-            segs = store_pod_hypnogram(self.repo.conn, getattr(self.client, "pod_hypnogram", None))
-            self.repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
-                                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                                   (self.EIGHT_BACKFILL_KEY, datetime.now().isoformat()))
-            self.repo.conn.commit()
-            self._log(f"Eight Sleep history backfill: {len(days)} recorded night(s) found, "
-                      f"{n} kept, {segs} stage segment(s) added")
+            st = res.get("state") or {}
+            if st.get("last_error") and st.get("consecutive_errors"):
+                if st.get("consecutive_errors") in (1, 5, 20):
+                    self._log(f"Eight Sleep history backfill: request failed, will retry "
+                              f"({st.get('last_error')})")
+                return
+            if st.get("phase") == "done" and not getattr(self, "_eight_backfill_logged", False):
+                self._eight_backfill_logged = True
+                self._log(f"Eight Sleep history backfill finished: {st.get('windows')} window(s), "
+                          f"{st.get('nights_kept')} night(s) kept, {st.get('segments_added')} "
+                          f"stage segment(s), {st.get('intervals_kept')} interval(s); oldest "
+                          f"night {st.get('oldest_night')}")
+            elif st.get("windows") and st["windows"] % 10 == 0 and st.get("phase") == "trends":
+                self._log(f"Eight Sleep history backfill: {st['windows']} window(s) back to "
+                          f"{st.get('cursor')}, {st.get('nights_kept')} night(s) kept so far")
         except Exception as exc:
-            self._eight_backfill_done = False          # try again next tick
             self._skip("eight history backfill", exc)
 
     def _log_sensor_inventory(self) -> None:

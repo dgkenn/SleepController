@@ -1,0 +1,367 @@
+"""What moves your numbers: personal factor x outcome effects (GET /datacenter/drivers).
+
+``learning.disruptors`` asks "what goes with my worse nights" for a fixed set of yes/no factors
+on a few Watch outcomes. This generalises it to the whole data center: more factors (yes/no
+ones taken straight from ``disruptors`` -- the check-in chips, late meals, evening workouts,
+noisy nights -- and DOSE factors split at your own median: caffeine mg, the time of the last
+caffeine, workout minutes, daylight, bedtime irregularity, room and bed temperature, mood,
+screen time) against more outcomes (deep and REM minutes, awakenings, lowest heart rate, HRV,
+time to fall asleep, the next day's mood and readiness), over every night the box knows
+(``learning.night_metrics``: Apple's, ours and Eight Sleep's whole history).
+
+Honest at small n, because ~15 factors x 8 outcomes is ~120 comparisons on one person's nights,
+and at p < 0.05 six of them would "work" on pure noise:
+
+* a cell is judged only with ``smalln.MIN_N`` nights on EACH side; below that it says
+  "not enough data yet (n=...)";
+* every judged cell gets a rank test (Mann-Whitney U, no normality assumed) and the family of
+  them a Benjamini-Hochberg false-discovery control at ``FDR_Q``;
+* a FINDING also needs its bootstrap 95% CI (``smalln.bootstrap_diff_ci``) to exclude zero, a
+  standardized size of at least ``MIN_D`` and the ``disruptors.permutation_p`` check to agree.
+
+One plain sentence per finding. Associations, not causes (alcohol travels with late nights).
+Read-only; private (login-gated; the health snapshot carries counts only).
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+import threading
+import time
+from datetime import date, datetime, timedelta
+from typing import Callable, Dict, List, Optional, Tuple
+
+from sleepctl.learning import night_metrics as nm
+from sleepctl.learning import smalln
+
+FDR_Q = 0.05
+MIN_D = 0.3
+CI_ITERS = 500            # every judged cell (the matrix)
+FINDING_CI_ITERS = 2000   # the reported findings
+IRREGULAR_BEDTIME_MIN = 45.0
+CACHE_TTL_S = 900.0
+
+#: outcome key -> (label, unit, +1 higher is better / -1 lower is better)
+OUTCOMES = {
+    "deep_min": ("deep sleep", "min", +1),
+    "rem_min": ("REM sleep", "min", +1),
+    "awakenings": ("awakenings", "", -1),
+    "hr_nadir": ("lowest heart rate", "bpm", -1),
+    "hrv": ("HRV", "ms", +1),
+    "onset_latency_min": ("time to fall asleep", "min", -1),
+    "next_mood": ("next-day mood", "", +1),
+    "readiness": ("next-morning readiness", "", +1),
+}
+
+# factor key -> (label, kind, when-phrase). kind "binary": the row holds 0/1 (from disruptors);
+# kind "dose": the row holds a number, split at your own median (``when`` gets the threshold).
+FACTORS: Dict[str, Tuple[str, str, str]] = {
+    "alcohol": ("Alcohol", "binary", "On nights you drank"),
+    "late_meal": ("Late meal (after 21:00)", "binary", "After a meal after 21:00"),
+    "caffeine": ("Late caffeine (40+ mg from 14:00)", "binary",
+                 "On days with caffeine after 14:00"),
+    "caffeine_mg": ("Caffeine dose", "dose", "On days with more than {thr:.0f} mg caffeine"),
+    "caffeine_last_h": ("Last caffeine time", "dose",
+                        "When your last caffeine was after {clock}"),
+    "late_workout": ("Evening workout (from 19:00)", "binary", "After an evening workout"),
+    "workout_min": ("Exercise amount", "dose", "On days with more than {thr:.0f} min of exercise"),
+    "daylight_min": ("Daylight", "dose", "On days with more than {thr:.0f} min of daylight"),
+    "irregular_bedtime": ("Bedtime regularity", "binary",
+                          "When you fell asleep 45+ min off your usual time"),
+    "room_temp_f": ("Room temperature", "dose", "With the room above {thr:.1f}°F"),
+    "bed_temp_f": ("Bed temperature", "dose", "With the bed above {thr:.1f}°F"),
+    "stress": ("Stress (check-in)", "binary", "On stressful days"),
+    "mood": ("Mood that day", "dose", "On days your mood was above {thr:+.2f}"),
+    "screen_min": ("Screen time", "dose", "On days with more than {thr:.0f} min of screen time"),
+    "noisy": ("Noise", "binary", "On noisy nights"),
+    "snoring": ("Snoring", "binary", "On nights the phone heard snoring"),
+    "short_before": ("Short night before", "binary", "After a short night before"),
+}
+
+_cache: dict = {}
+_cache_lock = threading.Lock()
+
+
+# ------------------------------------------------------------------ the frame
+def _caffeine_last_hour(conn) -> Dict[str, float]:
+    """Local hour (decimal) of the day's last logged caffeine (>= 10 mg), per day."""
+    out: Dict[str, float] = {}
+    try:
+        rows = conn.execute("SELECT ts, value FROM apple_health WHERE metric = "
+                            "'dietary_caffeine'").fetchall()
+    except Exception:
+        return out
+    for ts, v in rows:
+        d, f = nm.parse_local(ts), nm.finite(v)
+        if d is None or f is None or f < 10:
+            continue
+        h = d.hour + d.minute / 60.0
+        k = d.date().isoformat()
+        if h >= 4 and h > out.get(k, -1):
+            out[k] = h
+    return out
+
+
+def _screen(conn) -> Dict[str, float]:
+    try:
+        return {str(d): float(v) for d, v in conn.execute(
+            "SELECT date, screen_time_min FROM context WHERE screen_time_min IS NOT NULL")}
+    except Exception:
+        return {}
+
+
+def frame(conn, today: Optional[date] = None, days: Optional[int] = None) -> List[dict]:
+    """One row per night: the outcomes, the dose factors and ``disruptors``' yes/no factors."""
+    from sleepctl.learning import disruptors
+    tab = nm.table(conn, days=days, today=today)
+    rows = []
+    for d, x in tab.items():
+        if x.get("sleep_min") is None and x.get("deep_min") is None and x.get("hrv") is None:
+            continue
+        nxt = tab.get((date.fromisoformat(d) + timedelta(days=1)).isoformat()) or {}
+        rows.append({"date": d, "tst": x.get("sleep_min"),
+                     **{k: x.get(k) for k in ("deep_min", "rem_min", "awakenings", "hr_nadir",
+                                              "hrv", "onset_latency_min", "readiness",
+                                              "caffeine_mg", "workout_min", "daylight_min",
+                                              "room_temp_f", "bed_temp_f", "mood",
+                                              "bedtime_min")},
+                     "next_mood": nxt.get("mood")})
+    if not rows:
+        return rows
+    # yes/no factors exactly as the disruptor analysis derives them
+    chips = disruptors.context_chips(conn)
+    for r in rows:
+        c = chips.get(r["date"]) or {}
+        for k in disruptors.CHIPS:
+            r[k] = c.get(k)
+    try:
+        disruptors._measured(conn, rows)       # late onset, warm room, short before, + _sensed
+    except Exception:
+        pass
+    last_caf = _caffeine_last_hour(conn)
+    screen = _screen(conn)
+    beds = [r["bedtime_min"] for r in rows if r.get("bedtime_min") is not None]
+    usual = statistics.median(beds) if len(beds) >= 5 else None
+    for r in rows:
+        r["caffeine_last_h"] = last_caf.get(r["date"])
+        r["screen_min"] = screen.get(r["date"])
+        b = r.get("bedtime_min")
+        r["irregular_bedtime"] = (None if usual is None or b is None
+                                  else int(abs(b - usual) >= IRREGULAR_BEDTIME_MIN))
+    return rows
+
+
+# ------------------------------------------------------------------ statistics
+def mann_whitney_p(a: List[float], b: List[float]) -> float:
+    """Two-sided Mann-Whitney U p-value (normal approximation, tie-corrected, continuity)."""
+    n1, n2 = len(a), len(b)
+    if not n1 or not n2:
+        return 1.0
+    ranks = smalln._ranks(list(a) + list(b))
+    u1 = sum(ranks[:n1]) - n1 * (n1 + 1) / 2.0
+    n = n1 + n2
+    counts: Dict[float, int] = {}
+    for v in list(a) + list(b):
+        counts[v] = counts.get(v, 0) + 1
+    ties = sum(t ** 3 - t for t in counts.values())
+    var = n1 * n2 / 12.0 * ((n + 1) - ties / (n * (n - 1)))
+    if var <= 1e-12:
+        return 1.0
+    z = max(0.0, abs(u1 - n1 * n2 / 2.0) - 0.5) / math.sqrt(var)
+    return math.erfc(z / math.sqrt(2.0))
+
+
+def bh_qvalues(ps: List[float]) -> List[float]:
+    """Benjamini-Hochberg adjusted p-values (same order as given)."""
+    m = len(ps)
+    if not m:
+        return []
+    order = sorted(range(m), key=lambda i: ps[i])
+    q = [0.0] * m
+    prev = 1.0
+    for rank in range(m, 0, -1):
+        i = order[rank - 1]
+        prev = min(prev, ps[i] * m / rank)
+        q[i] = prev
+    return q
+
+
+def _split(rows: List[dict], key: str, kind: str) -> Tuple[Optional[float], Callable]:
+    if kind == "binary":
+        return None, lambda r: (None if r.get(key) is None
+                                else bool(r.get(key) in (1, True)) if r.get(key) in (0, 1, True, False)
+                                else None)
+    vals = [r[key] for r in rows if r.get(key) is not None]
+    if len(vals) < 2 * smalln.MIN_N:
+        return None, lambda r: None
+    thr = statistics.median(vals)
+    return thr, lambda r: None if r.get(key) is None else r[key] > thr
+
+
+def _when(key: str, thr: Optional[float]) -> str:
+    text = FACTORS[key][2]
+    if thr is None:
+        return text
+    if key == "caffeine_last_h":
+        return text.format(clock=f"{int(thr):02d}:{int(round((thr % 1) * 60)) % 60:02d}")
+    return text.format(thr=thr)
+
+
+def _fmt(v: float, unit: str) -> str:
+    a = abs(v)
+    num = f"{a:.2f}" if a < 1 else f"{a:.1f}" if a < 10 else f"{a:.0f}"
+    return num + (f" {unit}" if unit else "")
+
+
+def _sentence(when: str, olabel: str, unit: str, diff: float, lo: float, hi: float,
+              n1: int, n0: int) -> str:
+    word = "higher" if diff > 0 else "lower"
+    if olabel == "awakenings":
+        what = f"you woke {_fmt(diff, '')} times {'more' if diff > 0 else 'less'} a night"
+        return (f"{when}, {what} (95% CI {lo:+.1f} to {hi:+.1f}; n={n1} vs {n0}).")
+    return (f"{when}, your {olabel} was {_fmt(diff, unit)} {word} "
+            f"(95% CI {lo:+.1f} to {hi:+.1f}{(' ' + unit) if unit else ''}; n={n1} vs {n0}).")
+
+
+def _signature(conn, today: date) -> tuple:
+    sig = [today.isoformat()]
+    for t in ("night_reference", "nightly_summaries", "eight_nights", "apple_health", "context",
+              "raw_samples", "events"):
+        try:
+            r = conn.execute(f"SELECT MAX(rowid) FROM {t}").fetchone()   # O(1), not a scan
+            sig.append((t, r[0]))
+        except Exception:
+            sig.append((t, None))
+    return tuple(sig)
+
+
+# ------------------------------------------------------------------ analysis
+def analyse(conn, today: Optional[date] = None, days: Optional[int] = None,
+            use_cache: bool = True) -> dict:
+    today = today or datetime.now().date()
+    key = None
+    if use_cache:
+        key = (_signature(conn, today), days)
+        with _cache_lock:
+            hit = _cache.get(key)
+            if hit and time.monotonic() - hit[0] < CACHE_TTL_S:
+                return hit[1]
+    out = _analyse(conn, today, days)
+    if key is not None:
+        with _cache_lock:
+            _cache.clear()
+            _cache[key] = (time.monotonic(), out)
+    return out
+
+
+def _analyse(conn, today: date, days: Optional[int]) -> dict:
+    from sleepctl.learning.disruptors import permutation_p
+    rows = frame(conn, today=today, days=days)
+    out = {"nights": len(rows), "min_n": smalln.MIN_N, "fdr_q": FDR_Q, "min_d": MIN_D,
+           "method": ("Nights with vs without each factor (dose factors split at your median); "
+                      "Mann-Whitney test, Benjamini-Hochberg false-discovery control across "
+                      "every comparison, bootstrap 95% CI, permutation check."),
+           "outcomes": [{"key": k, "label": v[0], "unit": v[1], "better": v[2]}
+                        for k, v in OUTCOMES.items()],
+           "matrix": [], "findings": [], "not_enough": []}
+    cells: List[dict] = []
+    for fkey, (flabel, kind, _) in FACTORS.items():
+        thr, side = _split(rows, fkey, kind)
+        yes = [r for r in rows if side(r) is True]
+        no = [r for r in rows if side(r) is False]
+        entry = {"factor": fkey, "label": flabel, "kind": kind,
+                 "threshold": None if thr is None else round(thr, 2),
+                 "when": _when(fkey, thr), "n_with": len(yes), "n_without": len(no),
+                 "cells": []}
+        if len(yes) < smalln.MIN_N or len(no) < smalln.MIN_N:
+            entry["status"] = "not_enough"
+            entry["sentence"] = (f"Not enough data yet (n={len(yes)} vs {len(no)}; needs "
+                                 f"{smalln.MIN_N} nights each side).")
+            out["not_enough"].append({"factor": fkey, "label": flabel, "n_with": len(yes),
+                                      "n_without": len(no)})
+            out["matrix"].append(entry)
+            continue
+        entry["status"] = "ok"
+        for okey, (olabel, unit, better) in OUTCOMES.items():
+            a = [float(r[okey]) for r in yes if nm.finite(r.get(okey)) is not None]
+            b = [float(r[okey]) for r in no if nm.finite(r.get(okey)) is not None]
+            cell = {"outcome": okey, "label": olabel, "unit": unit, "n_with": len(a),
+                    "n_without": len(b), "with_mean": None, "without_mean": None,
+                    "effect": None, "ci": None, "d": None, "p": None, "q": None,
+                    "significant": False}
+            if len(a) < smalln.MIN_N or len(b) < smalln.MIN_N:
+                cell["sentence"] = f"Not enough data yet (n={len(a)} vs {len(b)})."
+            else:
+                ci = smalln.bootstrap_diff_ci(a, b, iters=CI_ITERS)
+                d = smalln.cohens_d(a, b)
+                cell.update({"with_mean": round(statistics.fmean(a), 2),
+                             "without_mean": round(statistics.fmean(b), 2),
+                             "effect": round(ci[0], 2), "ci": [round(ci[1], 2), round(ci[2], 2)],
+                             "d": None if d is None else round(d, 2),
+                             "p": mann_whitney_p(a, b), "_a": a, "_b": b,
+                             "_when": entry["when"], "_better": better})
+                cells.append(cell)
+            entry["cells"].append(cell)
+        out["matrix"].append(entry)
+    qs = bh_qvalues([c["p"] for c in cells])
+    for c, q in zip(cells, qs):
+        c["q"] = round(q, 4)
+        c["p"] = round(c["p"], 4)
+        a, b = c.pop("_a"), c.pop("_b")
+        when, better = c.pop("_when"), c.pop("_better")
+        sig = (q < FDR_Q and c["ci"] is not None and (c["ci"][0] > 0 or c["ci"][1] < 0)
+               and c["d"] is not None and abs(c["d"]) >= MIN_D)
+        if sig:
+            perm = permutation_p(a, b)
+            sig = perm < 0.05
+            c["perm_p"] = round(perm, 4)
+        if sig:
+            diff, lo, hi = smalln.bootstrap_diff_ci(a, b, iters=FINDING_CI_ITERS)
+            c["ci"] = [round(lo, 2), round(hi, 2)]
+            c["significant"] = True
+            c["worse"] = (diff * better) < 0
+            c["size"] = smalln.d_word(c["d"])
+            c["sentence"] = _sentence(when, c["label"], c["unit"], diff, lo, hi,
+                                      len(a), len(b))
+        else:
+            c["sentence"] = f"No clear link yet (n={len(a)} vs {len(b)})."
+    for entry in out["matrix"]:
+        for c in entry["cells"]:
+            if c.get("significant"):
+                out["findings"].append({"factor": entry["factor"], "factor_label": entry["label"],
+                                        **{k: c.get(k) for k in (
+                                            "outcome", "label", "unit", "effect", "ci",
+                                            "n_with", "n_without", "with_mean", "without_mean",
+                                            "d", "size", "p", "q", "worse", "sentence")}})
+    out["findings"].sort(key=lambda f: (f["q"], -abs(f["d"] or 0)))
+    judged = len(cells)
+    out["comparisons"] = judged
+    if not rows:
+        out["summary"] = "Not enough data yet (n=0 nights)."
+    elif not judged:
+        out["summary"] = (f"Not enough data yet (n={len(rows)} nights): each factor needs "
+                          f"{smalln.MIN_N} nights with and {smalln.MIN_N} without.")
+    elif not out["findings"]:
+        out["summary"] = (f"No clear personal effect yet across {judged} comparisons on "
+                          f"{len(rows)} nights.")
+    else:
+        out["summary"] = (f"{len(out['findings'])} clear effect"
+                          f"{'s' if len(out['findings']) != 1 else ''} across {judged} "
+                          f"comparisons on {len(rows)} nights.")
+    return out
+
+
+def snapshot(conn) -> dict:
+    """Counts only (for the public health snapshot): never a value or a factor's direction."""
+    with _cache_lock:
+        hits = list(_cache.values())
+    if not hits:
+        return {"computed": False}
+    res = hits[-1][1]
+    return {"computed": True, "nights": res.get("nights"), "comparisons": res.get("comparisons"),
+            "findings": len(res.get("findings") or [])}
+
+
+__all__ = ["analyse", "frame", "mann_whitney_p", "bh_qvalues", "snapshot", "FACTORS",
+           "OUTCOMES", "FDR_Q"]
