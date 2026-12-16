@@ -51,6 +51,7 @@ struct DataSectionBar: View {
 
     var body: some View {
         let _ = PerfProbe.render("DataSectionBar")
+        ScrollViewReader { (proxy: ScrollViewProxy) in
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(DataSection.allCases) { (s: DataSection) in
@@ -66,12 +67,19 @@ struct DataSectionBar: View {
                             .background(on ? Theme.moon : Color.white.opacity(0.08), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .id(s)
                     .accessibilityIdentifier("data.tab." + s.rawValue)
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
+        }
+        .accessibilityIdentifier("data.chips")
+        // the chosen section's chip stays in view (six do not fit across a phone)
+        .onChange(of: selected) { (_: DataSection, now: DataSection) in
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(now, anchor: .center) }
+        }
         }
         .background(.ultraThinMaterial)
     }

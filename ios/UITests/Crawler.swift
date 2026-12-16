@@ -217,6 +217,22 @@ class CrawlTestCase: XCTestCase {
         return nil
     }
 
+    /// A chip in a horizontal bar (the Data tab's sections): swipes the bar sideways until the
+    /// chip is on screen. `tapScrolling` scrolls the page up and down, which never reaches it.
+    @discardableResult
+    func tapChip(_ key: String, bar: String) -> Bool {
+        let chip = app.buttons[key]
+        guard chip.waitForExistence(timeout: 15) else { return false }
+        let strip = app.scrollViews[bar]
+        for _ in 0..<5 where !chip.isHittable {
+            if strip.exists { strip.swipeLeft() } else { break }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        guard chip.isHittable else { return false }
+        chip.tap()
+        return true
+    }
+
     @discardableResult
     func tapScrolling(_ key: String) -> Bool {
         guard let f = scrollTo(key) else { return false }
