@@ -1,0 +1,61 @@
+name: CI retry
+
+# GitHub's Macs sometimes never pick a job up ("The job was not acquired by Runner of type
+# hosted even after multiple attempts"): the job is cancelled without running a single step and
+# the run fails though nothing was built or tested (2026-12-15: most of the day's runs). This
+# re-runs exactly those jobs, on an Ubuntu runner (plentiful), with a back-off, up to 8 attempts;
+# from the 3rd attempt the iOS workflows ask for another kind of Mac (see their `runs-on`).
+# A job that ran and failed is a real failure and is NOT retried; neither is a run a newer
+# commit on the same branch has replaced. Runs for every branch (workflow_run lives on the
+# default branch).
+on:
+  workflow_run:
+    workflows: ["iOS app", "iOS TestFlight"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      ${{ (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
+          && github.event.workflow_run.run_attempt < 8 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Re-run the jobs no Mac ever picked up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -uo pipefail
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
+          # never picked up = ended without a runner and without one step
+          ids=$(echo "$jobs" | jq -r '.jobs[]
+                | select(.conclusion == "cancelled" or .conclusion == "failure")
+                | select(((.runner_id // 0) == 0) and (((.steps // []) | length) == 0)) | .id')
+          dropped=0
+          for id in $ids; do
+            if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2>/dev/null \
+                 | grep -q "not acquired by Runner"; then dropped=$((dropped + 1)); fi
+          done
+          echo "attempt $ATTEMPT: $dropped job(s) never got a Mac"
+          if [ "$dropped" -eq 0 ]; then echo "nothing to retry (real failures are not retried)"; exit 0; fi
+          # a newer commit on the branch has its own run: leave this one
+          if [ "$EVENT" = "push" ] && [ -n "$BRANCH" ]; then
+            head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || echo "")
+            if [ -n "$head" ] && [ "$head" != "$SHA" ]; then echo "superseded by $head"; exit 0; fi
+          fi
+          wait=$((ATTEMPT * 180)); [ "$wait" -gt 900 ] && wait=900
+          echo "waiting ${wait}s for Mac capacity, then re-running the dropped job(s)"
+          sleep "$wait"
+          gh run rerun "$RUN_ID" --failed --repo "$REPO"
+          echo "::notice::attempt $ATTEMPT dropped $dropped job(s) for want of a Mac: re-run requested"

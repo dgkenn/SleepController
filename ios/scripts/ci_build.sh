@@ -93,6 +93,9 @@ for rt in sorted(d, reverse=True):
   ONLY_ARGS=()
   IFS=',' read -ra PARTS <<< "${ONLY:-}"
   for t in ${PARTS[@]+"${PARTS[@]}"}; do [ -n "$t" ] && ONLY_ARGS+=("-only-testing:$SCHEME/$t"); done
+  # SKIP="Class,Class/testName" leaves tests out of this shard
+  IFS=',' read -ra SKIPS <<< "${SKIP:-}"
+  for t in ${SKIPS[@]+"${SKIPS[@]}"}; do [ -n "$t" ] && ONLY_ARGS+=("-skip-testing:$SCHEME/$t"); done
   # a hung test is stopped after its allowance and the next one runs
   TIMEOUTS=(-test-timeouts-enabled YES -default-test-execution-time-allowance 540
             -maximum-test-execution-time-allowance 900)
