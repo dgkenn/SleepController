@@ -27,6 +27,10 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
   the unsigned CI build.
 - **Never change `dashboard/` API behaviour from here** without the API tests
   (`pytest dashboard/api/tests`); the web app and the box depend on it.
+- **Never ask iOS for a permission automatically** (on launch, on a screen opening, in a
+  `.task`): only from a button, and never when `Store.testBox != nil` (`PermissionAsk.canAsk`).
+  Health goes through `HKHealthStore.ask(toShare:read:)`. Settings > Your data is where the
+  asking lives.
 - Pinned: **iOS 17.0**, **watchOS 10.0**, Swift 5 language mode, iPhone only (no iPad).
   Owner's Watch: Apple Watch Ultra (1st gen), watchOS 26.
 
@@ -87,15 +91,24 @@ ios/
     Movement.swift            fitness trend, movement target, busy blocks: models + endpoints; MovementPlanner (pure, tested): break/meal-walk times, pace
     DataCenterModels.swift    Data tab models + endpoints (/biomarkers, /biomarkers/{key}?days=, /datacenter/last-night|today|trends|drivers|records); every field decoded on its own (a wrong type drops that field, a bad list entry drops that entry); JSONValue for loosely typed parts
     DataCenterMath.swift      Data tab logic (pure, tested): hypnogram [[t, stage]] -> segments, range bar / effect bar layout, status tone (colour only outside your range), trend line, biomarker groups, DCFormat
+    QuickLog.swift            one-tap logging (pure, tested): what each tap logs, the Undo window, today's journal on the device; endpoints: DELETE /meal/last, POST /log/undo, POST /checkin/comfort, GET/POST /checkin/evening
+    CheckinPlan.swift         the ten-second check-ins (pure, tested): QuietHours, when the morning / evening notification goes (CheckinPlan), each question's buttons (CheckinQuestion) and what a pressed button means (CheckinAction)
+    NotificationPrefs.swift   the notification centre: the box's settings + catalog (GET/PUT /notifications/prefs), the phone's own notifications and their switches (LocalNotify), the cap's ledger (NudgeLedger) and rules (NotifyRules), all tested
+    Coverage.swift            Your data: GET /coverage models, DataSource rows, CoverageMath (meter, "Finish setup (n left)", what arrived from a source), tested
+    PlainWords.swift          the one sentence a card leads with (movement, caffeine, body clock, last meal); the shared words (Colder / Hotter), tested
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions
     DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh
-    AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account)
+    AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account); registers every notification category (the check-ins' too) and routes their buttons
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
     HealthSync.swift          HealthKit -> POST /apple/shortcut (anchored queries, background delivery); workouts + State of Mind too; heartbeat series + ECG voltage -> POST /signals/ingest; VO2max, HR recovery, cycle; walking/mobility, exercise + stand time, headphone levels, effort; one-time 3-year history backfill (resumable, backs off; docs/BIOSIGNALS.md)
     HealthLog.swift           the app's own Health entries: caffeine, drinks, mood (State of Mind, iOS 18)
+    QuickLogger.swift         one-tap logging on the phone: logs (Health + box), "Logged · Undo" for 6 s, undo, the evening check-in's drinks
+    CheckinNotifications.swift  the check-in notifications: one category per question (buttons = answers), planned on app open / background refresh / new steps, answers -> the box, the next question follows
+    LocalNudges.swift         the notification centre's rules for the phone's own notifications: switches, cached quiet hours + cap, today's ledger
+    DataSources.swift         Your data's state on this phone (Health, Watch, notifications, microphone, HomeKit, home, Eight Sleep) + GET /coverage; asks only from a button
     MovementCoach.swift       movement breaks + walk after meals: local notifications planned ahead, re-planned on new steps (docs/MOVEMENT.md); hourly steps/active energy -> POST /apple/shortcut
     BackgroundRefresh.swift   BGAppRefreshTask: status, alarm notification, Health sync, widget reload
     WatchBridge.swift         phone -> Watch: addresses, token, latest status (WatchConnectivity)
@@ -109,14 +122,14 @@ ios/
     Views/TonightView.swift   alarm time/window/vibration, Auto/Manual/View, manual dial temperature, power
     Views/DashboardView.swift the full web dashboard in a WKWebView, signed in with the app's token (everything else)
     Views/HealthView.swift    Health permission, sync now, last result (reached from Today)
-    Views/TodayView.swift     Today tab: caffeine / drink / meal / mood taps, PulseCheckView (camera fingertip pulse), body clock, TravelView (jet-lag plan); links CaffeineView, shows DaylightCard + MealTimingCard
+    Views/TodayView.swift     Today tab: the one-tap logging bar on top, caffeine in one sentence (CaffeineTodayRow -> CaffeineView), movement, DaylightCard + MealTimingCard, the day coach, body clock in plain words (details behind a tap), TravelView (jet-lag plan), links to experiments, the pulse check and Health
     Views/CaffeineView.swift  caffeine on board: the day's mg curve with threshold + "last coffee by" cutoff lines, late-caffeine review (#11); DaylightCard (#12) and MealTimingCard (#13) for Today
     Views/MoodReport.swift    InsightsReportView: "what lifts your mood" (#19) and your personal alcohol dose-response (#14), with CIs and n; linked from Data > What moves you
     Views/DayCard.swift       top of Home follows the day like the Watch: readiness + why, caffeine/daylight, bedtime, early-meeting alarm
     Views/DayPlanCard.swift   top of Home, morning + day: Push / Maintain / Recover, training (for Zone), caffeine cutoff, bed + wind-down, 1-2 actions
     Views/EnergyChart.swift   Swift Charts energy forecast (GET /day/energy): focus window, afternoon dip, calendar events (inside DayPlanCard)
     Views/ExperimentsView.swift  your n-of-1 experiments (start from a template, results, stop)
-    Views/HomeSettings.swift  Settings: "This is home" (geofence) and the HomeKit bedroom sensor
+    Views/HomeSettings.swift  Settings > Home and rooms: "This is home" (geofence) and the HomeKit bedroom sensor
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
     RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
     WorkRoomAir.swift         HomeKit work room -> POST /room/climate with room "work"; "open a window" notification from the box's reply
@@ -133,7 +146,10 @@ ios/
     Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air
     Views/WorkRoomSettings.swift  Settings: pick the HomeKit work room
     Views/MovementViews.swift MovementTargetSection (Today: target, pace, meal walks, break switches) and FitnessTrendCard (Data > Trends)
-    Views/SettingsView.swift  addresses, notification permission, Watch status, sign out
+    Views/SettingsView.swift  Your data, Notifications, Home and rooms first; then the connection (addresses behind a tap), Eight Sleep, Watch, nightstand, dashboard, About, sign out
+    Views/QuickLogBar.swift   the one-tap bar (Coffee · Drink · Meal · Mood; hold for sizes; Logged · Undo): `QuickLogBar()` works in a Form row or a Card
+    Views/NotificationCentreView.swift  Settings > Notifications: permission, quiet hours, daily cap, digest, every notification with its switch and why; PermissionAsk (never under the UI tests)
+    Views/YourDataView.swift  Settings > Your data: coverage meter, each source with what it unlocks and its ask button; SetupSummaryRow ("Finish setup (n left)", for the Bed tab), EightSleepScreen, HomeAndRoomsView
     Views/Components.swift    Card, labels, error banner, formatting helpers
   LiveShared/                 compiled into the app AND the widget extension (not the Watch)
     NightActivityAttributes.swift  the night Live Activity's data; keys = the box's liveactivity content-state
@@ -146,7 +162,7 @@ ios/
     SleepCtlWatchApp.swift    Watch UI: dial +/-, snooze / I'm awake, "Going to sleep", morning "How rested?" + mood (State of Mind); launch-from-phone delegate
     WatchModel.swift          Watch state; gets config from the phone; talks to the box directly
     HeartStreamer.swift       overnight workout session: heart rate + 50 Hz movement counts (+ `worn`, WristCheck) -> POST /watch/ingest every 30 s; 5 Hz wrist motion + 800 Hz heartbeat windows + continuous 5-min heartbeat runs every 30 min asleep (60-s parts, switch "5-min heart runs") -> POST /signals/ingest (docs/BIOSIGNALS.md), paused off the wrist; keeps going 3 min after "I'm up" for the stand test
-    WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); caffeine + drink logs
+    WatchContext.swift        the Watch changes with the day (morning/day/evening/bedtime/night) and place (home/away); WatchLog (Health entries from the wrist)
     WatchBreathe.swift        wind-down breathing at 6/min (haptics, extended runtime), starts the bed's warmth, logs POST /breathing + Mindful Minutes; daytime form (2 min, no bed)
     WatchStressCoach.swift    daytime stress prompt: HR observer (background delivery) + refresh task -> StressCheck -> notification -> daytime breathing
     WatchDayCoach.swift       day screen card: nap coach (one tap), Breathe 2 min, stress prompt on/off
@@ -154,6 +170,7 @@ ios/
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     WatchDayPlan.swift        the day plan's call, training line, first action and focus window (morning + day screens)
     WatchMovement.swift       day-screen glance line: steps / today's target · pace (GET /day/movement)
+    WatchQuickLog.swift       one-tap logging row (Coffee · Drink · Meal, other sizes, Undo), how the bed felt (morning), the evening check-in card
     Assets.xcassets           Watch icon
   WatchWidgets/
     SleepCtlWatchWidgets.swift  Smart Stack / complication: the card for the time of day (relevance up at morning and bedtime)
@@ -167,4 +184,8 @@ ios/
     MovementTests.swift       break / meal-walk timing (meetings, quiet hours), pace, the box's movement JSON
     DataCenterTests.swift     every Data tab contract decodes (full, missing fields, wrong types); hypnogram segments, range/effect bars, tones, formatting
     SyncPlansTests.swift      Health backfill windows / batches / backoff; the Watch's heartbeat-run duty cycle and parts
+    QuickLogTests.swift       what a tap logs, the Undo window, today's totals, the evening's drinks, the box's replies
+    CheckinPlanTests.swift    quiet hours, when the morning / evening check-in goes, every button's identifier round trip, answers on the box's scales
+    NotificationPrefsTests.swift  the box's settings JSON, the phone's switches and defaults, quiet hours + cap on the phone's coaching, the ledger
+    CoverageTests.swift       GET /coverage JSON, the meter and its sentence, what arrived from a source, "Finish setup (n left)", the plain-language sentences
 ```
