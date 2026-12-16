@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 
 from sleepctl.learning import night_metrics as nm
 
-WINDOWS = (7, 30, 90)
+WINDOWS = (7, 30, 90, 365)
 BASELINE_DAYS = 90
 #: A slope is a real trend when it moves the metric by at least this share of its robust
 #: spread over the window (and there are enough points to fit it).

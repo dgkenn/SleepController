@@ -188,12 +188,13 @@ def test_trends_shape_and_windows(auth_client):
         for key in ("sleep_min", "efficiency", "deep_min", "rem_min", "awakenings_per_h",
                     "hr_nadir", "hrv", "resp_rate", "bed_temp_f", "room_temp_f", "steps",
                     "daylight_min", "caffeine_mg", "alcohol_drinks", "mood", "readiness"):
-            m = d["metrics"][key]
+            m = d["metrics_by_key"][key]
             assert set(m) >= {"series", "baseline", "slope_per_week", "direction", "n"}
-        sm = d["metrics"]["sleep_min"]
+        sm = d["metrics_by_key"]["sleep_min"]
         assert sm["n"] >= min(days, 7) - 1 and sm["baseline"]["low"] <= sm["baseline"]["median"]
         assert all(set(p) == {"date", "value", "src"} for p in sm["series"])
     assert auth_client.get("/datacenter/trends?days=12").status_code == 400
+    assert auth_client.get("/datacenter/trends?days=365").status_code == 200
 
 
 def test_trends_picks_up_biomarkers_when_present(auth_client, monkeypatch):
@@ -206,8 +207,8 @@ def test_trends_picks_up_biomarkers_when_present(auth_client, monkeypatch):
                    for k in range(1, 20)]}}
     monkeypatch.setitem(sys.modules, "sleepctl.biomarkers", mod)
     d = auth_client.get("/datacenter/trends?days=30").json()
-    assert d["biomarkers_available"] and "bio_vo2_proxy" in d["metrics"]
-    assert d["metrics"]["bio_vo2_proxy"]["n"] == 19
+    assert d["biomarkers_available"] and "bio_vo2_proxy" in d["metrics_by_key"]
+    assert d["metrics_by_key"]["bio_vo2_proxy"]["n"] == 19
 
 
 def test_trends_without_biomarker_module_degrades(auth_client, monkeypatch):
@@ -239,11 +240,11 @@ def test_records_shape(auth_client):
     assert r.status_code == 200, r.text
     d = r.json()
     assert set(d) >= {"baselines", "best_nights", "worst_nights", "streaks", "monthly"}
-    b = d["baselines"]["sleep_min"]
+    b = d["baselines_by_key"]["sleep_min"]
     assert b["low"] <= b["median"] <= b["high"] and len(b["typical"]) == 2
     assert d["best_nights"] and all(n["reasons"] for n in d["best_nights"])
-    assert {"sleep_7h", "regular_bedtime", "alcohol_free"} <= set(d["streaks"])
-    assert d["streaks"]["sleep_7h"]["best"] >= d["streaks"]["sleep_7h"]["current"]
+    assert {"sleep_7h", "regular_bedtime", "alcohol_free"} <= set(d["streaks_by_key"])
+    assert d["streaks_by_key"]["sleep_7h"]["best"] >= d["streaks_by_key"]["sleep_7h"]["current"]
     assert d["monthly"]["path"] == "/reports/monthly"
 
 
@@ -258,3 +259,21 @@ def test_health_snapshot_carries_data_center_counts_only():
     assert out["nights"]["ours"] >= 21
     flat = json.dumps(out)
     assert "sentence" not in flat and "series" not in flat and "deep" not in flat
+
+
+
+def test_replies_carry_the_apps_list_shapes(auth_client):
+    """ios/Shared/DataCenterModels.swift reads lists: metrics, waiting, baselines, best, worst."""
+    t = auth_client.get("/datacenter/trends?days=30").json()
+    assert isinstance(t["metrics"], list) and isinstance(t["metrics_by_key"], dict)
+    for m in t["metrics"]:
+        assert m["key"] in t["metrics_by_key"] and "trend" in m and "series" in m
+    d = auth_client.get("/datacenter/drivers").json()
+    assert isinstance(d["waiting"], list) and isinstance(d["findings"], list)
+    for w in d["waiting"]:
+        assert "n" in w and "needed" in w
+    r = auth_client.get("/datacenter/records").json()
+    for k in ("baselines", "best", "worst", "streaks"):
+        assert isinstance(r[k], list), k
+    for b in r["baselines"]:
+        assert {"key", "name", "low", "high", "unit"} <= set(b)

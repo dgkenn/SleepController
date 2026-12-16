@@ -55,6 +55,29 @@ final class BoxDataFlowTests: XCTestCase {
         await read("GET /circadian/shift-plan") { _ = try await self.api.activeShiftPlan(); return "ok" }
         await read("GET /experiments/templates") { "\(try await self.api.experimentTemplates().count) templates" }
         await read("GET /experiments") { "\(try await self.api.experiments().count) experiments" }
+        // the Data tab: what the box sends must be what the app reads (lists, not keyed tables)
+        await read("GET /biomarkers") {
+            let b = try await self.api.biomarkers()
+            XCTAssertNotNil(b.markers, "markers")
+            return "\(b.markers?.count ?? 0) markers"
+        }
+        await read("GET /datacenter/last-night") { _ = try await self.api.lastNightReport(); return "ok" }
+        await read("GET /datacenter/today") { _ = try await self.api.todayReport(); return "ok" }
+        await read("GET /datacenter/trends") {
+            let t = try await self.api.trendsReport(days: 30)
+            XCTAssertNotNil(t.metrics, "trends must arrive as a list")
+            return "\(t.metrics?.count ?? 0) measures"
+        }
+        await read("GET /datacenter/drivers") {
+            let d = try await self.api.driversReport()
+            XCTAssertNotNil(d.waiting ?? d.findings, "drivers must carry findings or waiting")
+            return "\(d.findings?.count ?? 0) findings, \(d.waiting?.count ?? 0) waiting"
+        }
+        await read("GET /datacenter/records") {
+            let r = try await self.api.recordsReport()
+            XCTAssertNotNil(r.baselines, "records' baselines must arrive as a list")
+            return "\(r.baselines?.count ?? 0) baselines"
+        }
     }
 
     /// The Control Center / lock screen / Live Activity / Siri buttons: each one's intent, run.

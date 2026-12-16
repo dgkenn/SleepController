@@ -194,14 +194,14 @@ def today_get(repo=Depends(_repo), user: str = AuthDep):
 def trends_get(days: int = 30, repo=Depends(_repo), user: str = AuthDep):
     from sleepctl.learning import trends
     if days not in trends.WINDOWS:
-        raise HTTPException(400, "days must be 7, 30 or 90")
-    return trends.build(repo.conn, days=days)
+        raise HTTPException(400, "days must be 7, 30, 90 or 365")
+    return app_trends(trends.build(repo.conn, days=days))
 
 
 @router.get("/datacenter/drivers")
 def drivers_get(repo=Depends(_repo), user: str = AuthDep):
     from sleepctl.learning import drivers
-    return drivers.analyse(repo.conn)
+    return app_drivers(drivers.analyse(repo.conn))
 
 
 @router.get("/datacenter/records")
@@ -212,7 +212,65 @@ def records_get(repo=Depends(_repo), user: str = AuthDep):
     def monthly():
         from app import day_coach
         return day_coach.monthly(repo)
-    return records.build(repo.conn, findings=findings, monthly=_safe(monthly))
+    return app_records(records.build(repo.conn, findings=findings, monthly=_safe(monthly)))
+
+
+# ------------------------------------------------------------------ the app's shapes
+# The iPhone's Data tab (ios/Shared/DataCenterModels.swift) reads lists where the engine keeps
+# keyed tables. Each reply carries both: the app's list under the documented name, the engine's
+# table under ``*_by_key`` (docs/DATA_CENTER.md).
+def app_trends(out: dict) -> dict:
+    table = out.get("metrics") or {}
+    if not isinstance(table, dict):
+        return out
+    order = [k for k in (out.get("order") or []) if k in table] + \
+            [k for k in table if k not in (out.get("order") or [])]
+    lst = []
+    for k in order:
+        m = table[k] or {}
+        lst.append({"key": k, "name": m.get("label"), "unit": m.get("unit"),
+                    "series": m.get("series") or [], "baseline": m.get("baseline"),
+                    "trend": {"slope_per_week": m.get("slope_per_week"), "p": m.get("p"),
+                              "direction": m.get("direction")},
+                    "latest": m.get("latest"), "n": m.get("n"), "better": m.get("better")})
+    return dict(out, metrics=lst, metrics_by_key=table)
+
+
+def app_drivers(out: dict) -> dict:
+    from sleepctl.learning import smalln
+    for f in out.get("findings") or []:
+        f.setdefault("n", (f.get("n_with") or 0) + (f.get("n_without") or 0))
+        f.setdefault("strength", f.get("size"))
+    waiting = []
+    for w in out.get("not_enough") or []:
+        nw, no = int(w.get("n_with") or 0), int(w.get("n_without") or 0)
+        waiting.append({"factor": w.get("label") or w.get("factor"), "outcome": None,
+                        "n": min(nw, no), "needed": smalln.MIN_N,
+                        "n_with": nw, "n_without": no})
+    return dict(out, waiting=waiting)
+
+
+def app_records(out: dict) -> dict:
+    from sleepctl.learning import trends
+    base = out.get("baselines") or {}
+    lst = []
+    if isinstance(base, dict):
+        for k, b in base.items():
+            try:
+                label, unit, _ = trends._meta(k)
+            except Exception:
+                label, unit = k, ""
+            lst.append({"key": k, "name": label, "unit": unit, "median": (b or {}).get("median"),
+                        "low": (b or {}).get("low"), "high": (b or {}).get("high"),
+                        "n": (b or {}).get("n")})
+
+    def days(rows):
+        return [{"date": r.get("date"), "why": ", ".join(r.get("reasons") or []) or None,
+                 "score": r.get("score"), "sleep_min": r.get("sleep_min")} for r in rows or []]
+    streaks = out.get("streaks") or {}
+    st = [dict(v, key=k) for k, v in streaks.items()] if isinstance(streaks, dict) else streaks
+    return dict(out, baselines=lst, baselines_by_key=base, best=days(out.get("best_nights")),
+                worst=days(out.get("worst_nights")), streaks=st, streaks_by_key=streaks)
 
 
 # ------------------------------------------------------------------ the Eight Sleep backfill

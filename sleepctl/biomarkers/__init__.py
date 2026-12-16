@@ -15,4 +15,4 @@ against the user's own 30/90-day baseline. See docs/BIOMARKERS.md.
 """
 
 from sleepctl.biomarkers.engine import (detail, refresh_in_background, run, snapshot,  # noqa: F401
-                                        summary)
+                                        summary, trend_series)

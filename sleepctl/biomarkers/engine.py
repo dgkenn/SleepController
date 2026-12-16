@@ -864,3 +864,23 @@ def refresh_in_background(open_conn: Callable, log: Optional[Callable[[str], Non
 
 __all__ = ["run", "summary", "detail", "snapshot", "series", "night_markers", "day_markers",
            "hrv_stability", "refresh_in_background", "is_stale", "ensure_schema"]
+
+
+def trend_series(conn, days: int = 90) -> Dict[str, dict]:
+    """Every marker's daily values for the data center's Trends
+    (``sleepctl.learning.trends.biomarker_series`` looks for this name):
+    ``{key: {label, unit, better (+1 higher / -1 lower / 0 in range), series: [{date, value}]}}``.
+    Markers with no values in the window are left out."""
+    from sleepctl.biomarkers.catalog import MARKERS
+    out: Dict[str, dict] = {}
+    for m in MARKERS:
+        try:
+            rows = series(conn, m.key, days=days)
+        except Exception:
+            continue
+        pts = [{"date": r[0], "value": r[1]} for r in rows if r[1] is not None]
+        if not pts:
+            continue
+        better = {"higher": 1, "lower": -1}.get(m.good_direction, 0)
+        out[m.key] = {"label": m.name, "unit": m.unit, "better": better, "series": pts}
+    return out

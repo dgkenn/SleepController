@@ -268,3 +268,18 @@ The daemon log says "Eight Sleep history backfill finished: ..." once it is done
 "eightsleep", "eight_intervals"}, "eight_backfill": {phase, windows, nights_kept,
 segments_added, interval_pages, intervals_kept, errors, finished}, "drivers": {computed,
 nights, comparisons, findings}}`. Counts only: no values, dates of physiology or directions.
+
+## What the iPhone reads (2026-12-16)
+
+The app's Data tab (`ios/Shared/DataCenterModels.swift`) reads lists; the engine keeps keyed
+tables. Each reply carries both:
+
+| Endpoint | The app's list | The engine's table |
+|---|---|---|
+| `/datacenter/trends` | `metrics: [{key, name, unit, series, baseline, trend{slope_per_week, p, direction}, latest, n, better}]` | `metrics_by_key` |
+| `/datacenter/drivers` | `findings[]` (+ `n`, `strength`), `waiting: [{factor, outcome, n, needed}]` | `matrix`, `not_enough` |
+| `/datacenter/records` | `baselines: [{key, name, unit, median, low, high, n}]`, `best` / `worst: [{date, why}]`, `streaks: [...]` | `baselines_by_key`, `best_nights`, `worst_nights`, `streaks_by_key` |
+
+Trends takes `days` = 7, 30, 90 or 365. Biomarker series join Trends as `bio_<key>` through
+`sleepctl.biomarkers.trend_series`. `ios/Tests/BoxDataFlowTests.swift` decodes every one of
+these against the running API in CI, so a shape change on either side fails there.
