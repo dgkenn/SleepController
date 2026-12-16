@@ -227,10 +227,24 @@ class CrawlTestCase: XCTestCase {
         return nil
     }
 
+    /// Scrolls the page up by about half a screen. Not `app.swipeUp()`: that starts mid-screen,
+    /// which on the Bed tab is the temperature control and on Data a night's timeline, both
+    /// with a drag gesture of their own, so the page never moved and nothing below them could
+    /// be reached (2026-12-16). This drags along the right margin, outside every card.
+    func scrollUp() {
+        #if os(iOS)
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.78))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.30))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        #else
+        app.swipeUp()
+        #endif
+    }
+
     func scrollTo(_ key: String, swipes: Int = 8) -> Found? {
         for n in 0...swipes {
             if let f = found().first(where: { $0.key == key }) { return f }
-            if n < swipes { app.swipeUp(); Thread.sleep(forTimeInterval: 0.4) }
+            if n < swipes { scrollUp(); Thread.sleep(forTimeInterval: 0.4) }
         }
         return nil
     }
@@ -601,7 +615,7 @@ class CrawlTestCase: XCTestCase {
                 let keys = all.map(\.key)
                 if keys == prevKeys { break }          // scrolled to the bottom
                 prevKeys = keys
-                app.swipeUp()
+                scrollUp()
                 Thread.sleep(forTimeInterval: 0.5)
                 continue
             }

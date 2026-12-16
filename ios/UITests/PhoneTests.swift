@@ -210,7 +210,7 @@ final class PhoneScreensTests: CrawlTestCase {
     private func firstNightRow() -> Found? {
         for n in 0...8 {
             if let f = found().first(where: { $0.key.hasPrefix("night.row.") }) { return f }
-            if n < 8 { app.swipeUp(); Thread.sleep(forTimeInterval: 0.4) }
+            if n < 8 { scrollUp(); Thread.sleep(forTimeInterval: 0.4) }
         }
         return nil
     }
@@ -522,10 +522,10 @@ final class PhoneFlowTests: CrawlTestCase {
         for id in ["checkin.rested.4", "checkin.groggy.A bit", "checkin.wakes.1", "checkin.onset.normal",
                    "checkin.factor.stress"] {
             let b = app.buttons[id]
-            if !b.isHittable { app.swipeUp() }
+            if !b.isHittable { scrollUp() }
             b.tap()
         }
-        if !save.isHittable { app.swipeUp() }
+        if !save.isHittable { scrollUp() }
         let r0 = box.requestMark
         save.tap()
         var sent: [String: Any] = [:]
