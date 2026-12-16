@@ -42,6 +42,9 @@ struct RecentNightsCharts: View {
                                             "REM": Theme.cool, "Light": Theme.mid.opacity(0.55)])
                 .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
                 .frame(height: 200)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Sleep by stage, last \(nights.count) nights")
+                .accessibilityValue(RecentNightsCharts.spoken(average(\.totalSleepMin), average(\.deepMin), average(\.remMin)))
                 if let avg = average(\.totalSleepMin) {
                     Text(String(format: "Average %.1f h asleep", avg / 60))
                         .font(.footnote).foregroundStyle(.secondary)
@@ -57,8 +60,24 @@ struct RecentNightsCharts: View {
                 }
                 .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
                 .frame(height: 140)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Wake-ups, last \(nights.count) nights")
+                .accessibilityValue(RecentNightsCharts.wakeSpoken(average(\.wakeEvents)))
             }
         }
+    }
+
+    static func spoken(_ total: Double?, _ deep: Double?, _ rem: Double?) -> String {
+        var parts: [String] = []
+        if let t = total { parts.append("average " + DCFormat.minutes(t) + " asleep") }
+        if let d = deep { parts.append("deep " + DCFormat.minutes(d)) }
+        if let r = rem { parts.append("REM " + DCFormat.minutes(r)) }
+        return parts.isEmpty ? "no data" : parts.joined(separator: ", ")
+    }
+
+    static func wakeSpoken(_ w: Double?) -> String {
+        guard let w else { return "no data" }
+        return "average " + DCFormat.number((w * 10).rounded() / 10) + " a night"
     }
 
     private func average(_ key: KeyPath<NightBrief, Double?>) -> Double? {
@@ -120,6 +139,7 @@ struct WeeklyReviewCard: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(started == key)
                 }
             }
@@ -144,41 +164,37 @@ struct DisruptorsCard: View {
             }
             NavigationLink("Mood & alcohol insights") { InsightsReportView() }
                 .font(.footnote)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("data.insights")
         }
     }
 }
 
 
-/// This week against last week: sleep, efficiency, HRV, wake-ups.
+/// This week against last week: sleep, efficiency, HRV, wake-ups, as MetricTiles (the arrow
+/// and words say which way; no colour, since this is not a range).
 struct TrendTiles: View {
     let trends: [Trend]
     var body: some View {
         let _ = PerfProbe.render("TrendTiles")
         if !trends.isEmpty {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                ForEach(trends) { t in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(t.label.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(String(format: t.format, t.now)).font(.title3.bold().monospacedDigit())
-                        if let d = t.delta, let b = t.before {
-                            HStack(spacing: 3) {
-                                Image(systemName: d >= 0 ? "arrow.up.right" : "arrow.down.right")
-                                Text("from " + String(format: t.format, b))
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(t.better == nil ? Color.secondary : (t.better! ? Theme.good : Color.orange))
-                        } else {
-                            Text("this week").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.card.opacity(0.92), in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.cardStroke))
+            MetricTileGrid {
+                ForEach(trends) { (t: Trend) in
+                    MetricTile(display: TrendTiles.display(t))
                 }
             }
         }
+    }
+
+    static func display(_ t: Trend) -> MetricDisplay {
+        let now: String = String(format: t.format, t.now)
+        guard let d = t.delta, let b = t.before else {
+            return MetricDisplay(title: t.label, valueText: now, statusText: "this week")
+        }
+        let before: String = String(format: t.format, b)
+        let trend: MetricTrend = abs(d) < 1e-9 ? .steady : (d > 0 ? .rising : .falling)
+        return MetricDisplay(title: t.label, valueText: now, statusText: "this week", trend: trend,
+                             trendText: "from " + before + " last week")
     }
 }
 
@@ -200,7 +216,9 @@ struct NightRow: View {
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
     private var day: String {

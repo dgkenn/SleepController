@@ -131,8 +131,19 @@ enum Catalog {
         "Bed on": Intent(does: "Turns the bed off / on",
                          calls: [Call(method: "POST", path: "/control/power-*")]),
         // Data (the data center; the old Sleep tab's cards live inside its sections)
-        "sleep.dashboard": Intent(does: "Opens the full web dashboard", opens: "Dashboard"),
-        "night.row.*": Intent(does: "Opens that night", opens: "screen.nightDetail"),
+        "sleep.dashboard": Intent(does: "Opens the web dashboard (Advanced: what is still web-only)", opens: "Dashboard"),
+        "night.row.*": Intent(does: "Opens that night: summary, aligned timeline, awakenings, body, bed",
+                              opens: "screen.nightDetail"),
+        // Data: the aligned night timeline (App/Views/NightTimelineView.swift)
+        "timeline.marker.*": Intent(does: "Moves the timeline's readout to that awakening / bed action / logged event"),
+        "timeline.markers.more": Intent(does: "Shows every marker of the night (or the first eight again)"),
+        // Data > System (App/Views/SystemView.swift): health, the Pod, learning, every night
+        "data.system": Intent(does: "Opens System: health checks, the Pod, what has been learned, nights",
+                              opens: "System"),
+        "system.checks": Intent(does: "Opens every health check with its detail and fix", opens: "Health checks"),
+        "system.nights": Intent(does: "Opens the list of every night on the box", opens: "Nights"),
+        "system.advanced": Intent(does: "Opens the web dashboard for what is still web-only", opens: "Dashboard"),
+        "history.night.*": Intent(does: "Opens that night's aligned timeline", opens: "screen.nightDetail"),
         "data.tab.lastNight": Intent(does: "Shows last night: summary, hypnogram, awakenings, body, bed",
                                      opens: "data.section.lastNight"),
         "data.tab.today": Intent(does: "Shows today: readiness, plan, energy, movement, daylight, caffeine",

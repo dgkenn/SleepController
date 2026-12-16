@@ -5,8 +5,9 @@ import SwiftUI
 /// own endpoint the first time it shows (DataCenterStore keeps the replies in memory) and pulls
 /// to refresh. The old Sleep tab's reports live on inside the sections: recent nights and the
 /// sleep window in Last night; the week, the month, fitness and the nightly charts in Trends;
-/// the disruptor analysis and mood & alcohol in What moves you. The web dashboard is still one
-/// tap away (top right).
+/// the disruptor analysis and mood & alcohol in What moves you. Top left: System (SystemView:
+/// health, the Pod, what has been learned, every night). Top right: the web dashboard, for what
+/// is still web-only ("Advanced").
 struct DataCenterView: View {
     @State private var showDashboard = false
     private var store: DataCenterStore { DataCenterStore.shared }
@@ -30,9 +31,17 @@ struct DataCenterView: View {
             .navigationTitle("Data")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        SystemView()
+                    } label: {
+                        Label("System", systemImage: "stethoscope")
+                    }
+                    .accessibilityIdentifier("data.system")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showDashboard = true } label: {
-                        Label("Full dashboard", systemImage: "rectangle.grid.2x2")
+                        Label("Advanced (web dashboard)", systemImage: "rectangle.grid.2x2")
                     }
                     .accessibilityIdentifier("sleep.dashboard")
                 }
@@ -48,6 +57,7 @@ struct DataCenterView: View {
 struct DataSectionBar: View {
     let selected: DataSection
     let pick: (DataSection) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let _ = PerfProbe.render("DataSectionBar")
@@ -65,6 +75,9 @@ struct DataSectionBar: View {
                             .padding(.vertical, 7)
                             .foregroundStyle(on ? Theme.night : Color.primary)
                             .background(on ? Theme.moon : Color.white.opacity(0.08), in: Capsule())
+                            // a full-size touch target around the chip
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .id(s)
@@ -73,12 +86,16 @@ struct DataSectionBar: View {
                 }
             }
             .padding(.horizontal)
-            .padding(.vertical, 8)
+            .padding(.vertical, 2)
         }
         .accessibilityIdentifier("data.chips")
         // the chosen section's chip stays in view (six do not fit across a phone)
         .onChange(of: selected) { (_: DataSection, now: DataSection) in
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(now, anchor: .center) }
+            if reduceMotion {
+                proxy.scrollTo(now, anchor: .center)
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(now, anchor: .center) }
+            }
         }
         }
         .background(.ultraThinMaterial)

@@ -225,6 +225,21 @@ public enum DataCenterMath {
         return (slope > 0 ? "Rising " : "Falling ") + size + " a week"
     }
 
+    /// A daily series in one sentence, for a chart's VoiceOver value:
+    /// "62 days, from 41 to 58 ms, latest 52 ms".
+    public static func seriesSummary(_ points: [DayPoint], unit: String?) -> String {
+        guard let last = points.last else { return "no data" }
+        var lo: Double = last.value
+        var hi: Double = last.value
+        for p in points {
+            if p.value < lo { lo = p.value }
+            if p.value > hi { hi = p.value }
+        }
+        let days: String = points.count == 1 ? "1 day" : "\(points.count) days"
+        let span: String = "from " + DCFormat.number(lo) + " to " + DCFormat.number(hi, unit: unit)
+        return days + ", " + span + ", latest " + DCFormat.number(last.value, unit: unit)
+    }
+
     // MARK: drivers
 
     /// The effect's bar: symmetric around zero, wide enough for the interval.

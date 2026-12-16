@@ -3,6 +3,8 @@ import SwiftUI
 
 // Building blocks of the Data tab: a value against your own range (range bar, banded chart),
 // the status tag (colour only outside your range), "collecting data", loosely typed cards.
+// A metric itself (value, range, trend, status) is drawn by MetricViews.swift: MetricRow /
+// MetricTile / Sparkline, the one grammar every tab uses.
 
 extension DCTone {
     /// Colour only outside your own range.
@@ -208,11 +210,13 @@ struct DCLooseCard: View {
                 Text(h).font(.subheadline)
             }
             ForEach(rows) { (r: LooseRow) in
-                HStack {
+                HStack(alignment: .firstTextBaseline) {
                     Text(r.label).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Text(r.value).font(.caption.monospacedDigit())
+                        .multilineTextAlignment(.trailing)
                 }
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -246,10 +250,12 @@ struct DCStat: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title.uppercased()).font(.caption2).foregroundStyle(.secondary)
             Text(value).font(.headline.monospacedDigit()).foregroundStyle(tint)
-            Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            Text(sub).font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
     }
 }

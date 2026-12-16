@@ -44,51 +44,37 @@ struct BiomarkerGroupCard: View {
     }
 }
 
+/// One biomarker in the grammar (MetricRow). Opens its 90 days and the evidence.
 struct BiomarkerRow: View {
     let marker: Biomarker
 
     var body: some View {
         let _ = PerfProbe.render("BiomarkerRow")
-        let value: Double? = marker.latest?.value
-        let status: String = marker.status ?? DataCenterMath.status(value: value, baseline: marker.baseline)
-        let tone: DCTone = DataCenterMath.tone(status: status, goodDirection: marker.goodDirection)
-        let layout: RangeLayout? = DataCenterMath.range(value: value, low: marker.baseline?.low,
-                                                        high: marker.baseline?.high)
         let key: String = marker.key ?? marker.id
+        let display: MetricDisplay = BiomarkerRow.display(marker)
         NavigationLink {
             MetricDetailView(key: key, title: marker.title, unit: marker.unit, initialPoints: [],
                              initialBaseline: marker.baseline, trend: marker.trend30d,
                              marker: marker, fetchSeries: marker.key != nil)
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(marker.title).font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(DCFormat.optional(value, unit: marker.unit))
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(tone == .usual || tone == .unknown ? Color.primary : tone.color)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                }
-                if tone == .unknown {
-                    Text(Self.insufficientLine(marker))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    if let l = layout { DCRangeBar(layout: l, tone: tone) }
-                    HStack {
-                        DCStatusTag(status: status, tone: tone)
-                        Spacer()
-                        if let b = marker.baseline, b.hasRange {
-                            Text("usual " + DCFormat.optional(b.low) + "–" + DCFormat.optional(b.high, unit: marker.unit))
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
+            MetricRow(display: display, showsChevron: true)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("data.biomarker." + key)
+    }
+
+    static func display(_ m: Biomarker) -> MetricDisplay {
+        var d: MetricDisplay = MetricGrammar.display(
+            title: m.title, value: m.latest?.value, unit: m.unit,
+            low: m.baseline?.low, high: m.baseline?.high, goodDirection: m.goodDirection,
+            status: m.status, slopePerWeek: m.trend30d?.slopePerWeek, trendP: m.trend30d?.p,
+            readings: m.baseline?.n)
+        if d.tone == .unknown, d.note != nil {
+            d.note = insufficientLine(m)
+            d.spoken = MetricGrammar.spoken(value: d.valueText, status: d.statusText, range: d.rangeText,
+                                            trend: d.trendText, note: d.note)
+        }
+        return d
     }
 
     static func insufficientLine(_ m: Biomarker) -> String {
@@ -130,6 +116,9 @@ struct MetricDetailView: View {
                     SectionLabel(text: "Last 90 days")
                     if points.count >= 2 {
                         DCBandChart(points: points, baseline: baseline, height: 200)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(title + ", last 90 days")
+                            .accessibilityValue(DataCenterMath.seriesSummary(points, unit: unit))
                         Text("Shaded: your usual range. Dashed: your usual middle.")
                             .font(.caption2).foregroundStyle(.secondary)
                     } else if fetchSeries && load == .loading {
@@ -149,7 +138,7 @@ struct MetricDetailView: View {
                 if let ev = about?.evidence, ev.summary != nil || !(ev.refs ?? []).isEmpty {
                     EvidenceCard(evidence: ev)
                 }
-                BaselineCard(baseline: baseline, unit: unit, trend: trend ?? about?.trend30d,
+                BaselineCard(title: title, baseline: baseline, unit: unit, trend: trend ?? about?.trend30d,
                              latest: points.last?.value ?? about?.latest?.value,
                              status: about?.status, goodDirection: about?.goodDirection)
                 Card {
@@ -215,24 +204,15 @@ struct EvidenceRefRow: View {
         let verified: Bool = ref.verified == true
         VStack(alignment: .leading, spacing: 3) {
             if let f = ref.finding { Text(f).font(.caption) }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let url = ref.link {
-                    Link(destination: url) {
-                        Text(ref.citation ?? url.absoluteString)
-                            .font(.caption2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    .accessibilityIdentifier("data.ref.\(index)")
-                } else {
-                    Text(ref.citation ?? "Citation missing").font(.caption2).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    EvidenceRefLink(ref: ref, index: index)
+                    Spacer(minLength: 4)
+                    if !verified { EvidenceUnverifiedTag() }
                 }
-                Spacer(minLength: 4)
-                if !verified {
-                    Text("unverified")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
+                VStack(alignment: .leading, spacing: 4) {
+                    EvidenceRefLink(ref: ref, index: index)
+                    if !verified { EvidenceUnverifiedTag() }
                 }
             }
         }
@@ -242,7 +222,40 @@ struct EvidenceRefRow: View {
     }
 }
 
+/// The citation: a link to PubMed / doi.org when the box sent one (a full-size touch target).
+struct EvidenceRefLink: View {
+    let ref: EvidenceRef
+    let index: Int
+
+    var body: some View {
+        let _ = PerfProbe.render("EvidenceRefLink")
+        if let url = ref.link {
+            Link(destination: url) {
+                Text(ref.citation ?? url.absoluteString)
+                    .font(.caption2)
+                    .multilineTextAlignment(.leading)
+                    .frame(minHeight: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("data.ref.\(index)")
+        } else {
+            Text(ref.citation ?? "Citation missing").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct EvidenceUnverifiedTag: View {
+    var body: some View {
+        let _ = PerfProbe.render("EvidenceUnverifiedTag")
+        Text("unverified")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Color.orange.opacity(0.14), in: Capsule())
+    }
+}
+
 struct BaselineCard: View {
+    let title: String
     let baseline: DCBaseline?
     let unit: String?
     let trend: DCTrend?
@@ -252,35 +265,24 @@ struct BaselineCard: View {
 
     var body: some View {
         let _ = PerfProbe.render("BaselineCard")
-        let st: String = status ?? DataCenterMath.status(value: latest, baseline: baseline)
-        let tone: DCTone = DataCenterMath.tone(status: st, goodDirection: goodDirection)
-        let layout: RangeLayout? = DataCenterMath.range(value: latest, low: baseline?.low, high: baseline?.high)
+        let display: MetricDisplay = MetricGrammar.display(
+            title: "Latest", value: latest, unit: unit, low: baseline?.low, high: baseline?.high,
+            goodDirection: goodDirection, status: status, slopePerWeek: trend?.slopePerWeek,
+            trendP: trend?.p, direction: trend?.direction, readings: baseline?.n)
+        let usual: MetricDisplay = MetricGrammar.rangeDisplay(
+            title: "Your usual range", low: baseline?.low, high: baseline?.high,
+            median: baseline?.median, unit: unit, readings: baseline?.n)
         Card {
             SectionLabel(text: "Your baseline")
-            if let b = baseline, b.hasRange {
-                HStack(spacing: 8) {
-                    DCStat(title: "Usual", value: DCFormat.optional(b.low) + "–" + DCFormat.optional(b.high, unit: unit))
-                    DCStat(title: "Middle", value: DCFormat.optional(b.median, unit: unit),
-                           sub: b.n.map { "from \($0) days" } ?? " ")
-                }
-                if let l = layout { DCRangeBar(layout: l, tone: tone) }
-                DCStatusTag(status: st, tone: tone)
-            } else {
-                Text(Self.noRangeLine(baseline?.n))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if let t = DataCenterMath.trendLine(trend, unit: unit) {
-                Text("Last 30 days: " + t).font(.footnote)
+            MetricRow(display: display)
+            if usual.hasValue {
+                Divider().opacity(0.3)
+                MetricRow(display: usual)
             }
             if let g = goodDirection {
                 Text(Self.directionLine(g)).font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-
-    private static func noRangeLine(_ n: Int?) -> String {
-        guard let n, n > 0 else { return "No personal range yet. It needs about two weeks of nights." }
-        return "No personal range yet: \(n) readings so far. It needs about two weeks of nights."
     }
 
     private static func directionLine(_ g: String) -> String {
