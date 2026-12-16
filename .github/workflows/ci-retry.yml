@@ -49,14 +49,19 @@ jobs:
           done
           echo "attempt $ATTEMPT: $dropped job(s) never got a Mac"
           if [ "$dropped" -eq 0 ]; then echo "nothing to retry (real failures are not retried)"; exit 0; fi
-          # a newer commit on the branch has its own run: leave this one
-          if [ "$EVENT" = "push" ] && [ -n "$BRANCH" ]; then
+          # a newer commit on the branch has its own run: leave this one (re-running it would join
+          # the branch's concurrency group and CANCEL the newer run, 2026-12-16). Checked again
+          # after the wait, since a push can land during it.
+          superseded() {
+            [ "$EVENT" = "push" ] && [ -n "$BRANCH" ] || return 1
             head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || echo "")
-            if [ -n "$head" ] && [ "$head" != "$SHA" ]; then echo "superseded by $head"; exit 0; fi
-          fi
+            [ -n "$head" ] && [ "$head" != "$SHA" ] && echo "superseded by $head"
+          }
+          if superseded; then exit 0; fi
           wait=$((ATTEMPT * 180)); [ "$wait" -gt 900 ] && wait=900
           echo "waiting ${wait}s for Mac capacity, then re-running the dropped job(s)"
           sleep "$wait"
+          if superseded; then exit 0; fi
           # someone (or a person's manual re-run) may have re-run it during the wait: that is fine
           if ! out=$(gh run rerun "$RUN_ID" --failed --repo "$REPO" 2>&1); then
             echo "$out"
