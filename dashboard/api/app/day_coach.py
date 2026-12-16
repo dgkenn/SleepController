@@ -175,7 +175,17 @@ def _alcohol_nudge(repo, now: datetime, sent: dict) -> Optional[dict]:
             sent["alcohol_asked"] = f"{today}:{n['bucket']}"
             services._kv_put(repo, SENT_KV, sent)
             return None
-        return {"kind": "alcohol", "key": today, "title": n["title"], "body": n["body"]}
+        # The evidence gate (sleepctl.insight.evidence): the drink nudge goes out with a
+        # confirmed personal effect, or as a rate-limited gentle default while the drivers
+        # analysis cannot judge alcohol yet; never when your data says it makes no difference.
+        g = services.nudge_gate(repo, "alcohol", now)
+        if not g["allowed"]:
+            sent = dict(_sent(repo))           # remembered, so the fit is not rerun every minute
+            sent["alcohol_asked"] = f"{today}:{n['bucket']}"
+            services._kv_put(repo, SENT_KV, sent)
+            return None
+        return {"kind": "alcohol", "key": today, "title": n["title"], "body": n["body"],
+                "why": g["why"], "gentle": g["gentle"]}
     except Exception:
         return None
 
@@ -197,7 +207,8 @@ def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
         if n.get("suggest"):
             out.append({"kind": "nap", "key": today, "title": "A 20-minute nap?",
                         "body": (n.get("reason") or "") + " Tap to arm a nap on the bed: it wakes "
-                                "you before deep sleep. Best before 15:00."})
+                                "you before deep sleep. Best before 15:00.",
+                        "why": n.get("reason") or "Your sleep debt is high."})
     evening = (now - timedelta(hours=6)).date().isoformat()   # 00:30 still belongs to tonight
     if cfg["shower"] and sent.get("shower") != evening and (now.hour >= 16 or now.hour < 3):
         from sleepctl.learning import shower_timing
@@ -206,7 +217,8 @@ def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
         if shower_timing.nudge_due(p, now):
             out.append({"kind": "shower", "key": evening, "title": "Warm shower time",
                         "body": f"A warm shower or bath now (104-108 °F, 10+ min) helps you fall "
-                                f"asleep faster; you're in bed by {p.get('in_bed_by')}."})
+                                f"asleep faster; you're in bed by {p.get('in_bed_by')}.",
+                        "why": "Timed 1-2 hours before tonight's bedtime (a schedule reminder)."})
     if cfg["alcohol"] and sent.get("alcohol") != today:
         n = _alcohol_nudge(repo, now, sent)
         if n:
@@ -219,7 +231,8 @@ def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
             focus = (rep.get("focus") or {}).get("title")
             out.append({"kind": "monthly", "key": month, "title": "Your month in health",
                         "body": (rep.get("headline") or "")
-                        + (f" Next month's focus: {focus}." if focus else "")})
+                        + (f" Next month's focus: {focus}." if focus else ""),
+                        "why": "The last 30 days against the 30 before."})
     return out
 
 
@@ -234,6 +247,7 @@ def send_day_nudges(repo, now: Optional[datetime] = None) -> list:
                                  tag=f"sleepctl-day-{n['kind']}", level="active")
         except Exception:
             pass
+        services.nudge_sent(repo, n, now)
         sent[n["kind"]] = n["key"]
         try:
             repo.log_event("wellness", "info", f"day_nudge_{n['kind']}", n["body"][:200], {})

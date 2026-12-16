@@ -47,6 +47,7 @@ OUTCOMES = {
     "deep_min": ("deep sleep", "min", +1),
     "rem_min": ("REM sleep", "min", +1),
     "awakenings": ("awakenings", "", -1),
+    "waso_min": ("time awake in the night", "min", -1),
     "hr_nadir": ("lowest heart rate", "bpm", -1),
     "hrv": ("HRV", "ms", +1),
     "onset_latency_min": ("time to fall asleep", "min", -1),
@@ -121,7 +122,8 @@ def frame(conn, today: Optional[date] = None, days: Optional[int] = None) -> Lis
             continue
         nxt = tab.get((date.fromisoformat(d) + timedelta(days=1)).isoformat()) or {}
         rows.append({"date": d, "tst": x.get("sleep_min"),
-                     **{k: x.get(k) for k in ("deep_min", "rem_min", "awakenings", "hr_nadir",
+                     **{k: x.get(k) for k in ("deep_min", "rem_min", "awakenings", "waso_min",
+                                              "hr_nadir",
                                               "hrv", "onset_latency_min", "readiness",
                                               "caffeine_mg", "workout_min", "daylight_min",
                                               "room_temp_f", "bed_temp_f", "mood",

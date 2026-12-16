@@ -93,6 +93,7 @@ def update(conn, changes: dict) -> Dict[str, Any]:
     for k, v in (changes or {}).items():
         if k in DEFAULTS and v is not None:
             cur[k] = _coerce(k, v)
+    conn.execute("CREATE TABLE IF NOT EXISTS settings_kv (key TEXT PRIMARY KEY, value TEXT)")
     conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
                  "SET value = excluded.value", (KV_KEY, json.dumps(cur)))
     conn.commit()

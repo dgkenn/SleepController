@@ -69,6 +69,7 @@ def _kv(conn, key: str, default):
 
 
 def _kv_put(conn, key: str, value) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS settings_kv (key TEXT PRIMARY KEY, value TEXT)")
     conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
                  "SET value = excluded.value", (key, json.dumps(value)))
     conn.commit()
@@ -168,24 +169,18 @@ def confirmed(conn, factor: str, outcome: Optional[str] = None, *, today: Option
                                    f"{n_without} nights).", n=n_with + n_without)
 
 
-_contrast_cache: dict = {}
-
-
 def score_contrast(conn, factor: str, *, today: Optional[date] = None,
                    use_cache: bool = True) -> Optional[dict]:
     """Nights with vs without ``factor`` on the night-outcome score (usable nights only):
     ``{"diff", "ci": [lo, hi], "d", "n_with", "n_without"}``, or None with fewer than
-    ``smalln.MIN_N`` scored nights on a side."""
+    ``smalln.MIN_N`` scored nights on a side. Only computed when the drivers analysis found
+    nothing for the factor on well-powered cells, so it is not cached (``use_cache`` is
+    accepted for symmetry)."""
     from sleepctl.insight import outcomes
     from sleepctl.learning import drivers, smalln
     today = today or datetime.now().date()
     if factor not in drivers.FACTORS:
         return None
-    key = None
-    if use_cache:
-        key = (drivers._signature(conn, today), factor)
-        if key in _contrast_cache:
-            return _contrast_cache[key]
     rows = drivers.frame(conn, today=today)
     if not rows:
         return None
@@ -196,16 +191,12 @@ def score_contrast(conn, factor: str, *, today: Optional[date] = None,
          and r["date"] in tab and tab[r["date"]]["usable"]]
     b = [tab[r["date"]]["score"] for r in rows if side(r) is False
          and r["date"] in tab and tab[r["date"]]["usable"]]
-    out = None
-    if len(a) >= smalln.MIN_N and len(b) >= smalln.MIN_N:
-        diff, lo, hi = smalln.bootstrap_diff_ci(a, b, iters=500)
-        d = smalln.cohens_d(a, b)
-        out = {"diff": round(diff, 1), "ci": [round(lo, 1), round(hi, 1)],
-               "d": None if d is None else round(d, 2), "n_with": len(a), "n_without": len(b)}
-    if key is not None:
-        _contrast_cache.clear()
-        _contrast_cache[key] = out
-    return out
+    if len(a) < smalln.MIN_N or len(b) < smalln.MIN_N:
+        return None
+    diff, lo, hi = smalln.bootstrap_diff_ci(a, b, iters=500)
+    d = smalln.cohens_d(a, b)
+    return {"diff": round(diff, 1), "ci": [round(lo, 1), round(hi, 1)],
+            "d": None if d is None else round(d, 2), "n_with": len(a), "n_without": len(b)}
 
 
 def all_factors(conn, *, today: Optional[date] = None, use_cache: bool = True) -> List[dict]:

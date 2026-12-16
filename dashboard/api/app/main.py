@@ -627,6 +627,18 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
                                latency_fallback_min=_plan_onset_latency(repo))
     if cal:
         out["calendar"] = cal
+    # Advice fields from sleep regularity + body-clock phase (sleepctl.insight.wiring; additive
+    # and advisory: in_bed_by / wake above stay the plan the daemon uses).
+    if out.get("tonight"):
+        try:
+            from app import insights_api
+            adv = insights_api.tonight_advice(repo, out)
+            out["tonight"].update({k: adv.get(k) for k in ("suggested_bed",
+                                                           "suggested_wake_window",
+                                                           "regularity_note")})
+            out["tonight_advice"] = adv
+        except Exception:
+            pass
     return out
 
 
@@ -2322,6 +2334,13 @@ def _health_watchdog_loop() -> None:
                 try:
                     from app import day_features
                     day_features.illness_tick(repo)
+                except Exception:
+                    pass
+                try:
+                    # the closed loop: bind / conclude / publish experiments (cheap when idle)
+                    if tick % 10 == 0:
+                        from sleepctl.insight import loop as _insight_loop
+                        _insight_loop.tick(repo)
                 except Exception:
                     pass
                 tick += 1
@@ -4044,6 +4063,17 @@ def _tonight_bed_wake(repo, user) -> tuple[str | None, str | None]:
     return t.get("in_bed_by"), t.get("wake")
 
 
+def _with_nudge_gate(repo, kind: str, out: dict) -> dict:
+    """Add ``nudge`` to a /day/* reply: may the phone show its own reminder about this factor
+    (the evidence gate, sleepctl.insight.evidence), and why. ``{"allowed", "status", "why",
+    "gentle", "next_gentle"}``. Asking is not counted as a decision."""
+    if isinstance(out, dict):
+        g = services.nudge_gate(repo, kind, record=False)
+        out["nudge"] = {k: g.get(k) for k in ("allowed", "status", "why", "gentle",
+                                              "next_gentle")}
+    return out
+
+
 @app.get("/day/caffeine")
 def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
     """Caffeine on board now, the day's curve, projected mg at bedtime, a personal "last coffee
@@ -4051,7 +4081,7 @@ def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
     sleepctl/learning/caffeine_model.py."""
     from sleepctl.learning import caffeine_model
     bed, _ = _tonight_bed_wake(repo, user)
-    return caffeine_model.summary(repo.conn, in_bed_by=bed)
+    return _with_nudge_gate(repo, "caffeine", caffeine_model.summary(repo.conn, in_bed_by=bed))
 
 
 @app.get("/day/light")
@@ -4060,7 +4090,8 @@ def day_light(repo=Depends(repo_dep), user: str = AuthDep):
     whether the body clock is drifting from the schedule. sleepctl/learning/daylight_score.py."""
     from sleepctl.learning import daylight_score
     bed, wake = _tonight_bed_wake(repo, user)
-    return daylight_score.score(repo.conn, in_bed_by=bed, scheduled_wake=wake)
+    return _with_nudge_gate(repo, "daylight",
+                            daylight_score.score(repo.conn, in_bed_by=bed, scheduled_wake=wake))
 
 
 @app.get("/day/meals")
@@ -4069,7 +4100,7 @@ def day_meals(repo=Depends(repo_dep), user: str = AuthDep):
     to your onset / deep sleep / HRV. sleepctl/learning/meal_timing.py."""
     from sleepctl.learning import meal_timing
     bed, _ = _tonight_bed_wake(repo, user)
-    return meal_timing.today(repo.conn, in_bed_by=bed)
+    return _with_nudge_gate(repo, "meal", meal_timing.today(repo.conn, in_bed_by=bed))
 
 
 @app.get("/insights/alcohol")
@@ -4104,3 +4135,9 @@ app.include_router(datacenter.router)
 from app import biomarkers_api  # noqa: E402
 
 app.include_router(biomarkers_api.router)
+
+# The insight spine: /insights/feed, /insights/now, /tonight/context, ... (app/insights_api.py,
+# docs/INSIGHT_SPINE.md)
+from app import insights_api  # noqa: E402
+
+app.include_router(insights_api.router)

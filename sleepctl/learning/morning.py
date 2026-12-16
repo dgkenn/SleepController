@@ -247,6 +247,17 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
 
     score = 70.0
     reasons: List[str] = []
+    def _note(mk: str, zk: str, pts: float) -> None:
+        # the driver entry says what fed the score: the Apple Health z or the biomarker's
+        d = by_key.get(mk)
+        if d is None:
+            return
+        d.update(points=round(pts, 1), moved=abs(zs[zk]) >= 1.0,
+                 via="biomarker" if d.get("filled") else "apple_health")
+        if not d.get("filled"):
+            d.update(z=round(zs[zk], 2), value=vals[zk],
+                     status="high" if zs[zk] > 2.0 else "low" if zs[zk] < -2.0 else "normal")
+
     if zs["hrv"] is not None:
         pts = 8.0 * max(-2.0, min(2.0, zs["hrv"]))
         score += pts
@@ -254,15 +265,13 @@ def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None
             reasons.append("HRV below your usual")
         elif zs["hrv"] >= 1.0:
             reasons.append("HRV above your usual")
-        if "hrv_night_rmssd" in by_key:
-            by_key["hrv_night_rmssd"].update(points=round(pts, 1), moved=abs(zs["hrv"]) >= 1.0)
+        _note("hrv_night_rmssd", "hrv", pts)
     if zs["rhr"] is not None:
         pts = -8.0 * max(-2.0, min(2.0, zs["rhr"]))
         score += pts
         if zs["rhr"] >= 1.0:
             reasons.append("resting heart rate up")
-        if "resting_hr" in by_key:
-            by_key["resting_hr"].update(points=round(pts, 1), moved=abs(zs["rhr"]) >= 1.0)
+        _note("resting_hr", "rhr", pts)
     for d in drivers:
         if d["key"] in ("hrv_night_rmssd", "resting_hr") or not d.get("moved"):
             continue

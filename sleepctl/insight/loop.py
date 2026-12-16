@@ -41,6 +41,9 @@ NOT_TESTABLE = {"room_temp_f", "bed_temp_f", "mood"}
 RESULT_DAYS = 30                  # how long a result stays in the feed
 RETEST_DAYS = 120                 # a tested factor is not proposed again for this long
 MIN_CYCLES = 2
+#: A night-score difference smaller than this (points of 100) is "no difference for you",
+#: however tight its interval (two near-identical cycles make a very tight one).
+MIN_EFFECT_POINTS = 2.0
 
 
 def _state(conn) -> dict:
@@ -57,6 +60,7 @@ def _state(conn) -> dict:
 
 
 def _save(conn, st: dict) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS settings_kv (key TEXT PRIMARY KEY, value TEXT)")
     conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
                  "SET value = excluded.value", (KV, json.dumps(st)))
     conn.commit()
@@ -180,7 +184,7 @@ def _verdict(exp: dict, res: dict) -> dict:
                 "n_cycles": n_cycles, "scored_by": scored_by, "sentence": sent,
                 "outcome": res.get("metric")}
     diff, ci, n_cycles = block["diff"], block["ci"], int(block["n_cycles"])
-    decided = bool(ci and (ci[0] > 0 or ci[1] < 0))
+    decided = bool(ci and (ci[0] > 0 or ci[1] < 0)) and abs(diff) >= MIN_EFFECT_POINTS
     if n_cycles < MIN_CYCLES:
         status = None
         sent = (f"{name} ended early ({n_cycles} of {MIN_CYCLES} cycles): not enough nights to "

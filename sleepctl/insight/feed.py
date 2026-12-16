@@ -231,14 +231,19 @@ def _thermal(conn, today: date, last: Optional[dict]) -> List[dict]:
 def _coverage(conn, today: date, last: Optional[dict]) -> List[dict]:
     out = []
     cov = (last or {}).get("coverage") or {}
-    if last and cov.get("quality") in ("low", "partial") and cov.get("core_source") \
+    sig = cov.get("signal")
+    low = cov.get("quality") == "low"
+    # "partial" is only worth saying when the gap was actually seen (a known signal share)
+    if last and cov.get("core_source") and (low or (cov.get("quality") == "partial"
+                                                    and sig is not None)) \
             and (today - date.fromisoformat(last["date"])).days <= 1:
-        low = cov["quality"] == "low"
-        sig = cov.get("signal")
-        body = ("Too little of last night was measured, so it is left out of what the box "
-                "learns." if low else "Last night was only partly measured.")
+        body = ("Too little of it was measured, so it is left out of what the box learns."
+                if low else "The night still counts, with less weight on what was missed.")
         if sig is not None:
             body += f" The Watch or the phone covered {sig * 100:.0f}% of it."
+        if cov.get("missing"):
+            body += " Missing: " + ", ".join(outcomes.COMPONENTS[k][0].lower()
+                                             for k in cov["missing"]) + "."
         out.append(item(f"coverage.{last['date']}", "info", "Last night was only partly measured",
                         body, "Coverage score " + f"{cov.get('score', 0):.2f}" +
                         f" (needs {cov.get('threshold')}).", "coverage",
@@ -289,7 +294,7 @@ def _experiments(repo, today: date, now: datetime, analysis: Optional[dict]) -> 
                         f"A {p['days']}-day experiment: \"{p['change']}\" against your usual, "
                         "judged on your night score.",
                         p.get("sentence") or "Your strongest confirmed driver.", "experiments",
-                        importance=0.8, actionability=1.0, confidence="high",
+                        importance=0.65, actionability=1.0, confidence="high",
                         subject=f"factor.{p['factor']}",
                         evidence_={"n": p.get("n") or 0, "sentence": p.get("sentence")},
                         action={"type": "start_experiment", "label": "Start the 2-week test",
@@ -462,18 +467,20 @@ def rank(items: List[dict], state: Dict[str, dict], now: datetime, cap: int) -> 
     ``priority``); ``_new`` marks content not seen before."""
     today = now.date()
     scored = []
+    hidden_subjects: set = set()
     for it in items:
         st = state.get(it["id"]) or {}
         sig = _sig(it["_signature"])
         snooze = st.get("snooze_until")
-        if snooze:
+        hidden = st.get("dismissed_signature") in (sig, "*")   # "*": never listed before
+        if snooze and not hidden:
             try:
-                if now < datetime.fromisoformat(snooze):
-                    continue
+                hidden = now < datetime.fromisoformat(snooze)
             except ValueError:
-                pass
-        if st.get("dismissed_signature") in (sig, "*"):
-            continue                 # "*": dismissed before the box had ever listed it
+                hidden = False
+        if hidden:
+            hidden_subjects.add(it["_subject"])   # the same subject from another module too
+            continue
         days = 0
         new = st.get("signature") != sig
         if not new and st.get("first_seen"):
@@ -485,24 +492,23 @@ def rank(items: List[dict], state: Dict[str, dict], now: datetime, cap: int) -> 
         pr = it["_importance"] * novelty * it["_actionability"] * CONFIDENCE[it["confidence"]]
         scored.append(dict(it, priority=round(pr, 3), _novelty=novelty, _new=new, _sig=sig))
     scored.sort(key=lambda x: (-x["priority"], x["id"]))
-    out, seen, covered, per = [], set(), set(), {}
+    # what an alert already says is not listed again, wherever it ranks
+    covered = set()
+    for it in scored:
+        if it["kind"] == "alert":
+            covered.update(it["_covers"])
+    out, seen, per = [], set(hidden_subjects), {}
     for it in scored:
         subj = it["_subject"]
-        if subj in seen or subj in covered:
+        if subj in seen or (subj in covered and it["kind"] != "alert"):
             continue
+        seen.add(subj)                       # one item per subject: the strongest
         lim = PER_SOURCE.get(it["source"])
         if lim is not None and per.get(it["source"], 0) >= lim:
             continue
-        seen.add(subj)
         covered.update(it["_covers"])
         per[it["source"]] = per.get(it["source"], 0) + 1
         out.append(it)
-    # an item ranked earlier may be covered by a later, weaker one only if that one is an alert
-    alerts_cover = set()
-    for it in out:
-        if it["kind"] == "alert":
-            alerts_cover.update(it["_covers"])
-    out = [it for it in out if it["kind"] == "alert" or it["_subject"] not in alerts_cover]
     return out[:max(0, int(cap))]
 
 
@@ -525,6 +531,7 @@ def _remember(conn, ranked: List[dict], now: datetime) -> None:
         by: Dict[str, int] = {}
         for it in ranked:
             by[it["kind"]] = by.get(it["kind"], 0) + 1
+        conn.execute("CREATE TABLE IF NOT EXISTS settings_kv (key TEXT PRIMARY KEY, value TEXT)")
         conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO "
                      "UPDATE SET value = excluded.value",
                      (KV_LAST, json.dumps({"items": len(ranked), "by_kind": by,

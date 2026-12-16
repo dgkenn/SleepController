@@ -173,9 +173,11 @@ def line(dec: dict) -> str:
             f"{old:.2f}/h")
 
 
-def apply(conn, night_date: str, rows: List[tuple], log=print) -> dict:
+def apply(conn, night_date: str, rows: List[tuple], log=True) -> dict:
     """Decide, write the reward into ``autopilot_nights``, log it beside the old one. Returns
-    the decision with ``line`` (None when this exact decision was already logged)."""
+    the decision with ``line`` (None when this exact decision was already logged). ``log``:
+    True prints the line (the daemon's and the API's logs), a callable receives it, None /
+    False stays silent."""
     ensure_schema(conn)
     dec = decide(conn, night_date, rows)
     for phase, v in dec["phases"].items():
@@ -205,7 +207,7 @@ def apply(conn, night_date: str, rows: List[tuple], log=print) -> dict:
     dec["line"] = None if same else line(dec)
     if dec["line"] and log:
         try:
-            log(dec["line"])
+            (print if log is True else log)(dec["line"])
         except Exception:
             pass
     return dec

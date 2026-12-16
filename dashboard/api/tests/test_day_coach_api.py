@@ -180,6 +180,11 @@ def _alcohol_setup(monkeypatch, estimate):
     monkeypatch.setattr(services, "_phone_push",
                         lambda repo, title, body, tag, level="active": sent.append((tag, title, body)))
     monkeypatch.setattr(day_coach, "_audit", lambda repo: {})
+    # The evidence gate has its own tests (test_insights_spine_api.py): here alcohol is a
+    # confirmed personal effect, so the nudge is not a rate-limited gentle default.
+    monkeypatch.setattr(services, "nudge_gate", lambda repo, kind, now=None, record=True: {
+        "allowed": True, "decision": "confirmed", "status": "confirmed", "gentle": False,
+        "why": "On nights you drank, your deep sleep was 18 min lower.", "kind": kind})
 
     def est(conn, drinks=1.0):
         asked.append(drinks)
