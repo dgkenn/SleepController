@@ -57,5 +57,10 @@ jobs:
           wait=$((ATTEMPT * 180)); [ "$wait" -gt 900 ] && wait=900
           echo "waiting ${wait}s for Mac capacity, then re-running the dropped job(s)"
           sleep "$wait"
-          gh run rerun "$RUN_ID" --failed --repo "$REPO"
+          # someone (or a person's manual re-run) may have re-run it during the wait: that is fine
+          if ! out=$(gh run rerun "$RUN_ID" --failed --repo "$REPO" 2>&1); then
+            echo "$out"
+            if echo "$out" | grep -qi "already running"; then echo "already re-run: nothing to do"; exit 0; fi
+            exit 1
+          fi
           echo "::notice::attempt $ATTEMPT dropped $dropped job(s) for want of a Mac: re-run requested"

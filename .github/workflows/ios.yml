@@ -21,7 +21,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Seconds on Linux before any Mac is asked for: two top-level types with one name in a target
+  # (a merge of parallel branches broke the build this way on 2026-12-16). ios/scripts/dup_types.py
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Duplicate Swift type names
+        run: python3 ios/scripts/dup_types.py
+
   build:
+    needs: names
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
     runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 45
@@ -37,6 +48,7 @@ jobs:
           retention-days: 30
 
   test:
+    needs: names
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
     runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 30
@@ -50,6 +62,7 @@ jobs:
   # Runs on a commit with [ui] in its message, or by hand. In shards, each with its own time
   # limit, so every shard's results (check-run annotations) come back even if one hangs.
   ui:
+    needs: names
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
     runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
     timeout-minutes: 240
