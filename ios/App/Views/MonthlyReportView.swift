@@ -19,7 +19,7 @@ struct MonthlyReportCard: View {
             if let r = report, let metrics = r.metrics, !metrics.isEmpty {
                 if let h = r.headline { Text(h).font(.footnote) }
                 ForEach(metrics) { m in
-                    MetricRow(metric: m, chart: charted.contains(m.key))
+                    MonthlyMetricRow(metric: m, chart: charted.contains(m.key))
                     if m.id != metrics.last?.id { Divider().opacity(0.3) }
                 }
                 if let f = r.focus {
@@ -56,12 +56,12 @@ struct MonthlyReportCard: View {
     }
 }
 
-private struct MetricRow: View {
+private struct MonthlyMetricRow: View {
     let metric: ReportMetric
     let chart: Bool
 
     var body: some View {
-        let _ = PerfProbe.render("MetricRow")
+        let _ = PerfProbe.render("MonthlyMetricRow")
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(metric.label ?? metric.key).font(.subheadline)
