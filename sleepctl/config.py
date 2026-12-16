@@ -353,6 +353,17 @@ class Tunables:
     # feed-forward bias comes from it (room colder than your usual -> bed warmer), by a slope
     # learned from your own comfort (sleepctl.learning.room_comfort), within the cap above.
     room_comfort_enabled: bool = True
+    # THE THERMAL STRATEGY (sleepctl/learning/thermal_strategy.py, docs/THERMAL_STRATEGY.md):
+    # last night's wrist temperature -> tonight's starting offset (warm-only until validated), the
+    # room's TREND -> warmth ahead of a falling room, a colder room -> an earlier/stronger wake
+    # warm-up and an earlier onset pre-warm, a fever night -> a wider warm side and no comfort
+    # learning. Every term is bounded and 0 when its signal is missing; off = today's behaviour.
+    thermal_strategy_enabled: bool = True
+    # The closed loop on the measured bed SURFACE (sleepctl/controller/surface_loop.py) runs in
+    # SHADOW mode: computed and logged every tick beside the real command, never actuated. True
+    # adds its bounded correction to the bed (only after the shadow nights meet the criteria in
+    # docs/THERMAL_STRATEGY.md).
+    surface_loop_live: bool = False
     # SIMPLE MODE (2026-12-05: "the temperature mechanism feels completely random"). The bed is
     # your learned temperature (comfort_revealed), a warm start at bedtime and a gentle rise
     # before the alarm. Autopilot's curve, pre-emption, steering, cold rescue, weather/room

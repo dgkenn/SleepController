@@ -62,13 +62,19 @@ METRICS: Dict[str, Tuple[str, str]] = {
     "bed_minus_room": ("Bed setting minus room", "bed-minus-room gap"),
     "bed_minus_outside": ("Bed setting minus outside", "bed-minus-outside gap"),
     "bed_room_adjusted": ("Bed corrected for the room", "bed setting corrected for the room"),
+    # The thermal strategy's inputs (learning.thermal_strategy): the wrist against YOUR baseline
+    # (what steers tonight's starting offset) and the room's overnight fall or rise.
+    "wrist_dev": ("Wrist vs your baseline (°F)", "wrist temperature against your baseline"),
+    "room_trend": ("Room trend overnight (°F/h)", "room's overnight trend"),
 }
 #: Measurements the bed does not set: the only fair explanations of a chosen bed temperature.
-EXOGENOUS = ("room", "room_homekit", "outside", "skin", "skin_minus_room")
+EXOGENOUS = ("room", "room_homekit", "outside", "skin", "skin_minus_room", "wrist_dev",
+             "room_trend")
 PAIRS_CHOSEN = (("room", "outside"), ("room", "skin"), ("skin", "outside"))
 PAIRS_ERROR = (("bed_set", "room"), ("bed_set", "skin_minus_bed"), ("bed_set", "outside"),
                ("bed_set", "room_homekit"))
 MISSING_WORDS = {"skin": "wrist temperature", "room": "room temperature",
+                 "room_trend": "room trend",
                  "room_homekit": "HomeKit room reading", "outside": "outside temperature",
                  "bed_set": "bed setting", "bed_surface": "bed surface reading"}
 
@@ -301,6 +307,46 @@ def _skin(conn, today: date) -> Dict[str, float]:
     return out
 
 
+def _wrist_dev(skin: Dict[str, float]) -> Dict[str, float]:
+    """{night: wrist °F minus the median of the previous 28 nights' (from 2 nights back; the
+    morning readiness' baseline rule)}, from 7 baseline nights."""
+    out: Dict[str, float] = {}
+    try:
+        days = sorted((date.fromisoformat(n), v) for n, v in skin.items())
+    except ValueError:
+        return out
+    for d, v in days:
+        base = [b for e, b in days if d - timedelta(days=29) <= e <= d - timedelta(days=2)]
+        if len(base) >= 7:
+            out[d.isoformat()] = round(v - statistics.median(base), 2)
+    return out
+
+
+def _strategy_nights(conn) -> Dict[str, dict]:
+    try:
+        from sleepctl.learning import thermal_strategy
+        return thermal_strategy.night_values(conn)
+    except Exception:
+        return {}
+
+
+def _excluded(conn) -> set:
+    try:
+        from sleepctl.learning.thermal_strategy import excluded_nights
+        return excluded_nights(conn)
+    except Exception:
+        return set()
+
+
+def _season(night: str) -> Optional[float]:
+    """+1 mid-January .. -1 mid-July: a smooth "how wintry" term for the personal model."""
+    try:
+        doy = date.fromisoformat(night).timetuple().tm_yday
+    except ValueError:
+        return None
+    return round(math.cos(2.0 * math.pi * (doy - 15) / 365.25), 3)
+
+
 def _usual_room(rooms: Dict[str, float]) -> float:
     from sleepctl.learning import room_comfort as rc
     vals = list(rooms.values())
@@ -329,13 +375,23 @@ def gather(conn, now: Optional[datetime] = None) -> dict:
     homekit = _homekit(conn)
     outside = _outside(conn)
     skin = _skin(conn, now.date())
+    wrist_dev = _wrist_dev(skin)
+    strat = _strategy_nights(conn)
     usual = _usual_room(rooms)
     k = rc.PRIOR_SLOPE
-    nights = sorted(set(chosen) | set(errors))
+    # Fever nights (learning.thermal_strategy) teach a fever's preference, not yours.
+    skip = _excluded(conn)
+    nights = sorted((set(chosen) | set(errors)) - skip)
     rows: Dict[str, dict] = {}
     for n in nights:
-        m = {"bed_set": bed_set.get(n), "bed_surface": surface.get(n), "room": rooms.get(n),
-             "room_homekit": homekit.get(n), "outside": outside.get(n), "skin": skin.get(n)}
+        sv = strat.get(n) or {}
+        m = {"bed_set": bed_set.get(n),
+             # raw_samples' surface when the frame carried one, else the Pod's late tempBedC
+             # as the shadow surface loop saw it with a body on the bed
+             "bed_surface": surface.get(n, _ok(sv.get("surface_f"), 50.0, 115.0)),
+             "room": rooms.get(n), "room_homekit": homekit.get(n), "outside": outside.get(n),
+             "skin": skin.get(n), "wrist_dev": wrist_dev.get(n),
+             "room_trend": _ok(sv.get("room_trend_f_h"), -10.0, 10.0)}
 
         def diff(a, b):
             return round(m[a] - m[b], 2) if m[a] is not None and m[b] is not None else None
@@ -352,8 +408,9 @@ def gather(conn, now: Optional[datetime] = None) -> dict:
         rows[n] = {"chosen_f": _ok(rec.get("all")),
                    "chosen_phase_f": {ph: _ok(rec.get(ph)) for ph in ("early", "middle", "late")},
                    "comfort_error_f": errors.get(n), "room_bias_ran": n in biased,
-                   "metrics": m}
-    return {"nights": rows, "usual_room_f": round(usual, 1), "room_slope_k": k}
+                   "season": _season(n), "metrics": m}
+    return {"nights": rows, "usual_room_f": round(usual, 1), "room_slope_k": k,
+            "excluded_nights": len(skip & (set(chosen) | set(errors)))}
 
 
 # --------------------------------------------------------------------------- evaluation
@@ -573,6 +630,105 @@ def _missing(rows: Dict[str, dict]) -> List[dict]:
     return out
 
 
+# --------------------------------------------------------------------------- the personal model
+#: term -> (label, typical size: the ridge prior shrinks each coefficient toward 0 as if
+#: ``SHRINK_NIGHTS`` nights sat at this size with no effect)
+MODEL_TERMS: Dict[str, Tuple[str, float]] = {
+    "room": ("Room below your usual (°F)", 3.0),
+    "wrist": ("Wrist vs your baseline (°F)", 0.5),
+    "season": ("Season (+1 mid-winter, -1 mid-summer)", 0.7),
+}
+SHRINK_NIGHTS = 5.0
+
+
+def _ridge(cols: List[List[float]], y: List[float], lams: List[float]) -> Optional[List[float]]:
+    """[intercept, coef...] of a ridge fit (intercept free, columns centred)."""
+    n = len(y)
+    if n < 3:
+        return None
+    ym = sum(y) / n
+    if not cols:
+        return [ym]
+    means = [sum(c) / n for c in cols]
+    k = len(cols)
+    cc = [[v - mu for v in c] for c, mu in zip(cols, means)]
+    a = [[sum(cc[i][r] * cc[j][r] for r in range(n)) + (lams[i] if i == j else 0.0)
+          for j in range(k)] for i in range(k)]
+    b = [sum(cc[i][r] * (y[r] - ym) for r in range(n)) for i in range(k)]
+    beta = _solve(a, b)
+    if beta is None:
+        return None
+    return [ym - sum(bb * mu for bb, mu in zip(beta, means))] + beta
+
+
+def _ridge_loo(cols, y, lams) -> List[float]:
+    n = len(y)
+    out = []
+    for i in range(n):
+        tc = [[c[j] for j in range(n) if j != i] for c in cols]
+        ty = [y[j] for j in range(n) if j != i]
+        beta = _ridge(tc, ty, lams)
+        if beta is None:
+            out.append(sum(ty) / len(ty))
+        else:
+            out.append(beta[0] + sum(bb * c[i] for bb, c in zip(beta[1:], cols)))
+    return out
+
+
+def personal_model(rows: Dict[str, dict], usual_room_f: float) -> dict:
+    """ONE model of the temperature you choose: neutral + room + wrist + season, each term shrunk
+    toward 0 (ridge, ``SHRINK_NIGHTS``) and IN USE only once it cuts the leave-one-night-out
+    error by ``CLEAR_GAIN`` against the same model without it. A missing feature counts as its
+    neutral value (your usual room, your baseline wrist). Analysis only: the bed reads the
+    wrist term's verdict through ``learning.thermal_strategy`` and nothing else."""
+    nights = sorted(n for n, r in rows.items() if r.get("chosen_f") is not None)
+    y = [float(rows[n]["chosen_f"]) for n in nights]
+    feats = {
+        "room": [(usual_room_f - rows[n]["metrics"]["room"])
+                 if rows[n]["metrics"].get("room") is not None else None for n in nights],
+        "wrist": [rows[n]["metrics"].get("wrist_dev") for n in nights],
+        "season": [rows[n].get("season") for n in nights],
+    }
+    present = {t: sum(1 for v in vs if v is not None) for t, vs in feats.items()}
+    out = {"n_nights": len(y), "terms": {}, "shrink_nights": SHRINK_NIGHTS,
+           "validation": "leave-one-night-out, each term against the model without it"}
+    if len(y) < MIN_N:
+        out["status"] = "too few nights"
+        out["sentence"] = (f"Only {len(y)} nights with a chosen temperature; the personal model "
+                           f"needs {MIN_N}.")
+        for t, (label, _) in MODEL_TERMS.items():
+            out["terms"][t] = {"label": label, "n": present[t], "coef": None,
+                               "validated": False, "in_use_coef": 0.0}
+        return out
+    names = [t for t in MODEL_TERMS if present[t] >= 2]
+    cols = [[float(v) if v is not None else 0.0 for v in feats[t]] for t in names]
+    lams = [SHRINK_NIGHTS * MODEL_TERMS[t][1] ** 2 for t in names]
+    beta = _ridge(cols, y, lams) or [sum(y) / len(y)] + [0.0] * len(names)
+    full_mae = _mae(_ridge_loo(cols, y, lams), y)
+    const_mae = _mae(loo_predictions([], y), y)
+    for t, (label, _) in MODEL_TERMS.items():
+        row = {"label": label, "n": present[t], "coef": None, "validated": False,
+               "in_use_coef": 0.0, "loo_gain": None}
+        if t in names:
+            i = names.index(t)
+            row["coef"] = round(beta[1 + i], 3)
+            rest = [c for j, c in enumerate(cols) if j != i]
+            rl = [lam for j, lam in enumerate(lams) if j != i]
+            without = _mae(_ridge_loo(rest, y, rl), y)
+            gain = round(1.0 - full_mae / without, 3) if without > 1e-12 else 0.0
+            row["loo_gain"] = gain
+            row["validated"] = bool(present[t] >= MIN_N and gain >= CLEAR_GAIN)
+            row["in_use_coef"] = row["coef"] if row["validated"] else 0.0
+        out["terms"][t] = row
+    used = [t for t, r in out["terms"].items() if r["validated"]]
+    out.update({"status": "fitted", "neutral_f": round(beta[0], 2),
+                "loo_mae_f": round(full_mae, 3), "const_mae_f": round(const_mae, 3),
+                "sentence": ("Validated terms: " + ", ".join(used) + "." if used else
+                             "No term beats one comfort temperature on held-out nights yet; "
+                             "every term stays at 0.")})
+    return out
+
+
 def analyse(conn, now: Optional[datetime] = None) -> dict:
     """The whole analysis (private: carries per-night values). Reads only; never raises."""
     now = now or datetime.now()
@@ -615,6 +771,8 @@ def analyse(conn, now: Optional[datetime] = None) -> dict:
         "chosen_temperature": chosen, "comfort_error": error,
         "missing": _missing(rows), "coverage": coverage, "caveats": caveats,
         "usual_room_f": data["usual_room_f"], "room_slope_k": data["room_slope_k"],
+        "personal_model": _safe_model(rows, data["usual_room_f"]),
+        "excluded_nights": data.get("excluded_nights", 0),
         "method": {"min_n": MIN_N, "min_n_pair": MIN_N_PAIR, "clear_gain": CLEAR_GAIN,
                    "bootstrap": BOOTSTRAP, "validation": "leave-one-night-out",
                    "error_sign": "+ = wanted warmer (was cold)"},
@@ -622,6 +780,13 @@ def analyse(conn, now: Optional[datetime] = None) -> dict:
                        **{m: v for m, v in r["metrics"].items() if v is not None}}
                       for n, r in sorted(rows.items())],
     }
+
+
+def _safe_model(rows, usual) -> dict:
+    try:
+        return personal_model(rows, float(usual))
+    except Exception as exc:
+        return {"status": "error", "error": type(exc).__name__, "terms": {}}
 
 
 def refresh(conn, now: Optional[datetime] = None) -> dict:
@@ -664,7 +829,13 @@ def snapshot(conn) -> dict:
             "chosen_temperature": {"best": ct.get("best"), "ranking": rows(ct)},
             "comfort_error": {"best": ce.get("best"), "ranking": rows(ce)},
             "missing": [{"metric": m.get("metric"), "nights_missing": m.get("nights_missing")}
-                        for m in res.get("missing") or []]}
+                        for m in res.get("missing") or []],
+            # term names, n, the fitted coefficient and whether it is in use (°F per unit)
+            "personal_model": {
+                "status": (res.get("personal_model") or {}).get("status"),
+                "terms": {t: {k: r.get(k) for k in ("n", "coef", "validated", "in_use_coef")}
+                          for t, r in ((res.get("personal_model") or {}).get("terms")
+                                       or {}).items()}}}
 
 
 __all__ = ["analyse", "bootstrap_ci", "cached", "gather", "loo_predictions", "ols", "pearson",

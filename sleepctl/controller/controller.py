@@ -2067,6 +2067,9 @@ class SleepController:
                 neutral_f = getattr(self.thermal, "measured_neutral_f", None)
                 if allow > 0 and neutral_f is not None:
                     hi = max(hi, float(neutral_f) + allow)
+                # A fever night (learning.thermal_strategy) widens the WARM side only: fever
+                # chills want warmth. 0 on every other night.
+                hi += max(0.0, float(getattr(self, "comfort_warm_widen_f", 0.0) or 0.0))
                 bounded = max(lo, min(hi, target_f))
                 if abs(bounded - target_f) > 1e-9:
                     clamped_from, target_f = target_f, bounded
@@ -2669,7 +2672,8 @@ class SleepController:
             hi_e = self.comfort_profile.get("warm_edge_f")
             if lo_e is not None and hi_e is not None and float(hi_e) >= float(lo_e):
                 m = float(getattr(t, "comfort_clamp_margin_f", 0.5) or 0.0)
-                b = max(float(lo_e) - m, min(float(hi_e) + m, target_f))
+                widen = max(0.0, float(getattr(self, "comfort_warm_widen_f", 0.0) or 0.0))
+                b = max(float(lo_e) - m, min(float(hi_e) + m + widen, target_f))
                 if abs(b - target_f) > 1e-9:
                     target_f, level = b, self.thermal.to_level(b)
                     self.thermal.note_override(target_f, now=now)
@@ -2694,7 +2698,7 @@ class SleepController:
             pass
         return out
 
-    def _bedtime_curve_target(self, state, now, cfg):
+    def _bedtime_curve_target(self, state, now, cfg, warm_offset_f=None, ramp_speedup=None):
         """Your bedtime curve while falling asleep (INDUCTION), or None (off, another state, a
         nap, simple mode). Minutes from getting into bed (or a "help me fall asleep" press):
         hold ``bedtime_get_in_dial`` for ``bedtime_cool_hold_min``, rise linearly over
@@ -2721,6 +2725,18 @@ class SleepController:
             return None
         hold = max(0.0, float(getattr(t, "bedtime_cool_hold_min", 3.0) or 0.0))
         ramp = max(0.0, float(getattr(t, "bedtime_ramp_min", 12.0) or 0.0))
+        # The thermal strategy's version of the curve (learning.thermal_strategy; only the
+        # daemon asks for it, on the way to the bed -- the controller's own call leaves both 0,
+        # exactly as before): a warm-only offset on the whole curve (last night's cold wrist),
+        # and in a cold room the warm-up toward the sleep dial runs sooner. The curve rises, so
+        # a shorter hold and ramp are warmer at every minute; never applied to a falling curve.
+        warm = max(0.0, float(warm_offset_f or 0.0))
+        speed = min(0.5, max(0.0, float(ramp_speedup or 0.0)))
+        if speed > 0 and hi_f >= lo_f:
+            hold *= (1.0 - speed)
+            ramp *= (1.0 - speed)
+        lo_f += warm
+        hi_f += warm
         if mins < hold:
             return lo_f, f"getting in at {lo_d:+.0f}"
         if ramp > 0 and mins < hold + ramp:

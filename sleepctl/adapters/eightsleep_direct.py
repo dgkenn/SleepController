@@ -803,6 +803,9 @@ class EightSleepDirectClient:
             # its own timestamp: the room changes slowly, so a reading too old for the
             # physiology gate is still a good bedroom temperature (room_reading)
             "room_time": _last_ts("tempRoomC"),
+            # ...and the bed SURFACE's own (the shadow surface loop pairs each late sample with
+            # the command at its own time: controller.surface_loop)
+            "bed_time": _last_ts("tempBedC"),
             "tnt": _last("tnt"),
             "stage": stage,
             # The session's whole hypnogram so far ([{start, end, stage}], UTC ISO). Eight Sleep
@@ -999,6 +1002,27 @@ class EightSleepDirectClient:
         if d.tzinfo is None:
             d = d.replace(tzinfo=timezone.utc)
         return (round(f, 1), d)
+
+    def bed_surface_reading(self) -> Optional[tuple]:
+        """The bed SURFACE temperature from the Pod's cover sensor: ``(°F, utc datetime)`` of the
+        newest ``tempBedC`` sample, however old. Like the room it arrives 35-70 min late, so
+        ``read_frame.bed_temp_f`` (gated on physiology freshness, 20 min) is almost always None
+        on this feed; this is the populated source, for the SHADOW surface loop only
+        (controller.surface_loop) -- it is never the control law's feedback."""
+        phys = getattr(self, "_physiology", None) or {}
+        c, ts = phys.get("bed_temp_c"), phys.get("bed_time")
+        if c is None or ts is None:
+            return None
+        try:
+            f = float(c) * 9.0 / 5.0 + 32.0
+            d = _parse_iso(ts) if not isinstance(ts, datetime) else ts
+        except Exception:
+            return None
+        if d is None or not math.isfinite(f) or not (50.0 <= f <= 115.0):
+            return None
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return (round(f, 2), d)
 
     def bed_breathing(self) -> Optional[dict]:
         """Breathing rate/regularity from the live feed (``eight_live.LiveState.breathing``)."""

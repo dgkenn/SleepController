@@ -313,6 +313,13 @@ def _learning_block(repo) -> dict:
         out["comfort_correlates"] = comfort_correlates.snapshot(repo.conn)
     except Exception as exc:
         out["comfort_correlates"] = {"error": type(exc).__name__}
+    try:
+        # each temperature signal's job + the bed-surface loop's shadow: counts, gates, bounds
+        # and control differences only (no night, no temperature, no wrist or fever per date)
+        from sleepctl.learning import thermal_strategy
+        out["thermal_strategy"] = thermal_strategy.snapshot(repo.conn)
+    except Exception as exc:
+        out["thermal_strategy"] = {"error": type(exc).__name__}
     return out
 
 

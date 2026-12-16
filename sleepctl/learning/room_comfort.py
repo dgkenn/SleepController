@@ -301,9 +301,16 @@ def fit(conn, now: Optional[datetime] = None) -> dict:
     # the room was; y = what you still wanted on top of the bed, re-expressed against the PRIOR
     # slope (the bias that ran minus what the prior would have run), so the fit is a correction
     # to the prior and a night that was "just right" under the prior's own bias moves nothing.
+    # A fever night (learning.thermal_strategy) wanted warmth for the fever, not for the room:
+    # it teaches the slope nothing.
+    try:
+        from sleepctl.learning.thermal_strategy import excluded_nights
+        skip = excluded_nights(conn)
+    except Exception:
+        skip = set()
     pts = []
     for n, (e, w) in errs.items():
-        if n in rooms and n in ran:
+        if n in rooms and n in ran and n not in skip:
             x = usual - rooms[n]
             pts.append((x, e + ran[n] - PRIOR_SLOPE * x, w))
     # Weighted regression, centred so a general "too cold" (the neutral's job) does not tilt
@@ -319,7 +326,8 @@ def fit(conn, now: Optional[datetime] = None) -> dict:
         slope = PRIOR_SLOPE + sxy / (lam + sxx)
     slope = max(SLOPE_MIN, min(SLOPE_MAX, slope))
     return {"usual_room_f": usual, "slope": round(slope, 3), "prior_slope": PRIOR_SLOPE,
-            "nights_with_room": len(rooms), "nights_learned_from": len(pts)}
+            "nights_with_room": len(rooms), "nights_learned_from": len(pts),
+            "nights_excluded": len(skip & set(errs))}
 
 
 def bias_for(room_f: Optional[float], model: dict, cap_f: float) -> Tuple[float, str]:

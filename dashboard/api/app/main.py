@@ -862,6 +862,21 @@ def comfort_correlates(repo=Depends(repo_dep), user: str = AuthDep):
     return cc.analyse(repo.conn)
 
 
+@app.get("/thermal/strategy")
+def thermal_strategy_report(repo=Depends(repo_dep), user: str = AuthDep):
+    """Each temperature signal's job (wrist -> tonight's starting offset, room trend -> warmth
+    ahead, cold room -> earlier/stronger warm-ups, fever -> wider warm side and no comfort
+    learning) and the bed-surface loop's SHADOW record: per night, what it would have commanded
+    beside what the bed got, and the criteria for switching it live
+    (sleepctl/learning/thermal_strategy.py, sleepctl/controller/surface_loop.py)."""
+    from sleepctl.learning import thermal_strategy as ts
+    rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+    out = ts.report(repo.conn)
+    out["tonight"] = (rt.get("extra") or {}).get("thermal_strategy")
+    out["surface_shadow_now"] = (rt.get("extra") or {}).get("surface_shadow")
+    return out
+
+
 @app.get("/autopilot")
 def autopilot_status(repo=Depends(repo_dep), user: str = AuthDep):
     """Autopilot: on/off, tonight's offsets per phase, the best offsets so far and the evidence
@@ -3218,6 +3233,18 @@ def diag_comfort_correlates(token: str = "", repo=Depends(repo_dep)):
     from sleepctl.learning import comfort_correlates as cc
     out = cc.analyse(repo.conn)
     out.pop("per_night", None)
+    return out
+
+
+@app.get("/diag/thermal-strategy")
+def diag_thermal_strategy(token: str = "", repo=Depends(repo_dep)):
+    """The thermal strategy and the bed-surface shadow loop, aggregated (what the health snapshot
+    carries), for an operator with DIAG_TOKEN. Per-night values stay behind the dashboard login
+    (GET /thermal/strategy)."""
+    _diag_gate(token)
+    from sleepctl.learning import thermal_strategy as ts
+    out = ts.snapshot(repo.conn)
+    out["switch_live_criteria"] = list(ts.SWITCH_CRITERIA)
     return out
 
 
