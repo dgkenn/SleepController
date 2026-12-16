@@ -6,7 +6,11 @@ final class ActigraphyTests: XCTestCase {
     func testMatchesTheBoxOnAKnownWindow() {
         // python: polar_pmd.actigraphy_counts([1.0 + 0.05*((i % 7) - 3)/3 for i in range(100)])
         //   -> pim 2.89333, zcm 28, mad 0.028933, std 0.033531, pmax 0.05083, n 100
-        let mags = (0..<100).map { 1.0 + 0.05 * Double(($0 % 7) - 3) / 3.0 }
+        // typed step by step: Xcode 26.6 gave up type-checking the one-line form
+        let mags: [Double] = (0..<100).map { (i: Int) -> Double in
+            let step = Double((i % 7) - 3)
+            return 1.0 + 0.05 * step / 3.0
+        }
         let c = Actigraphy.counts(magnitudes: mags)
         let j = c.json(fs: 50)
         XCTAssertEqual(j["pim"] as? Double ?? -1, 2.89333, accuracy: 1e-5)
