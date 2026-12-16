@@ -32,7 +32,7 @@ struct CaffeineView: View {
 
     private func summary(_ d: DayCaffeine) -> some View {
         Card {
-            SectionLabel(text: "On board now")
+            SectionLabel(text: "In your body now")
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(Int(d.nowMg ?? 0))").font(.system(size: 42, weight: .bold).monospacedDigit())
                 Text("mg").font(.title3).foregroundStyle(.secondary)
@@ -40,9 +40,11 @@ struct CaffeineView: View {
             Text("\(Int(d.totalMg ?? 0)) mg logged today").font(.footnote).foregroundStyle(.secondary)
             if let bed = d.bedtime, let proj = d.projectedBedtimeMg {
                 let over = d.overThreshold ?? false
-                Label("~\(Int(proj)) mg left at bedtime (\(bed))",
+                Label(over ? "Still too much at bedtime: about \(Int(proj)) mg at \(bed)"
+                           : "Low enough by bedtime: about \(Int(proj)) mg at \(bed)",
                       systemImage: over ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.subheadline).foregroundStyle(over ? Color.orange : Theme.good)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if d.budgetSpent == true {
                 Text("You are already near tonight's limit; more caffeine now will likely still be with you at bedtime.")
@@ -128,7 +130,7 @@ struct CaffeineView: View {
 
     private func personalCard(_ p: CaffeinePersonalisation) -> some View {
         Card {
-            SectionLabel(text: "Your clearance")
+            SectionLabel(text: "How fast you clear caffeine")
             if let e = p.evidence { Text(e).font(.caption).foregroundStyle(.secondary) }
             else if let n = p.note { Text(n).font(.caption).foregroundStyle(.secondary) }
         }
@@ -220,7 +222,7 @@ struct MealTimingCard: View {
                             + (m.eatingWindowH.map { String(format: " (%.1f h)", $0) } ?? ""))
                     }
                     if let k = m.kitchenCloses {
-                        Label("Kitchen closes \(k)", systemImage: "fork.knife")
+                        Label(PlainWords.lastMeal(finishBy: k, late: m.lateDinner) ?? "Finish eating by \(k)", systemImage: "fork.knife")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(m.lateDinner == true ? Color.orange : .primary)
                     }

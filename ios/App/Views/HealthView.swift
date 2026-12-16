@@ -13,7 +13,9 @@ struct HealthView: View {
         let _ = PerfProbe.render("HealthView")
         Form {
             Section {
-                Text("Your Watch's sleep stages, heart rate, HRV, breathing rate, blood oxygen and wrist temperature go to your bed's computer on their own: when Health gets new data, when you open the app, and in the background.")
+                Text(headline).font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Your Watch's sleep, heart rate, breathing, blood oxygen and wrist temperature go to your bed's computer on their own: when Health gets new data, when you open the app, and in the background.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Status") {
@@ -26,7 +28,7 @@ struct HealthView: View {
                 if let r = result { Text(r).font(.footnote) }
                 if let h = history { Text(h).font(.footnote).foregroundStyle(.secondary) }
                 if needsAllow {
-                    Text("New kinds of Health data (walking, exercise and stand time, headphone levels, breathing disturbances) are waiting: tap Allow Health access, then the last 3 years are sent in the background.")
+                    Text("More kinds of Health data can be sent now (walking, exercise, headphone levels, breathing disturbances). Tap Allow Health access; your last 3 years then follow in the background.")
                         .font(.footnote)
                 }
                 if let e = error { ErrorBanner(text: e) }
@@ -58,5 +60,13 @@ struct HealthView: View {
         .task { needsAllow = await HealthSync.shared.needsAuthorization() }
         .nightBackground()
         .navigationTitle("Health")
+    }
+
+    /// One sentence first: is it working?
+    private var headline: String {
+        if !HealthSync.shared.available { return "Health isn't available on this device." }
+        if needsAllow { return "Health needs your OK before anything is sent." }
+        if lastSync == nil { return "Nothing has been sent yet." }
+        return "Health data is reaching your bed's computer."
     }
 }

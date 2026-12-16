@@ -30,7 +30,10 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
                                        options: [])
         let cat = UNNotificationCategory(identifier: Self.category, actions: [snooze, off, awake],
                                          intentIdentifiers: [], options: [])
-        center.setNotificationCategories([cat])
+        // + the check-ins: each question's answers are its buttons (CheckinNotifications.swift)
+        var all = CheckinNotifications.categories()
+        all.insert(cat)
+        center.setNotificationCategories(all)
     }
 
     func requestPermission() async -> Bool {
@@ -50,6 +53,12 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     /// Keep the phone's alarm in step with the box: armed wake -> one notification at that time;
     /// snoozed -> one at the snooze's end; nothing armed -> none.
     func sync(with status: BedStatus) {
+        CheckinNotifications.shared.statusChanged(status)   // the morning / evening check-ins
+        // Settings > Notifications > "Alarm on this phone" off: the bed still wakes you
+        guard LocalNudges.isOn(LocalNotify.alarm) else {
+            cancelAll()
+            return
+        }
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *), syncAlarmKit(status) { return }
         #endif
@@ -166,7 +175,8 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
             try? await APIClient.shared.alarmOff()
             cancelAll()
         default:
-            break
+            // a check-in's answer (Poor / OK / Great, Too cold / Too warm, drinks, ...)
+            _ = await CheckinNotifications.shared.handle(actionIdentifier: response.actionIdentifier)
         }
     }
 }

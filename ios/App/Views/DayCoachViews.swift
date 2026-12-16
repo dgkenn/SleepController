@@ -46,11 +46,11 @@ struct NapCoachSection: View {
                     }
                 }
             } else {
-                Text("Checking your sleep debt…").font(.footnote).foregroundStyle(.secondary)
+                Text("Checking how much sleep you're short…").font(.footnote).foregroundStyle(.secondary)
             }
             if let r = note { Text(r).font(.footnote) }
         } header: { Text("A nap?") } footer: {
-            Text("20 minutes wakes you before deep sleep, so without the grogginess. Naps after 15:00 make tonight's sleep come later.")
+            Text("20 minutes is short enough to wake up clear. A nap after 3 pm makes tonight's sleep come later.")
         }
         .confirmationDialog("A nap this late can push tonight's sleep later.",
                             isPresented: $confirmLate, titleVisibility: .visible) {
@@ -107,13 +107,13 @@ struct WorkAirSection: View {
         Section {
             if let a = air, a.available == true, let r = a.latest {
                 if let c = r.co2Ppm {
-                    LabeledContent("CO2", value: "\(Int(c)) ppm · \(a.co2 ?? "")")
+                    LabeledContent("Air (CO2)", value: "\(a.co2 ?? "") · \(Int(c)) ppm")
                 }
                 if let t = r.tempF {
-                    LabeledContent("Temperature", value: String(format: "%.0f °F · ", t) + (a.temp ?? ""))
+                    LabeledContent("Temperature", value: (a.temp ?? "") + String(format: " · %.0f °F", t))
                 }
                 if let h = r.humidity {
-                    LabeledContent("Humidity", value: String(format: "%.0f%% · ", h) + (a.humidity ?? ""))
+                    LabeledContent("Humidity", value: (a.humidity ?? "") + String(format: " · %.0f%%", h))
                 }
                 ForEach(a.advice ?? [], id: \.self) { Text($0).font(.footnote) }
             } else {

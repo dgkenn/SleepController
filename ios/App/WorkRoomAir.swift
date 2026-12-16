@@ -44,7 +44,11 @@ final class WorkRoomAir: @unchecked Sendable {
         do {
             let air = try await APIClient.shared.roomAir(room: Self.boxRoom, tempF: f, humidity: rh,
                                                          co2: co2)
-            if let p = air.prompt { notify(p) }
+            // Settings > Notifications: its switch, and quiet hours
+            if let p = air.prompt, LocalNudges.isOn(LocalNotify.workAir),
+               !LocalNudges.rules().quiet.contains(Date()) {
+                notify(p)
+            }
             return air.text ?? "Sent"
         } catch {
             return error.localizedDescription

@@ -2324,6 +2324,11 @@ def _health_watchdog_loop() -> None:
                     day_features.illness_tick(repo)
                 except Exception:
                     pass
+                try:    # what quiet hours held, and the morning / evening summary
+                    from app import notification_prefs
+                    notification_prefs.flush(repo)
+                except Exception:
+                    pass
                 tick += 1
                 if tick % _ML_REC_REFRESH_EVERY_N_TICKS == 0:
                     services.refresh_ml_recommendation_cache(repo)
@@ -4104,3 +4109,12 @@ app.include_router(datacenter.router)
 from app import biomarkers_api  # noqa: E402
 
 app.include_router(biomarkers_api.router)
+
+# The notification centre, one-tap logging + check-ins from a notification, and the data-coverage
+# meter (app/notification_prefs.py, app/quick_log.py, app/coverage.py; docs/FEATURES.md)
+from app import coverage as _coverage, notification_prefs as _notification_prefs  # noqa: E402
+from app import quick_log as _quick_log  # noqa: E402
+
+app.include_router(_notification_prefs.router)
+app.include_router(_quick_log.router)
+app.include_router(_coverage.router)
