@@ -34,7 +34,7 @@ public enum BedScreen: String, Sendable, CaseIterable, Hashable {
 // MARK: - where an insight's button leads
 
 public enum InsightRoute: Equatable, Sendable {
-    case none
+    case nowhere
     /// Another tab; `section` names a Data section (trends, biomarkers, drivers, ...).
     case tab(BedTab, section: String?)
     case screen(BedScreen)
@@ -89,11 +89,11 @@ public enum InsightRouter {
     /// Where the action leads. `metricKey` (the insight's measure) sends an unknown target to
     /// the Data tab's biomarkers.
     public static func route(_ action: InsightAction?, metricKey: String? = nil) -> InsightRoute {
-        guard let a = action else { return .none }
+        guard let a = action else { return .nowhere }
         let target: String = norm(a.target)
         switch a.type {
         case "", "none":
-            return .none
+            return .nowhere
         case "start_experiment", "experiment":
             let key: String = (a.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return key.isEmpty ? .screen(.experiments) : .startExperiment(key)
@@ -107,7 +107,7 @@ public enum InsightRouter {
     static func open(_ target: String, metricKey: String?) -> InsightRoute {
         let hasMetric: Bool = !(metricKey ?? "").isEmpty
         if target.isEmpty {
-            return hasMetric ? .tab(.data, section: "biomarkers") : .none
+            return hasMetric ? .tab(.data, section: "biomarkers") : .nowhere
         }
         // "data/trends", "screen:alarm", "metric.hrv": the whole thing, then its last and first part
         var names: [String] = [target]
@@ -130,7 +130,7 @@ public enum InsightRouter {
     /// An SF Symbol for the route's button.
     public static func icon(_ r: InsightRoute) -> String {
         switch r {
-        case .none: return "circle"
+        case .nowhere: return "circle"
         case .goingToSleep: return "moon.zzz.fill"
         case .startExperiment: return "flask"
         case .tab(let t, _):
@@ -225,6 +225,17 @@ public enum Hero {
         }
     }
 
+    /// Minutes until "HH:MM" TODAY (negative once past). `DayContext.minutesUntil` is for
+    /// tonight's times: before noon it reads an afternoon time as yesterday's, which made the
+    /// day's card say "no more caffeine" all morning.
+    public static func minutesUntilToday(_ hhmm: String?, now: Date,
+                                         calendar: Calendar = .current) -> Int? {
+        guard let (h, m) = DayContext.parse(hhmm),
+              let d = calendar.date(bySettingHour: h, minute: m, second: 0,
+                                    of: calendar.startOfDay(for: now)) else { return nil }
+        return Int((d.timeIntervalSince(now) / 60).rounded())
+    }
+
     private static func sentence(_ s: String) -> String {
         s.prefix(1).uppercased() + s.dropFirst()
     }
@@ -282,7 +293,7 @@ public enum Hero {
             let cutoff: String = today?.cutoffToday ?? "14:00"
             var caffeine = "No more caffeine today (past \(clock(cutoff)))"
             var left: String?
-            if let m = DayContext.minutesUntil(cutoff, now: now, calendar: calendar), m > 0 {
+            if let m = minutesUntilToday(cutoff, now: now, calendar: calendar), m > 0 {
                 caffeine = "Caffeine until \(clock(cutoff))"
                 left = "\(DayContext.span(m)) left"
             }
@@ -361,7 +372,7 @@ public enum Hero {
             out.detail = i.detail ?? ""
             out.fromBox = true
             let route: InsightRoute = InsightRouter.route(i.primaryAction)
-            if let a = i.primaryAction, route != .none {
+            if let a = i.primaryAction, route != .nowhere {
                 let ident: String = route == .goingToSleep ? "day.sleep" : "hero.action"
                 var list: [HeroAction] = [HeroAction(id: ident, label: a.label,
                                                      icon: InsightRouter.icon(route), route: route)]

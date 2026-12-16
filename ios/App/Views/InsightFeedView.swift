@@ -94,7 +94,7 @@ struct InsightRow: View {
                 } else {
                     Spacer(minLength: 0)
                 }
-                if route != .none, let a = item.action {
+                if route != .nowhere, let a = item.action {
                     Button(a.label) { act(route, mark) }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.bordered)

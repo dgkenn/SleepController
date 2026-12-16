@@ -84,7 +84,7 @@ struct BedView: View {
     /// Where a hero or insight button leads.
     private func go(_ r: InsightRoute) {
         switch r {
-        case .none:
+        case .nowhere:
             break
         case .screen(let s):
             open(s)
