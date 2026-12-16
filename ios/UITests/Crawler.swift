@@ -84,9 +84,20 @@ class CrawlTestCase: XCTestCase {
         return off > 0 ? "Etc/GMT-\(off)" : "Etc/GMT+\(-off)"   // the Etc/ sign is reversed
     }
 
+    /// The tab the test is on: `backTo` returns to it when a button switched tabs (an insight's
+    /// "see the trend" opens Data).
+    private(set) var crawlTab: String?
+
+    /// Goes to a tab: Bed, Data, Today, Settings. The app opens on Bed, and during a night Bed
+    /// is the black night screen with no tab bar: then there is nothing to tap.
     func tab(_ name: String) {
+        crawlTab = name
         let b = app.tabBars.buttons[name]
-        if b.waitForExistence(timeout: 15) { b.tap() }
+        let night = app.buttons["night.plus"]
+        _ = waitUntil(15) { b.exists || (name == "Bed" && night.exists) }
+        // already there (a tap on a tab bar that the night screen is about to hide is lost)
+        if name == "Bed" && (night.exists || !b.exists || b.isSelected) { return }
+        if b.exists { b.tap() }
     }
 
     func waitUntil(_ seconds: TimeInterval, _ cond: () -> Bool) -> Bool {
@@ -449,6 +460,15 @@ class CrawlTestCase: XCTestCase {
             Thread.sleep(forTimeInterval: 0.8)
         }
         if here() { return }
+        // a button that opened another tab: back to the test's own
+        if let name = crawlTab {
+            let t = app.tabBars.buttons[name]
+            if t.exists && !t.isSelected {
+                t.tap()
+                Thread.sleep(forTimeInterval: 0.8)
+                if here() { return }
+            }
+        }
         if app.alerts.firstMatch.exists { app.alerts.firstMatch.buttons.firstMatch.tap() }
         for b in ["Close", "Done", "Cancel", "Don’t Allow", "Don't Allow"] {
             let e = app.buttons[b].firstMatch

@@ -5,41 +5,41 @@ import XCTest
 /// box; then the flows that matter most, step by step with what the screen must show.
 final class PhoneScreensTests: CrawlTestCase {
 
-    // MARK: Home through the day
+    // MARK: Bed through the day
 
     private var onHome: () -> Bool { { [unowned self] in self.app.buttons["dial.plus"].exists } }
 
     func testHomeDay() {
-        crawl("Home · day", open: { launch(localHour: 13); tab("Home") }, here: onHome)
+        crawl("Bed · day", open: { launch(localHour: 13); tab("Bed") }, here: onHome)
     }
 
     func testHomeMorning() {
         box.scenario("checkin_due")
         box.scenario("alert")
-        crawl("Home · morning (check-in due, a bed alert)", open: { launch(localHour: 7.5); tab("Home") },
+        crawl("Bed · morning (check-in due, a bed alert)", open: { launch(localHour: 7.5); tab("Bed") },
               here: onHome)
     }
 
     func testHomeEvening() {
-        crawl("Home · evening", open: { launch(localHour: 20); tab("Home") }, here: onHome)
+        crawl("Bed · evening", open: { launch(localHour: 20); tab("Bed") }, here: onHome)
     }
 
     func testHomeBedtime() {
-        crawl("Home · bedtime", open: { launch(localHour: 22.75); tab("Home") }, here: onHome)
+        crawl("Bed · bedtime", open: { launch(localHour: 22.75); tab("Bed") }, here: onHome)
     }
 
     func testHomeNight() {
         box.scenario("night")
         box.settle()
-        crawl("Home · night (dim screen)", open: { launch(); tab("Home") },
+        crawl("Bed · night (black screen)", open: { launch(); tab("Bed") },
               here: { [unowned self] in self.app.buttons["night.plus"].exists })
     }
 
     func testHomeNightFull() {
         box.scenario("night")
         box.settle()
-        crawl("Home · night, full app", open: { [unowned self] in
-            launch(); tab("Home")
+        crawl("Bed · night, full app", open: { [unowned self] in
+            launch(); tab("Bed")
             if app.buttons["Full app"].waitForExistence(timeout: 15) { app.buttons["Full app"].tap() }
         }, here: onHome)
     }
@@ -50,17 +50,17 @@ final class PhoneScreensTests: CrawlTestCase {
         let ringing = box.waitStatus(timeout: 120) { s in
             ((s["wake_alert"] as? [String: Any])?["ringing"] as? Bool) == true
         }
-        if !ringing { record("Home · alarm ringing", "(setup)", nil, "FAIL", "the simulated bed never rang") }
-        crawl("Home · alarm ringing", reset: { [unowned self] in self.ringAgain() }, open: { launch(); tab("Home") },
+        if !ringing { record("Bed · alarm ringing", "(setup)", nil, "FAIL", "the simulated bed never rang") }
+        crawl("Bed · alarm ringing", reset: { [unowned self] in self.ringAgain() }, open: { launch(); tab("Bed") },
               here: { [unowned self] in self.app.buttons["alarm.snooze"].exists || self.app.buttons["dial.plus"].exists })
     }
 
     func testHomeOffline() {
         // a box address that answers nothing: the offline card after a few missed polls
         offline = true
-        crawl("Home · bed computer offline", open: { [unowned self] in
+        crawl("Bed · bed computer offline", open: { [unowned self] in
             launch(boxURL: "http://localhost:9")
-            tab("Home")
+            tab("Bed")
             _ = app.buttons["Open the Eight Sleep app"].waitForExistence(timeout: 40)
         }, here: { [unowned self] in self.app.buttons["Open the Eight Sleep app"].exists })
     }
@@ -69,45 +69,95 @@ final class PhoneScreensTests: CrawlTestCase {
         box.scenario("night")
         box.settle()
         crawl("Can't sleep", open: { [unowned self] in
-            launch(); tab("Home")
+            launch(); tab("Bed")
             if app.buttons["Can't sleep?"].waitForExistence(timeout: 15) { app.buttons["Can't sleep?"].tap() }
         }, here: { [unowned self] in self.app.navigationBars["Can't sleep"].exists })
     }
 
     func testBreathe() {
         crawl("Breathe", open: { [unowned self] in
-            launch(localHour: 20); tab("Home")
-            tapScrolling("Breathe for 5 minutes")
+            launch(localHour: 20); tab("Bed")
+            tapScrolling("more.breathe")
         }, here: { [unowned self] in self.app.navigationBars["Breathe"].exists })
     }
 
     func testAlarmEditor() {
         crawl("Alarm editor", open: { [unowned self] in
-            launch(localHour: 13); tab("Home")
+            launch(localHour: 13); tab("Bed")
             tapScrolling("home.alarmCard")
         }, here: { [unowned self] in self.app.navigationBars["Alarm"].exists })
     }
 
     func testLastNight() {
         crawl("Last night", open: { [unowned self] in
-            launch(localHour: 7.5); tab("Home")
+            launch(localHour: 7.5); tab("Bed")
             tapScrolling("home.lastNight")
         }, here: { [unowned self] in self.exists("screen.nightDetail") })
     }
 
-    // MARK: the other tabs
+    // MARK: Bed's sheets and the screens behind "More"
 
-    func testTonightAuto() {
-        crawl("Tonight", open: { launch(); tab("Tonight") },
-              here: { [unowned self] in self.app.navigationBars["Tonight"].exists })
+    /// Control (it was the Tonight tab): Auto / Manual / View and power.
+    func testBedControl() {
+        crawl("Bed · Control", open: { [unowned self] in
+            launch(); tab("Bed"); tapScrolling("bed.control")
+        }, here: { [unowned self] in self.app.navigationBars["Control"].exists })
     }
 
-    func testTonightManual() {
+    func testBedControlManual() {
         box.scenario("manual")
         box.settle()
-        crawl("Tonight · manual", open: { launch(); tab("Tonight") },
-              here: { [unowned self] in self.app.navigationBars["Tonight"].exists })
+        crawl("Bed · Control, manual", open: { [unowned self] in
+            launch(); tab("Bed"); tapScrolling("bed.control")
+        }, here: { [unowned self] in self.app.navigationBars["Control"].exists })
     }
+
+    func testBedSession() {
+        crawl("Bed · Tonight (going to sleep)", open: { [unowned self] in
+            launch(localHour: 20); tab("Bed"); tapScrolling("more.session")
+        }, here: { [unowned self] in self.app.navigationBars["Tonight"].exists })
+    }
+
+    func testBedSessionNight() {
+        box.scenario("night")
+        box.settle()
+        crawl("Bed · Tonight (a night running)", open: { [unowned self] in
+            launch(); tab("Bed")
+            if app.buttons["Full app"].waitForExistence(timeout: 15) { app.buttons["Full app"].tap() }
+            tapScrolling("more.session")
+        }, here: { [unowned self] in self.app.navigationBars["Tonight"].exists })
+    }
+
+    func testBedWindDown() {
+        crawl("Bed · Wind down", open: { [unowned self] in
+            launch(localHour: 20); tab("Bed"); tapScrolling("more.windDown")
+        }, here: { [unowned self] in self.app.navigationBars["Wind down"].exists })
+    }
+
+    func testBedPlan() {
+        crawl("Bed · Today's plan", open: { [unowned self] in
+            launch(localHour: 9); tab("Bed"); tapScrolling("more.plan")
+        }, here: { [unowned self] in self.app.navigationBars["Today's plan"].exists })
+    }
+
+    func testBedCheckin() {
+        box.scenario("checkin_due")
+        crawl("Bed · Check-in", open: { [unowned self] in
+            launch(localHour: 7.5); tab("Bed")
+            _ = app.buttons["more.checkin"].waitForExistence(timeout: 25)
+            tapScrolling("more.checkin")
+        }, here: { [unowned self] in self.app.navigationBars["Check-in"].exists })
+    }
+
+    func testBedSetup() {
+        crawl("Bed · Set up", open: { [unowned self] in
+            launch(localHour: 13); tab("Bed")
+            _ = app.buttons["more.setup"].waitForExistence(timeout: 15)
+            tapScrolling("more.setup")
+        }, here: { [unowned self] in self.app.navigationBars["Set up"].exists })
+    }
+
+    // MARK: the other tabs
 
     func testSleepTab() {
         crawl("Data", open: { launch(); tab("Data") },
@@ -190,25 +240,29 @@ final class PhoneFlowTests: CrawlTestCase {
     func testDialTaps() {
         let flow = "Flow · dial +/-"
         launch(localHour: 13)
-        tab("Home")
+        tab("Bed")
         let plus = app.buttons["dial.plus"], minus = app.buttons["dial.minus"]
-        guard plus.waitForExistence(timeout: 20) else { return step(flow, "dial on Home", false) }
+        guard plus.waitForExistence(timeout: 20) else { return step(flow, "dial on Bed", false) }
         _ = waitUntil(15) { plus.isEnabled }
         let r0 = box.requestMark, c0 = box.commandMark
         plus.doubleTap()      // two taps 0.1 s apart (two .tap() calls take a second each)
-        // "+2 pending" lasts 0.7 s (then "Sending…"): on a slow simulator the first look can
-        // come after it. Either label within 1.5 s shows the taps were taken at once; the
-        // request check below says whether they went as one +2.
-        let shows = waitUntil(1.5) {
-            self.app.staticTexts["+2 pending"].exists || self.app.staticTexts["Sending…"].exists
-        }
+        // The line under the buttons: "+2 · Sending…" for 0.7 s, "Sending…", "Sent", then
+        // "Bed applied ✓". On a slow simulator the first look can come after the first ones:
+        // any of them within 1.5 s shows the taps were taken at once; the request check below
+        // says whether they went as one +2.
+        let line = app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR label == %@ OR label CONTAINS %@", "Sending", "Sent", "applied")).firstMatch
+        let shows = waitUntil(1.5) { line.exists }
         step(flow, "two quick taps show at once", shows, shows ? "" : describeScreen())
+        let applied = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Bed applied")).firstMatch
+        let confirmed = waitUntil(12) { applied.exists }
+        step(flow, "the line ends on \"Bed applied ✓\"", confirmed, confirmed ? "" : describeScreen())
         Thread.sleep(forTimeInterval: 3)
         let n = nudges(since: r0)
         step(flow, "two quick taps go as one request", n.count == 1,
              n.map { "\($0.line) \($0.body ?? "")" }.joined(separator: "; "))
-        let applied = waitCall(Catalog.nudge, since: r0, cmdSince: c0)
-        step(flow, "the bed's daemon applies it", applied == nil, applied ?? "")
+        let daemon = waitCall(Catalog.nudge, since: r0, cmdSince: c0)
+        step(flow, "the bed's daemon applies it", daemon == nil, daemon ?? "")
         let r1 = box.requestMark
         minus.tap()
         Thread.sleep(forTimeInterval: 3)
@@ -230,12 +284,12 @@ final class PhoneFlowTests: CrawlTestCase {
         }
         step(flow, "the simulated bed rings", rang)
         launch()
-        tab("Home")
+        tab("Bed")
         let snooze = app.buttons["alarm.snooze"]
         guard snooze.waitForExistence(timeout: 20) else {
-            return step(flow, "Home shows the alarm controls while it rings", false)
+            return step(flow, "Bed shows the alarm controls while it rings", false)
         }
-        step(flow, "Home shows the alarm controls while it rings", true)
+        step(flow, "Bed shows the alarm controls while it rings", true)
         step(flow, "it says it's time to get up", app.staticTexts["Time to get up"].exists)
         snooze.tap()
         let snoozed = box.waitStatus(timeout: 15) { s in
@@ -245,7 +299,7 @@ final class PhoneFlowTests: CrawlTestCase {
         let says = waitUntil(12) {
             app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Snoozed until'")).firstMatch.exists
         }
-        step(flow, "Snooze: Home says until when", says, says ? "" : describeScreen()
+        step(flow, "Snooze: Bed says until when", says, says ? "" : describeScreen()
              + " · box snoozed_until \((box.status()["wake_alert"] as? [String: Any])?["snoozed_until"] ?? "-")")
         step(flow, "Snooze: the button now says Snooze again",
              waitUntil(5) { app.buttons["alarm.snooze"].label == "Snooze again" })
@@ -266,8 +320,8 @@ final class PhoneFlowTests: CrawlTestCase {
             return (a?["ringing"] as? Bool) != true && a?["snoozed_until"] as? String == nil
         }
         step(flow, "Alarm off: not ringing, not snoozed", quiet)
-        // "Alarm off, keep sleeping": the night goes on, and with the next status Home goes back
-        // to the dim night screen. Let it (the alarm card's own "I'm awake" disappears under a
+        // "Alarm off, keep sleeping": the night goes on, and with the next status Bed goes back
+        // to the black night screen. Let it (the alarm card's own "I'm awake" disappears under a
         // tap aimed at it during the change), then use whichever "I'm awake" is showing.
         Thread.sleep(forTimeInterval: 3)
         let r2 = box.requestMark, c2 = box.commandMark
@@ -288,25 +342,46 @@ final class PhoneFlowTests: CrawlTestCase {
                           since: r2, cmdSince: c2)
         step(flow, "I'm awake: the night ends", up == nil, up == nil ? "" : (up ?? "") + "; " + describeScreen()
              + " · box state \(box.status()["state"] ?? "-")")
-        step(flow, "I'm awake: Home offers the morning light off",
+        step(flow, "I'm awake: Bed offers the morning light off",
              app.buttons["morning.lightsOff"].waitForExistence(timeout: 15))
         step(flow, "no crash through the whole wake-up", app.state == .runningForeground)
     }
 
-    /// Auto / Manual / View and power: the control shows the choice at once, the bed follows,
-    /// Home follows.
+    /// The dial's accessibility element ("Bed temperature", value "dial +3.0" or "off").
+    private var dial: XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Bed temperature")).firstMatch
+    }
+
+    private func openControl() -> Bool {
+        tapScrolling("bed.control")
+        return app.navigationBars["Control"].waitForExistence(timeout: 10)
+    }
+
+    private func closeControl() {
+        let done = app.buttons["Done"]
+        if done.exists { done.tap() }
+        _ = waitUntil(5) { !self.app.navigationBars["Control"].exists }
+    }
+
+    /// Auto / Manual / View and power, in Bed's Control sheet: the control shows the choice at
+    /// once, its line confirms it, the bed follows, the Bed tab follows.
     func testModeAndPower() {
         let flow = "Flow · who controls the bed"
         launch()
-        tab("Tonight")
-        guard app.navigationBars["Tonight"].waitForExistence(timeout: 20) else {
-            return step(flow, "Tonight opens", false)
+        tab("Bed")
+        guard app.buttons["dial.plus"].waitForExistence(timeout: 20), openControl() else {
+            return step(flow, "Control opens from the Bed tab", false, describeScreen())
         }
+        step(flow, "Control opens from the Bed tab", true)
         let manual = app.buttons["Manual"]
         _ = manual.waitForExistence(timeout: 10)
         manual.tap()
         step(flow, "Manual is selected at once", waitUntil(1.0) { manual.isSelected })
         step(flow, "the bed goes Manual", box.waitStatus(timeout: 15) { ($0["mode"] as? String) == "manual" })
+        let applied = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Bed applied")).firstMatch
+        step(flow, "its line says \"Bed applied ✓\"", waitUntil(12) { applied.exists },
+             applied.exists ? "" : describeScreen())
         let apply = app.buttons["Apply"]
         step(flow, "Manual shows the temperature and Apply", apply.waitForExistence(timeout: 5))
         let inc = app.steppers.firstMatch.buttons.element(boundBy: 1)
@@ -318,10 +393,10 @@ final class PhoneFlowTests: CrawlTestCase {
         step(flow, "Apply sets the temperature", t == nil, t ?? "")
         app.buttons["View"].tap()
         step(flow, "the bed goes View-only", box.waitStatus(timeout: 15) { ($0["mode"] as? String) == "view" })
-        tab("Home")
+        closeControl()
         let plus = app.buttons["dial.plus"]
-        step(flow, "View: Home's +/- are off", plus.waitForExistence(timeout: 10) && waitUntil(8) { !plus.isEnabled })
-        tab("Tonight")
+        step(flow, "View: Bed's Colder / Hotter are off", plus.waitForExistence(timeout: 10) && waitUntil(8) { !plus.isEnabled })
+        guard openControl() else { return step(flow, "Control opens again", false, describeScreen()) }
         app.buttons["Auto"].tap()
         step(flow, "back to Auto", box.waitStatus(timeout: 15) { ($0["mode"] as? String) == "auto" })
         let power = app.switches["Bed on"]
@@ -332,11 +407,60 @@ final class PhoneFlowTests: CrawlTestCase {
         step(flow, "the bed turns off", box.waitStatus(timeout: 15) { ($0["power_on"] as? Bool) == false })
         step(flow, "it sent power-off",
              box.requests(since: r1).contains { $0.path == "/control/power-off" && $0.status < 400 })
-        tab("Home")
-        step(flow, "Home shows Off", app.staticTexts["Off"].waitForExistence(timeout: 10))
-        tab("Tonight")
+        closeControl()
+        step(flow, "Bed shows Off", waitUntil(10) { (self.dial.value as? String) == "off" },
+             "dial value \((dial.value as? String) ?? "?")")
+        step(flow, "Off: Colder / Hotter are off", waitUntil(5) { !plus.isEnabled })
+        guard openControl() else { return step(flow, "Control opens a third time", false, describeScreen()) }
         power.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         step(flow, "the bed turns back on", box.waitStatus(timeout: 15) { ($0["power_on"] as? Bool) == true })
+    }
+
+    /// The insight feed: "Why?" opens, the ✕ dismisses and tells the box, the row goes.
+    /// Skipped (as rows saying so) when the box has nothing in its feed.
+    func testInsightFeed() {
+        let flow = "Flow · insight feed"
+        launch(localHour: 13)
+        tab("Bed")
+        guard app.buttons["dial.plus"].waitForExistence(timeout: 20) else {
+            return step(flow, "Bed opens", false, describeScreen())
+        }
+        let anyDismiss = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "insight.dismiss.")).firstMatch
+        guard anyDismiss.waitForExistence(timeout: 15) else {
+            return record(flow, "(feed)", nil, "SKIP", "the box's feed is empty or it has none")
+        }
+        let id = String(anyDismiss.identifier.dropFirst("insight.dismiss.".count))
+        let why = app.buttons["insight.why." + id]
+        if why.exists {
+            _ = scrollTo("insight.why." + id)
+            why.tap()
+            step(flow, "Why? opens the reason", waitUntil(3) { why.label == "Hide why" }, "label \(why.label)")
+        }
+        let r0 = box.requestMark
+        guard let x = scrollTo("insight.dismiss." + id) else {
+            return step(flow, "the ✕ is on screen", false, describeScreen())
+        }
+        tap(x)
+        let week = app.buttons["Hide for a week"]
+        guard week.waitForExistence(timeout: 5) else {
+            return step(flow, "✕ offers tomorrow / a week / for good", false, describeScreen())
+        }
+        step(flow, "✕ offers tomorrow / a week / for good", app.buttons["Don't show this again"].exists)
+        week.tap()
+        var sent: [String: Any] = [:]
+        let arrived = waitUntil(8) {
+            if let r = self.box.requests(since: r0).first(where: {
+                $0.method == "POST" && $0.path.hasPrefix("/insights/feed/") && $0.path.hasSuffix("/dismiss")
+            }) {
+                sent = r.body as? [String: Any] ?? [:]
+                return r.status < 400
+            }
+            return false
+        }
+        step(flow, "the box is told, with a week's snooze", arrived && "\(sent["snooze_days"] ?? "")" == "7", "\(sent)")
+        step(flow, "the row goes", waitUntil(5) { !self.app.buttons["insight.dismiss." + id].exists })
+        Thread.sleep(forTimeInterval: 1)
+        step(flow, "no crash", app.state == .runningForeground)
     }
 
     /// The morning check-in: every answer reaches the box.
@@ -344,11 +468,14 @@ final class PhoneFlowTests: CrawlTestCase {
         let flow = "Flow · morning check-in"
         box.scenario("checkin_due")
         launch(localHour: 7.5)
-        tab("Home")
-        guard app.buttons["checkin.rested.4"].waitForExistence(timeout: 25) else {
-            return step(flow, "the check-in shows in the morning", false)
+        tab("Bed")
+        // the check-in is one row away: "Morning check-in · due" at the top of More
+        _ = app.buttons["more.checkin"].waitForExistence(timeout: 25)
+        tapScrolling("more.checkin")
+        guard app.buttons["checkin.rested.4"].waitForExistence(timeout: 10) else {
+            return step(flow, "the check-in opens from the Bed tab in the morning", false, describeScreen())
         }
-        step(flow, "the check-in shows in the morning", true)
+        step(flow, "the check-in opens from the Bed tab in the morning", true)
         let save = app.buttons["checkin.save"]
         step(flow, "Save waits for \"rested\"", save.exists && !save.isEnabled)
         for id in ["checkin.rested.4", "checkin.groggy.A bit", "checkin.wakes.1", "checkin.onset.normal",

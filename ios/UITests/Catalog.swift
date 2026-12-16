@@ -37,28 +37,57 @@ enum Catalog {
 
     /// Phone. Keys: the accessibility identifier, else the label; a trailing * matches a prefix.
     static let phone: [String: Intent] = [
-        // Home: the dial
+        // Bed: the temperature control
         "dial.plus": Intent(does: "One dial step warmer: shown at once, sent 0.7 s after the last tap, held 60 min in Auto",
                             calls: [nudge]),
         "dial.minus": Intent(does: "One dial step cooler: shown at once, sent 0.7 s after the last tap, held 60 min in Auto",
                              calls: [nudge]),
+        "send.retry": Intent(does: "Sends the change that didn't reach the bed again"),
+        "bed.retry": Intent(does: "Asks the bed's computer for its status again"),
+        // Bed: the hero card (the box's GET /insights/now, else the day's own card)
+        "hero.action": Intent(does: "Does what the box's \"now\" suggests (opens its screen or tab)"),
+        "hero.checkin": Intent(does: "Opens the morning check-in", opens: "Check-in"),
+        "hero.plan": Intent(does: "Opens today's plan", opens: "Today's plan"),
+        "hero.lastNight": Intent(does: "Opens last night's stages, heart rate and temperatures",
+                                 opens: "screen.nightDetail"),
+        "hero.today": Intent(does: "Opens the Today tab to log something", opens: "Today"),
+        "hero.windDown": Intent(does: "Opens the evening's wind-down", opens: "Wind down"),
+        "hero.cantSleep": Intent(does: "Opens what helps when lying awake", opens: "screen.cantSleep"),
+        "day.sleep": Intent(does: "Going to sleep (the hero's button in the hour before bed)",
+                            calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
+                            last: true),
+        // Bed: Alarm and Control (sheets)
         "home.alarmCard": Intent(does: "Opens the alarm editor", opens: "Alarm"),
+        "bed.control": Intent(does: "Opens Control: Auto / Manual / View, a Manual temperature, power",
+                              opens: "Control"),
+        // Bed: the insight feed (GET /insights/feed)
+        "insight.why.*": Intent(does: "Shows why: the reason, the evidence, how sure"),
+        "insight.action.*": Intent(does: "Does what the insight suggests (opens its screen, starts its experiment)"),
+        "insight.dismiss.*": Intent(does: "Dismisses the insight: tomorrow, a week, or for good",
+                                    calls: [Call(method: "POST", path: "/insights/feed/*")], menu: true),
+        // Bed: More (rows opening a screen each)
         "home.lastNight": Intent(does: "Opens last night's stages, heart rate and temperatures",
                                  opens: "screen.nightDetail"),
+        "more.checkin": Intent(does: "Opens the morning check-in", opens: "Check-in"),
+        "more.session": Intent(does: "Opens tonight's session: Going to sleep / I'm awake / End",
+                               opens: "Tonight"),
+        "more.windDown": Intent(does: "Opens the evening's wind-down checklist", opens: "Wind down"),
+        "more.plan": Intent(does: "Opens today's plan and the day's card", opens: "Today's plan"),
+        "more.breathe": Intent(does: "Opens the breathing coach", opens: "screen.breathe"),
+        "more.cantSleep": Intent(does: "Opens what helps when lying awake", opens: "screen.cantSleep"),
+        "more.setup": Intent(does: "Opens the setup checklist", opens: "Set up"),
+        // Bed > More > Tonight
         "session.sleep": Intent(does: "Going to sleep: bedtime curve, Watch stream, nightstand sensors",
                                 calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
                                 last: true),
-        "day.sleep": Intent(does: "Going to sleep (bedtime card)",
-                            calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
-                            last: true),
         "session.awake": Intent(does: "I'm awake: ends the night, starts the morning light",
                                 calls: [Call(method: "POST", path: "/tonight/wake-up", command: "woke_up")],
                                 last: true),
         "session.end": Intent(does: "Ends the night without the morning light",
                               calls: [Call(method: "POST", path: "/tonight/session/end", command: "end_session")],
                               last: true),
-        "Back to night mode": Intent(does: "Back to the dim night screen", last: true),
-        // Home: the alarm while it rings or the lights come up
+        "Back to night mode": Intent(does: "Back to the black night screen", last: true),
+        // Bed: the alarm while it rings or the lights come up (takes the top over)
         "alarm.snooze": Intent(does: "Snooze: bed, lights and phone quiet, then again",
                                calls: [Call(method: "POST", path: "/tonight/snooze", command: "snooze")]),
         "alarm.lightsOff": Intent(does: "Wake lights and lamp off for this wake-up",
@@ -72,11 +101,11 @@ enum Catalog {
                               last: true),
         "morning.lightsOff": Intent(does: "Morning light off",
                                     calls: [Call(method: "POST", path: "/wake/light", command: "light_off")]),
-        // Home: setup, check-in, wind-down
+        // Bed > More: setup, check-in, wind-down
         "setup.turnon.health": Intent(does: "Asks for Apple Health access and syncs"),
         "setup.turnon.notify": Intent(does: "Asks to allow alarm notifications"),
         "setup.turnon.watch": Intent(does: "Sends the box address to the Watch"),
-        "Hide": Intent(does: "Hides the setup checklist", last: true),
+        "Hide": Intent(does: "Hides the setup row on the Bed tab", last: true),
         "checkin.rested.*": Intent(does: "Check-in: how rested (1-5)"),
         "checkin.groggy.*": Intent(does: "Check-in: grogginess"),
         "checkin.wakes.*": Intent(does: "Check-in: wake-ups remembered"),
@@ -88,12 +117,13 @@ enum Catalog {
         "Breathe for 5 minutes": Intent(does: "Opens the breathing coach", opens: "screen.breathe"),
         "Alarm *": Intent(does: "Sets the alarm for tomorrow's early meeting",
                           calls: [Call(method: "POST", path: "/tonight/wake", command: "set_wake")]),
-        // Home: offline
+        // Bed: offline
         "Check Local Network access for SleepCtl": Intent(does: "Opens Settings for Local Network access",
                                                           leavesApp: true),
         "Open the Eight Sleep app": Intent(does: "Opens the Eight Sleep app (or its website)", leavesApp: true),
-        // Night screen
-        "Full app": Intent(does: "Shows the full Home at night", last: true),
+        // Night screen (Bed while a night runs: black, no bars)
+        "Full app": Intent(does: "Shows the full Bed tab for five minutes", last: true),
+        "night.red": Intent(does: "Red light: takes the blue out of the night buttons (kept on the phone)"),
         "night.plus": Intent(does: "Night: one step warmer", calls: [nudge]),
         "night.minus": Intent(does: "Night: one step cooler", calls: [nudge]),
         "Can't sleep?": Intent(does: "Opens what helps when lying awake", opens: "screen.cantSleep"),
@@ -117,9 +147,7 @@ enum Catalog {
                               last: true),
         "Smart window*": Intent(does: "Picks the smart wake window", menu: true),
         "Vibration*": Intent(does: "Picks the vibration strength", menu: true),
-        // Tonight
-        "Set alarm": Intent(does: "Saves the alarm",
-                            calls: [Call(method: "POST", path: "/tonight/wake", command: "set_wake")]),
+        // Control (sheet; it was the Tonight tab)
         "Auto": Intent(does: "Autopilot steers the bed",
                        calls: [Call(method: "POST", path: "/tonight/mode", command: "set_mode", body: ["mode": "auto"])]),
         "Manual": Intent(does: "You set the temperature",

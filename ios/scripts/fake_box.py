@@ -123,6 +123,43 @@ def build_app(dirpath: str):
     # states the daemon can't be put in quickly, answered here instead of by the API
     force = {"checkin": False, "alert": False}
 
+    # The Bed tab's hero and insight feed (GET /insights/now, GET /insights/feed, POST
+    # /insights/feed/{id}/dismiss). Answered here ONLY while the API itself has no such route
+    # (404): the app's rows and buttons are then pressed against this stand-in, in the shape of
+    # the contract; once the box has the endpoints, its own answers are used and this is idle.
+    insight_feed = [
+        {"id": "ui-winddown", "kind": "action", "title": "Start winding down by 21:45",
+         "body": "Your last three nights began late. Dim the lights and put the screens away.",
+         "why": "Nights that began before 23:00 had 18 min more deep sleep.",
+         "priority": 0.9, "confidence": 0.8, "source": "uitest",
+         "action": {"type": "open", "label": "Wind down", "target": "wind_down"},
+         "evidence": {"n": 14, "sentence": "14 nights compared."}},
+        {"id": "ui-hrv", "kind": "finding", "title": "Your HRV is above your usual range",
+         "body": "Three nights in a row above your own baseline.",
+         "why": "HRV is compared with your last 28 nights.",
+         "priority": 0.6, "confidence": "high", "source": "uitest", "metric_key": "hrv",
+         "action": {"type": "open", "label": "See the trend", "target": "data/trends"}},
+        {"id": "ui-info", "kind": "info", "title": "The simulated bed is running",
+         "body": "This row has no button: it only says something.", "priority": 0.1},
+    ]
+    insight_dismissed: set = set()
+
+    def insight_standin(method: str, path: str, body: bytes):
+        if method == "GET" and path == "/insights/now":
+            return JSONResponse({"phase": "day", "headline": "The simulated bed is on track",
+                                 "detail": "A stand-in for the box's \"now\" (UI tests).",
+                                 "primary_action": {"type": "none", "label": "", "target": None}})
+        if method == "GET" and path == "/insights/feed":
+            items = [i for i in insight_feed if i["id"] not in insight_dismissed]
+            return JSONResponse({"generated": datetime.now().isoformat(timespec="seconds"),
+                                 "items": items[:3], "more": False})
+        parts = path.strip("/").split("/")
+        if method == "POST" and len(parts) == 4 and parts[:2] == ["insights", "feed"] \
+                and parts[3] == "dismiss":
+            insight_dismissed.add(parts[2])
+            return JSONResponse({"ok": True, "id": parts[2]})
+        return None
+
     @app.middleware("http")
     async def record(request: Request, call_next):
         body = await request.body()
@@ -139,6 +176,10 @@ def build_app(dirpath: str):
                                              "severity": "warn"}]})
         else:
             resp = await call_next(request)
+            if resp.status_code == 404 and path.startswith("/insights/"):
+                stand = insight_standin(request.method, path, body)
+                if stand is not None:
+                    resp = stand
         if path == "/checkin" and request.method == "POST" and 200 <= resp.status_code < 300:
             force["checkin"] = False
         if not request.url.path.startswith("/__test__"):
@@ -233,6 +274,7 @@ def build_app(dirpath: str):
                 force["alert"] = True
             elif name == "clear":
                 force["checkin"] = force["alert"] = False
+                insight_dismissed.clear()
             else:
                 return JSONResponse({"ok": False, "error": f"unknown scenario {name}"}, 400)
             c.commit()
