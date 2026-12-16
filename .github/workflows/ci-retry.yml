@@ -34,6 +34,7 @@ jobs:
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -uo pipefail
@@ -52,10 +53,13 @@ jobs:
           # a newer commit on the branch has its own run: leave this one (re-running it would join
           # the branch's concurrency group and CANCEL the newer run, 2026-12-16). Checked again
           # after the wait, since a push can land during it.
+          # "Newer" = a later run of the same workflow on the branch (a commit that touches no
+          # ios/ file starts no run, so the branch head alone says nothing).
           superseded() {
             [ "$EVENT" = "push" ] && [ -n "$BRANCH" ] || return 1
-            head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || echo "")
-            [ -n "$head" ] && [ "$head" != "$SHA" ] && echo "superseded by $head"
+            newest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+                       -f branch="$BRANCH" -f event=push -f per_page=1 --jq '.workflow_runs[0].id' 2>/dev/null || echo "")
+            [ -n "$newest" ] && [ "$newest" != "$RUN_ID" ] && echo "superseded by run $newest"
           }
           if superseded; then exit 0; fi
           wait=$((ATTEMPT * 180)); [ "$wait" -gt 900 ] && wait=900
