@@ -3297,7 +3297,25 @@ def _phone_push(repo, title: str, body: str, tag: str, level: str = "active",
     app (``apns``). Returns a ``push_sender.PushResult`` with the counts of both, so callers
     that read ``.ok``/``.sent`` work unchanged. ``level`` is the iPhone interruption level:
     "time-sensitive" (breaks through Focus; night failures, tonight-will-not-work), "active"
-    (normal), or "passive" (silent, e.g. the routine morning report)."""
+    (normal), or "passive" (silent, e.g. the routine morning report).
+
+    The notification centre is asked first (``notification_prefs.gate``: the kind's switch,
+    quiet hours, the coaching cap, the digest). A push it keeps back comes back as not sent,
+    with the reason; with the default settings it keeps nothing back."""
+    try:
+        from app import notification_prefs
+        kept = notification_prefs.gate(repo, title, body, tag, level)
+    except Exception:
+        kept = None             # the settings can never stop an alert by failing
+    if kept is not None:
+        return push_sender.PushResult(ok=False, reason=f"notification settings: {kept}")
+    return _phone_push_now(repo, title, body, tag, level, subscriptions)
+
+
+def _phone_push_now(repo, title: str, body: str, tag: str, level: str = "active",
+                    subscriptions: list[dict] | None = None):
+    """``_phone_push`` without asking the notification centre (it calls this itself for what
+    quiet hours held and for the summaries)."""
     subs = list_push_subscriptions(repo) if subscriptions is None else subscriptions
     web = push_sender.deliver_custom(title=title, body=body, subscriptions=subs, tag=tag)
     try:
@@ -3463,6 +3481,12 @@ def evaluate_and_sync_health_alerts(repo, recent_errors: list[str] | None = None
 
     pushed = 0
     to_push = push_sender.select_new_critical(newly_raised, previously_active | suppressed)
+    try:    # the notification centre's switch for "the bed's computer needs attention"
+        from app import notification_prefs
+        if to_push and not notification_prefs.enabled(repo, "system_down"):
+            to_push = []
+    except Exception:
+        pass
     if to_push:
         subs = list_push_subscriptions(repo)
         for issue in to_push:
