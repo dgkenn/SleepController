@@ -90,9 +90,9 @@ final class AppModel {
     var loggedIn: Bool = true
     var lastUpdated: Date? = Store.shared.lastStatusAt
 
-    /// The day at a glance (GET /watch/today) and where you are: the Home card follows them.
-    /// Cached (under a day old) so Home opens with the same cards as last time: without it
-    /// the day's cards arrived a moment after launch and pushed the dial down under a finger.
+    /// The day at a glance (GET /watch/today) and where you are: the Bed tab's hero follows them.
+    /// Cached (under a day old) so Bed opens as it was last time: without it the day's cards
+    /// arrived a moment after launch and pushed the dial down under a finger.
     var today: WatchToday? = AppModel.cachedToday()
     var place: Place = .unknown
     private var todayAt: Date?
@@ -668,7 +668,7 @@ final class AppModel {
             try await self.api.wakeUp()
         }
         if !phase("wake").isFailed {
-            // "I'm awake" starts the morning light dose: Home offers "Lights off" for a while
+            // "I'm awake" starts the morning light dose: Bed offers "Lights off" for a while
             wokeAt = Date()
             Store.shared.defaults.set(wokeAt, forKey: "woke.at")
             lightsOffAt = nil
@@ -700,7 +700,7 @@ final class AppModel {
     }
 
     /// From the smart window's start (lights rising) to an hour after the alarm, while a night
-    /// runs or the alarm rings: Home shows Snooze / Lights off / Alarm off / I'm awake.
+    /// runs or the alarm rings: Bed shows Snooze / Lights off / Alarm off / I'm awake.
     func alarmNear(now: Date = Date()) -> Bool {
         let s = status
         let ringing = s?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false

@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Top of Home in the morning and by day: the day's call from readiness (Push / Maintain /
-/// Recover), training guidance for the workout app (Zone), the caffeine cutoff, tonight's
-/// bedtime and wind-down, the one or two actions that matter, and the energy forecast.
+/// Bed > More > Today's plan, in the morning and by day: the day's call from readiness (Push /
+/// Maintain / Recover), training guidance for the workout app (Zone), the caffeine cutoff,
+/// tonight's bedtime and wind-down, the one or two actions that matter, and the energy forecast.
 /// Box: `day_plan` in GET /watch/today (sleepctl/learning/day_plan.py); GET /day/energy.
 struct DayPlanCard: View {
     @Environment(AppModel.self) private var model
