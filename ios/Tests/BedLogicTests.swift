@@ -384,6 +384,17 @@ final class BedLogicTests: XCTestCase {
                        "Yours until 11:04 pm, then Auto")
         XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: true, holdUntil: "11:04 pm", hold: holding),
                        "Yours until 11:04 pm, then Auto · steady at 85.2°F")
+        // a change made on the Watch or the Pod: the box holds it, this phone has no end time
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: true, holdUntil: nil,
+                                            hold: HoldInfo(live: true, status: "holding", ownerLevel: 14,
+                                                           referenceF: 85.2)),
+                       "Your setting is held steady at 85.2°F, then Auto")
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: true, holdUntil: nil,
+                                            hold: HoldInfo(live: true, status: "settling", ownerLevel: 14)),
+                       "Your setting is held for now, then Auto")
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: true, holdUntil: nil,
+                                            hold: HoldInfo(live: true, status: "no owner setting")),
+                       "Auto: Autopilot is steering the bed")
         XCTAssertEqual(BedReadout.ownerLine(mode: "manual", powerOn: true, holdUntil: nil, hold: holding),
                        "Manual: holds steady at 85.2°F")
         XCTAssertEqual(BedReadout.ownerLine(mode: "manual", powerOn: true, holdUntil: nil, hold: fixing),

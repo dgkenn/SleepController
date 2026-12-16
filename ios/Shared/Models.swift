@@ -36,10 +36,12 @@ public struct HoldInfo: Codable, Equatable, Sendable {
         case correctionLevels, surfaceAgeMin
     }
 
-    public init(live: Bool? = nil, status: String? = nil, referenceF: Double? = nil,
-                measuredF: Double? = nil, errorF: Double? = nil, correcting: Bool? = nil) {
+    public init(live: Bool? = nil, status: String? = nil, ownerLevel: Double? = nil,
+                referenceF: Double? = nil, measuredF: Double? = nil, errorF: Double? = nil,
+                correcting: Bool? = nil) {
         self.live = live
         self.status = status
+        self.ownerLevel = ownerLevel
         self.referenceF = referenceF
         self.measuredF = measuredF
         self.errorF = errorF

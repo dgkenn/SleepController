@@ -491,6 +491,11 @@ public enum BedReadout {
                 if let f = steady { return "Yours until \(u), then Auto · steady at \(f)" }
                 return "Yours until \(u), then Auto"
             }
+            // a change made elsewhere (the Watch, the Pod's own buttons) is held by the box too
+            if hold?.live != false, hold?.ownerLevel != nil {
+                if let f = steady { return "Your setting is held steady at \(f), then Auto" }
+                return "Your setting is held for now, then Auto"
+            }
             return "Auto: Autopilot is steering the bed"
         }
     }

@@ -173,13 +173,15 @@ struct TempReadout: View {
             let mode: String = model.shownMode
             let nowText: String = BedReadout.nowLine(status: model.status, shownLevel: model.shownLevel,
                                                      powerOn: on)
-            let owner: String = BedReadout.ownerLine(mode: mode, powerOn: on,
-                                                     holdUntil: heldUntil(mode, tl.date),
-                                                     hold: model.status?.hold)
+            let hold: HoldInfo? = model.status?.hold
+            let until: String? = heldUntil(mode, tl.date)
+            let held: Bool = until != nil || (hold?.live != false && hold?.ownerLevel != nil)
+            let owner: String = BedReadout.ownerLine(mode: mode, powerOn: on, holdUntil: until,
+                                                     hold: hold)
             VStack(alignment: .leading, spacing: 5) {
                 line(nowText, icon: "thermometer.medium")
                     .accessibilityIdentifier("bed.now")
-                line(owner, icon: ownerIcon(mode, on))
+                line(owner, icon: ownerIcon(mode, on, held))
                     .accessibilityIdentifier("bed.owner")
             }
         }
@@ -204,12 +206,12 @@ struct TempReadout: View {
         return until.formatted(date: .omitted, time: .shortened)
     }
 
-    private func ownerIcon(_ mode: String, _ on: Bool) -> String {
+    private func ownerIcon(_ mode: String, _ on: Bool, _ held: Bool) -> String {
         if !on { return "power" }
         switch mode {
         case "manual": return "slider.horizontal.3"
         case "view": return "eye"
-        default: return model.holdUntil == nil ? "wand.and.stars" : "hand.raised.fill"
+        default: return held ? "hand.raised.fill" : "wand.and.stars"
         }
     }
 }
