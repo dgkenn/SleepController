@@ -8,6 +8,11 @@ on:
       - "ios/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "iPhone UI lane: only these tests (Class/test, comma-separated); empty = all"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -104,10 +109,21 @@ jobs:
       - name: Press every button
         timeout-minutes: ${{ matrix.limit }}
         env:
-          ONLY: ${{ matrix.only }}
+          ONLY: ${{ matrix.shard == 'iphone' && inputs.only != '' && inputs.only || matrix.only }}
           SKIP: ${{ matrix.skip }}
           KIT: ${{ matrix.kit }}
         run: bash ios/scripts/ci_build.sh ${{ matrix.mode }}
       - name: Results
         if: always()
         run: bash ios/scripts/fake_box_results.sh
+      # every tap XCTest made and what it found (simulator + simulated box only: nothing private)
+      - name: Upload the UI test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uitest-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            ios/uitest.log
+            ios/kittest.log
+          if-no-files-found: ignore
+          retention-days: 7

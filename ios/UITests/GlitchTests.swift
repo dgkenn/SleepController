@@ -169,8 +169,12 @@ final class PhoneGlitchTests: CrawlTestCase {
         let usable = waitUntil(15) { cold.isEnabled && hot.isEnabled }
         check("Colder and Hotter are enabled during a night", usable,
               usable ? "" : "\(dialReading()) | \(describeScreen())")
+        // the step before can leave the bed at an end of the dial (testBigChangeIsNotLimited
+        // runs first): a tap past the end rightly sends nothing, so tap the way there is room
+        let level = dialNumber() ?? 0
+        let toward = level <= -9 ? hot : cold
         let r0 = box.requestMark
-        cold.tap()
+        toward.tap()
         let line = app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@ OR label == %@ OR label CONTAINS %@", "Sending", "Sent", "applied")).firstMatch
         check("a tap is confirmed on the line under the number", waitUntil(2.5) { line.exists },
