@@ -18,6 +18,7 @@ struct HomeAndBedroomSection: View {
                 }
             } else {
                 Button("This is home") {
+                    guard PermissionAsk.canAsk else { return }   // asks for your location
                     HomePresence.shared.setHomeHere()
                     Task {
                         try? await Task.sleep(nanoseconds: 4_000_000_000)
@@ -42,7 +43,7 @@ struct HomeAndBedroomSection: View {
         } header: {
             Text("Home and bedroom")
         } footer: {
-            Text("Arriving home in the evening dims the lights for bed when it's time; a night away turns the bed's away mode on. Only “home” or “away” is sent, never where you are. The bedroom sensor becomes the bed's room temperature, and its humidity is compared with your nights.")
+            Text("“This is home” lets the phone notice you arriving or leaving with the app closed: lights dim for bed when it's time, and the bed rests on nights away. Only “home” or “away” is sent, never where you are. The bedroom sensor tells the bed how warm and humid the room is.")
         }
         .task { rooms = await RoomSensors.shared.rooms() }
     }

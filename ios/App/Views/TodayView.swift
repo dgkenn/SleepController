@@ -1,87 +1,48 @@
 import SwiftUI
 
-/// Today: one-tap logs for what affects tonight (caffeine, drinks, mood) and the travel planner.
-/// Logs go to Apple Health and on to the box's disruptor analysis.
+/// Today: log what affects tonight in one tap (the bar on top), then the day's cards, each
+/// leading with one sentence; numbers and detail sit behind it. Logs go to Apple Health and on
+/// to the box's analysis (App/QuickLogger.swift).
 struct TodayView: View {
-    @State private var note: String?
-    @State private var error: String?
     @State private var clock: CircadianModelView?
-
-    private let drinks: [(String, String, Double)] = [
-        ("Coffee", "cup.and.saucer.fill", 95), ("Espresso", "cup.and.saucer", 63),
-        ("Tea", "mug.fill", 47), ("Cola", "takeoutbag.and.cup.and.straw.fill", 34),
-        ("Energy drink", "bolt.fill", 80),
-    ]
-    private let moods: [(String, Double)] = [("😣", -1), ("🙁", -0.5), ("😐", 0), ("🙂", 0.5), ("😄", 1)]
+    @State private var showClock = false
 
     var body: some View {
         let _ = PerfProbe.render("TodayView")
         NavigationStack {
             Form {
-                MovementTargetSection()
                 Section {
-                    ForEach(drinks, id: \.0) { d in
-                        Button { log(done: "\(d.0) logged (\(Int(d.2)) mg)") { try await HealthLog.caffeine(mg: d.2) } } label: {
-                            Label("\(d.0) · \(Int(d.2)) mg", systemImage: d.1)
-                        }
-                    }
-                    NavigationLink("Caffeine on board") { CaffeineView() }
-                } header: { Text("Caffeine") } footer: {
-                    Text("After 2 pm it counts as late caffeine in your sleep analysis.")
+                    QuickLogBar()
+                } header: { Text("Log it") } footer: {
+                    Text("Saved to Apple Health and counted in tonight's sleep. A meal after 9 pm counts as a late meal.")
                 }
+                Section {
+                    CaffeineTodayRow()
+                }
+                MovementTargetSection()
                 Section { DaylightCard(); MealTimingCard() }
                     .listRowBackground(Color.clear)
-                Section("Drinks") {
-                    Button { log(done: "1 drink logged") { try await HealthLog.alcohol(drinks: 1) } } label: {
-                        Label("One drink", systemImage: "wineglass.fill")
-                    }
-                    Button { log(done: "2 drinks logged") { try await HealthLog.alcohol(drinks: 2) } } label: {
-                        Label("Two drinks", systemImage: "wineglass")
-                    }
-                }
-                Section {
-                    Button { log(done: "Meal logged") {
-                        try await APIClient.shared.meal(kind: "meal")
-                        MovementCoach.shared.mealLogged()       // the walk prompt, ~12 min later
-                    } } label: {
-                        Label("I just ate", systemImage: "fork.knife")
-                    }
-                    Button { log(done: "Snack logged") { try await APIClient.shared.meal(kind: "snack") } } label: {
-                        Label("Snack", systemImage: "carrot.fill")
-                    }
-                } header: { Text("Food") } footer: {
-                    Text("Tap when you finish eating; a meal after 9 pm counts as a late meal in your sleep analysis.")
-                }
-                if #available(iOS 18.0, *) {
-                    Section {
-                        HStack {
-                            ForEach(moods, id: \.0) { m in
-                                Button(m.0) {
-                                    log(done: "Mood saved to Health") { try await HealthLog.mood(valence: m.1) }
-                                }
-                                .font(.largeTitle).buttonStyle(.borderless)
-                                .frame(maxWidth: .infinity)
-                            }
-                        }
-                    } header: { Text("How's your day?") } footer: {
-                        Text("Saved to Health as your State of Mind; low-mood days are compared with your nights.")
-                    }
-                }
                 DayCoachSections()
-                if let n = note { Section { Text(n).font(.footnote) } }
-                if let e = error { Section { ErrorBanner(text: e) } }
-                Section("Body clock") {
-                    if let c = clock, c.cbtminClock != nil {
-                        LabeledContent("Melatonin rises (DLMO)", value: c.dlmoClock ?? "–")
-                        LabeledContent("Body temperature low", value: c.cbtminClock ?? "–")
-                        LabeledContent("Natural wake", value: c.naturalWakeClock ?? "–")
+                Section {
+                    if let line = PlainWords.bodyClock(sleepyFrom: clock?.dlmoClock,
+                                                       naturalWake: clock?.naturalWakeClock) {
+                        Text(line).font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        DisclosureGroup("The details", isExpanded: $showClock) {
+                            LabeledContent("Melatonin starts rising", value: clock?.dlmoClock ?? "–")
+                            LabeledContent("Body temperature lowest", value: clock?.cbtminClock ?? "–")
+                            LabeledContent("Natural wake-up", value: clock?.naturalWakeClock ?? "–")
+                            Text("Worked out once a day from your nights and your daylight.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .accessibilityIdentifier("today.clock.details")
                     } else {
-                        Text("Needs a week of nights and Health daylight; it runs once a day.")
+                        Text("Your body clock shows here after a week of nights and daylight from Health.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     NavigationLink("Plan a trip or a schedule change") { TravelView() }
                     NavigationLink("Your experiments") { ExperimentsView() }
-                }
+                } header: { Text("Body clock") }
                 Section {
                     NavigationLink("Pulse check (60 s, fingertip)") { PulseCheckView() }
                 } header: { Text("Morning check") } footer: {
@@ -94,17 +55,32 @@ struct TodayView: View {
             .task { clock = try? await APIClient.shared.bodyClock() }
         }
     }
+}
 
-    private func log(done: String, _ op: @escaping () async throws -> Void) {
-        Task {
-            do {
-                try await op()
-                note = done
-                error = nil
-            } catch {
-                self.error = error.localizedDescription
+/// Caffeine in one sentence ("Coffee is fine until 14:00"), the numbers under it, the curve
+/// behind a tap. Re-read after each log.
+struct CaffeineTodayRow: View {
+    @State private var day: DayCaffeine?
+    @State private var logger = QuickLogger.shared
+
+    var body: some View {
+        let _ = PerfProbe.render("CaffeineTodayRow")
+        NavigationLink {
+            CaffeineView()
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(PlainWords.caffeine(totalMg: day?.totalMg, budgetSpent: day?.budgetSpent,
+                                         lastCoffeeBy: day?.lastCoffeeBy,
+                                         overAtBedtime: day?.overThreshold))
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let n = PlainWords.caffeineNumbers(totalMg: day?.totalMg, nowMg: day?.nowMg) {
+                    Text(n).font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
+        .accessibilityIdentifier("today.caffeine")
+        .task(id: logger.note) { day = try? await APIClient.shared.dayCaffeine() }
     }
 }
 

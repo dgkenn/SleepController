@@ -18,14 +18,16 @@ struct MovementTargetSection: View {
         Section {
             if let d = day, target > 0 {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(d.modeText ?? "Your usual day").font(.subheadline.weight(.medium))
+                    // one sentence first, the numbers second
+                    let pace = MovementPlanner.pace(soFar: soFar, target: target, profile: d.profile,
+                                                    now: Date())
+                    Text(PlainWords.movement(pace: pace)).font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                     ProgressView(value: min(soFar, target), total: target)
                         .tint(tint(d.mode))
-                    Text(MovementPlanner.glance(
-                        soFar: soFar, target: target,
-                        pace: MovementPlanner.pace(soFar: soFar, target: target, profile: d.profile,
-                                                   now: Date())))
+                    Text(PlainWords.steps(soFar: soFar, target: target) + " · " + (d.modeText ?? "your usual day"))
                         .font(.footnote).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                     if let e = d.activeEnergy, let t = e.targetKcal, t > 0 {
                         Text("Active energy \(Int(e.soFarKcal ?? 0)) / \(Int(t)) kcal")
                             .font(.caption).foregroundStyle(.secondary)
@@ -44,7 +46,7 @@ struct MovementTargetSection: View {
             Toggle("Movement breaks", isOn: $breaksOn)
                 .onChange(of: breaksOn) { _, on in
                     Task {
-                        if on {
+                        if on, PermissionAsk.canAsk {
                             await MovementCoach.shared.requestAccess()
                         } else {
                             await MovementCoach.shared.refresh(force: false)
@@ -53,10 +55,10 @@ struct MovementTargetSection: View {
                 }
             Toggle("Walk after meals", isOn: $mealWalksOn)
                 .onChange(of: mealWalksOn) { _, on in
-                    if on { Task { await MovementCoach.shared.requestAccess() } }
+                    if on, PermissionAsk.canAsk { Task { await MovementCoach.shared.requestAccess() } }
                 }
         } header: { Text("Move today") } footer: {
-            Text("Breaks: a nudge after about 50 min still, not in meetings, the evening or at night; it reaches the Watch when the phone is locked. Walks: a reminder 12 min after \"I just ate\".")
+            Text("Breaks: a nudge after about 50 minutes sitting still, never in meetings, the evening or at night. Walks: a reminder 12 minutes after you log a meal. Quiet hours and the daily limit are in Settings > Notifications.")
         }
         .task {
             day = try? await APIClient.shared.dayMovement()
