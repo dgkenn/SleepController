@@ -4072,3 +4072,8 @@ app.include_router(movement_api.router)
 from app import datacenter  # noqa: E402
 
 app.include_router(datacenter.router)
+
+# Personal biomarkers: /biomarkers, /biomarkers/{key} (app/biomarkers_api.py, docs/BIOMARKERS.md)
+from app import biomarkers_api  # noqa: E402
+
+app.include_router(biomarkers_api.router)

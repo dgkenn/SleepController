@@ -61,6 +61,7 @@ The physical devices, their data paths, and field-debugging notes.
 | [LIVE_STAGING_EVAL.md](LIVE_STAGING_EVAL.md) | The live staging path scored against EEG: held-out BIDSleep nights replayed tick by tick through every post-processing step (wake override, rescorer, deep corroboration, hypnogram constraint, stage hold) by `scripts/eval_live_staging.py`. |
 | [DREAMT_TRAINING.md](DREAMT_TRAINING.md) | Training the beat-interval (HRV) stager on DREAMT (PhysioNet, credentialed; 100 PSG nights with wrist IBI), including the box's automatic `scripts/dreamt_pipeline.py` route. Raw data never leaves the machine. |
 | [MESA_TRAINING.md](MESA_TRAINING.md) | Training the beat-interval stager on MESA Sleep (NSRR, data use agreement; 2,056 home PSGs with a pulse-oximeter pleth): the access request, the token, and the pipeline. |
+| [BIOMARKERS.md](BIOMARKERS.md) | **New.** Personal biomarkers from stored data (deceleration capacity, fragmentation, DFA alpha1, HRV stability, CPC, respiratory rate, SpO2, sleep regularity, rest-activity rhythm, HR cosinor, gait, daylight, noise): how each is computed, its verified evidence, limits, your own 30/90-day baselines, and `GET /biomarkers`. |
 
 ## Operations, deploy & diagnostics
 

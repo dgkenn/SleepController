@@ -5978,6 +5978,19 @@ class LiveDashboardDaemon:
                               f"{(cc.get('nights') or {}).get('comfort_error')} rated nights)")
                 except Exception as exc:
                     self._skip("comfort correlates", exc)
+                try:
+                    # Personal biomarkers (sleepctl/biomarkers): last night + any unfinished
+                    # history backfill, on their own thread and DB connection; one log line
+                    # (counts only) when done.
+                    from sleepctl.biomarkers import engine as _biomarkers
+                    from sleepctl.storage import schema as _bm_schema
+                    _bm_path = getattr(self.repo, "path", None)
+                    if _bm_path and _bm_path != ":memory:":
+                        _biomarkers.refresh_in_background(
+                            lambda: _bm_schema.connect(_bm_path, check_same_thread=False),
+                            log=self._log, force=True)
+                except Exception as exc:
+                    self._skip("biomarkers", exc)
                 self._emit_event("nightly", "info", "nightly_close_out",
                                  f"nightly close-out ran for {night_date}",
                                  {"night_date": night_date})

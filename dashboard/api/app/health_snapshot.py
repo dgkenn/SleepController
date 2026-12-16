@@ -351,6 +351,15 @@ def _consensus_block(repo) -> dict:
         return {"error": type(exc).__name__}
 
 
+def _biomarkers_block(repo) -> dict:
+    """Personal biomarkers: marker keys, status counts and coverage only -- never a value."""
+    try:
+        from sleepctl.biomarkers import engine as biomarkers
+        return biomarkers.snapshot(repo.conn)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+
+
 def _automation_block(repo) -> dict:
     """iPhone sleep-schedule automations: event counts and what the last one did, no times."""
     try:
@@ -472,6 +481,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "staging_consensus": _consensus_block(repo),
         "learning_program": _learning_block(repo),
         "data_center": _data_center_block(repo),
+        "biomarkers": _biomarkers_block(repo),
         "dreamt": _dreamt_block(_resolve_run_dir(run_dir)),
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }
