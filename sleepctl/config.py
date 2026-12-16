@@ -364,6 +364,11 @@ class Tunables:
     # adds its bounded correction to the bed (only after the shadow nights meet the criteria in
     # docs/THERMAL_STRATEGY.md).
     surface_loop_live: bool = False
+    # STEADY HOLD (sleepctl/controller/steady_hold.py): when YOU set a level -- Manual mode, or
+    # a change of yours being held in Auto -- the measured bed surface is held where that level
+    # put it (slow, bounded corrections of the level; warmer with full authority, cooler with
+    # half). LIVE by default; False = the level is held exactly as written, as before.
+    surface_hold_live: bool = True
     # SIMPLE MODE (2026-12-05: "the temperature mechanism feels completely random"). The bed is
     # your learned temperature (comfort_revealed), a warm start at bedtime and a gentle rise
     # before the alarm. Autopilot's curve, pre-emption, steering, cold rescue, weather/room

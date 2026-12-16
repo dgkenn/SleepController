@@ -1,11 +1,16 @@
 # Thermal strategy: each temperature signal does the job it is suited to
 
 **Status: shipped 2026-12-16.** Code: `sleepctl/learning/thermal_strategy.py` (the terms),
-`sleepctl/controller/surface_loop.py` (the bed-surface loop, shadow only), the daemon's
-`_apply_thermal_strategy` / `_strategy_actuate` / `_surface_shadow_tick`
-(`dashboard/daemon/live_daemon.py`). Tests: `tests/test_thermal_strategy.py`,
-`dashboard/api/tests/test_thermal_strategy_daemon.py`,
-`dashboard/api/tests/test_thermal_strategy_api.py`.
+`sleepctl/controller/surface_loop.py` (the bed-surface loop for Auto's steering, shadow only),
+`sleepctl/controller/steady_hold.py` (the bed-surface loop around YOUR level, live), the
+daemon's `_apply_thermal_strategy` / `_strategy_actuate` / `_surface_shadow_tick` /
+`_steady_hold_tick` (`dashboard/daemon/live_daemon.py`). Tests: `tests/test_thermal_strategy.py`,
+`tests/test_steady_hold.py`, `dashboard/api/tests/test_thermal_strategy_daemon.py`,
+`dashboard/api/tests/test_steady_hold_daemon.py`, `dashboard/api/tests/test_thermal_strategy_api.py`.
+
+**Live vs shadow, in one line:** the strategy's warm terms are live (Auto); the surface loop is
+LIVE when the bed holds a level you chose (Manual, or your change held in Auto: section 4b) and
+SHADOW for Auto's own steering (section 4).
 
 The sleeper is cold-sensitive (comfort band about 80-85 F, chooses about 82 F). Three
 temperature signals are available, and each is physically good at a different job:
@@ -41,8 +46,9 @@ construction and the bed gets `max(today, today + offset)` for every warm term.
   controller's own command (a wake ramp already above the band keeps its value).
 * Naps get no strategy terms.
 
-Explicitly gated exceptions that can cool: a **validated** wrist term above baseline (below), and
-`surface_loop_live = True` (off by default).
+Explicitly gated exceptions that can cool: a **validated** wrist term above baseline (below), the
+steady hold around a level you chose (section 4b: half authority, never aimed below what that
+level felt like - 0.5 F), and `surface_loop_live = True` (off by default).
 
 ## 1. Wrist temperature -> tonight's starting offset
 
@@ -95,10 +101,11 @@ Explicitly gated exceptions that can cool: a **validated** wrist term above base
   of the hold level) reached the get-in temperature, and the latest bed-surface reading; at bed
   entry it records `prewarm_reached` / `prewarm_min_ahead` on tonight's record and logs it.
 
-## 4. Closed loop on the bed surface -- SHADOW mode
+## 4. Closed loop on the bed surface for Auto's steering -- SHADOW mode
 
 `sleepctl/controller/surface_loop.py`, daemon `_surface_shadow_tick`. **It writes nothing to the
-bed.** `surface_loop_live` (tunable) defaults False.
+bed.** `surface_loop_live` (tunable) defaults False. While the bed is holding a level you chose,
+the shadow stands aside (status "your setting: steady hold is live") and section 4b acts.
 
 **The bed-surface data source.** `raw_samples.bed_temp_f` is NULL on this deployment because the
 frame's `bed_temp_f` is gated on physiology freshness (20 min) while Eight Sleep's trends feed
@@ -149,6 +156,53 @@ calibration, tonight's terms. `GET /diag/thermal-strategy?token=` and the health
 
 When live, its correction joins the strategy offset (so it, too, rides on the controller's
 command, eased in, cooling capped at 0.75 F and never below the cool edge or floor).
+
+## 4b. Steady hold -- the surface loop LIVE around a level YOU chose
+
+`sleepctl/controller/steady_hold.py`, daemon `_steady_hold_tick`. Tunable `surface_hold_live`,
+**default True**. The owner (2026-12-16): "when a bed is set to a certain temperature level it
+doesn't sense deviations from that temperature and correct them. It should hold a steady
+temperature when set to one level." On 12-14 the level sat at 0-2 for hours while the measured
+surface drifted between about 84.5 and 87.7 F.
+
+| Who is setting the bed | Surface loop |
+|---|---|
+| **Manual** mode (your temperature) | **LIVE** (steady hold) |
+| **Auto**, a change of yours being held (`_user_override`: app / Watch / Pod) | **LIVE** (steady hold) |
+| **Auto**, the controller's own steering | **SHADOW** (section 4, `surface_loop_live` False) |
+| A side switched off, a nap, power off / paused / away | nothing |
+
+* **Reference = what you felt and accepted.** After every owner change the loop waits for the
+  surface to settle AT your level: samples dated 10+ min after the change, the last 3 within
+  0.4 F over 5+ min (their mean), or -- as a timeout -- the newest sample once one is dated 20 min
+  after the change. For an explicit F (`set_temp`) the reference is the surface that level
+  settles to, not a re-reading of your number. Re-captured on every new owner change. Nothing is
+  corrected before it.
+* **Correction.** Outside +/-0.5 F of the reference, a new correction target of 4 levels per F
+  (warmer) or 2 levels per F (cooler: half gain), walked **one level per 3 min** at most. Total
+  authority **+15 / -7 levels** around your level (warmer full, cooler half; anti-windup: the
+  target is clamped to it). Inside the band the correction stays where it is (integral action).
+  Cooling only when the surface is above reference + 0.5 F and never aimed below reference - 0.5 F.
+* **Lag.** The Pod's surface arrives 35-70 min late, so only samples dated 10+ min after the last
+  step decide a new target (no correction stacked on a measurement that cannot show the last).
+* **Occupancy.** Presence False or unknown: your level exactly. With no presence reading at all,
+  a night session the controller believes you are asleep in (maintenance / wake states) counts
+  as occupied. When a body gets back in, the reference is re-captured after 15 min.
+* **Sensor sanity.** No reading, one older than 100 min, or outside 50-115 F: your level exactly.
+* **Your tap wins.** A new owner setting resets the loop at once (correction 0, your level
+  written, re-settle). The hold's writes go through `_set_level`, so the pod guard knows them as
+  ours (`_ours_recently`); only the latest two hold levels are kept in that memory, so a tap of
+  yours on a level the hold passed through earlier is still read as your tap. One-level steps
+  stay under the guard's 3-level threshold. Your manual target (what the comfort learners read)
+  is never changed by the hold.
+* **Telemetry.** Each correction: event `steady_hold_correction` (reason "steady hold",
+  reference, measured, error, level delta, your level, total correction) and a log line. Per
+  night (`settings_kv` `steady_hold_nights`): minutes held, minutes within +/-0.5 F and +/-1 F,
+  max deviation, steps warmer/cooler. `GET /status` -> `hold: {live, status, owner_level,
+  reference_f, measured_f, error_f, correcting, level, correction_levels, surface_age_min}`
+  (the app's "holding 85.2 F"). Aggregates in the health snapshot
+  (`learning_program.thermal_strategy.steady_hold`) and `GET /thermal/strategy`.
+* `surface_hold_live = False`: every owner level is written exactly as before (tested).
 
 ## 5. Illness / fever
 
@@ -203,5 +257,8 @@ bed (the gate in section 1).
   with a live room sensor the get-in hold starts up to 60 min earlier; the in-bed warm-up runs
   sooner.
 * A fever night: the warm side of the band opens 2 F; the night teaches nothing.
+* A level you chose (Manual, or your change held in Auto): held steady on the measured surface --
+  slow one-level steps, at most +15 / -7 levels, toward what that level felt like once settled.
 * Never colder than the controller alone would command, except a validated wrist cool (bounded,
-  never below the cool edge) or a live surface loop (off).
+  never below the cool edge), the steady hold easing a surface that has run warm (half
+  authority, never below your settled reference - 0.5 F) or a live Auto surface loop (off).

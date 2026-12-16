@@ -354,6 +354,9 @@ def build_status(repo) -> dict:
         "room": _room_brief(extra.get("room")),                    # bedroom + its bed bias
         "wake_alert": extra.get("wake_alert"),                     # ringing / snoozed
         "simple_control": bool(extra.get("simple_control")),       # docs/SIMPLE_MODE.md
+        # your chosen level held steady on the measured surface: "holding 85.2 F"
+        # (docs/THERMAL_STRATEGY.md, steady hold)
+        "hold": extra.get("hold"),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),

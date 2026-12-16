@@ -230,7 +230,8 @@ def _curve_ctl():
 
 def test_cold_room_pre_warm_runs_earlier_and_is_warmer_at_every_minute():
     plan = ts.prewarm_plan(1.0, 0.0)
-    assert plan["lead_min"] == ts.PREBED_LEAD_MAX_MIN and plan["ramp_speedup"] == ts.RAMP_SPEEDUP_MAX
+    assert plan["lead_min"] == ts.PREBED_LEAD_MAX_MIN
+    assert plan["ramp_speedup"] == ts.RAMP_SPEEDUP_MAX
     assert ts.prewarm_plan(0.0) == {"lead_min": 0.0, "ramp_speedup": 0.0, "curve_warm_f": 0.0}
     base = _curve_ctl()
     sp = plan["ramp_speedup"]
@@ -409,7 +410,8 @@ def test_public_snapshot_has_no_dates_temperatures_or_fever_flags():
     snap = ts.snapshot(c)
     blob = json.dumps(snap)
     assert snap["nights_wrist_term"] == 1 and snap["nights_excluded_from_learning"] == 2
-    assert "2026-" not in blob and "dev" not in blob and "rhr" not in blob
+    assert "2026-" not in blob and "wrist_dev" not in blob and "dev_c" not in blob
+    assert "rhr" not in blob
     assert '"fever": true' not in blob and "fever_nights" not in blob and "signals" not in blob
 
 

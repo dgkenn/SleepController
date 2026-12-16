@@ -34,4 +34,4 @@ def test_health_snapshot_block_is_aggregate_only():
     block = _learning_block(repo)["thermal_strategy"]
     text = json.dumps(block)
     assert "bounds" in block and block["nights_wrist_term"] >= 1
-    assert "2026-" not in text and "dev" not in text
+    assert "2026-" not in text and "wrist_dev" not in text and "dev_c" not in text

@@ -348,7 +348,8 @@ def aggregate(conn) -> dict:
     cal = load_calibration(conn)
 
     def wmean(key):
-        pairs = [(float(v[key]), int(v["active_ticks"])) for v in active if _f(v.get(key)) is not None]
+        pairs = [(float(v[key]), int(v["active_ticks"])) for v in active
+                 if _f(v.get(key)) is not None]
         w = sum(p[1] for p in pairs)
         return round(sum(a * b for a, b in pairs) / w, 2) if w else None
     return {"nights": len(ns), "nights_active": len(active),

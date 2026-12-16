@@ -167,6 +167,9 @@ class LiveDashboardDaemon:
         self._prewarm_state: dict = {}
         self._surface_loop = None
         self._surface_shadow: dict = {}
+        self._steady = None
+        self._hold_status: dict = {}
+        self._hold_writes: list = []
         controller = SleepController(cfg, setpoints=repo.latest_setpoints())
         self.cycle = ControlCycle(cfg, repo, controller)
         self.nightly = NightlyUpdater(cfg, repo)
@@ -2866,6 +2869,10 @@ class LiveDashboardDaemon:
             if not running or str(getattr(self, "session_mode", "") or "").startswith("nap"):
                 self._surface_shadow = {"status": "no night session"}
                 return
+            if self._owner_hold(now)[0] is not None:
+                # the bed is holding YOUR level: the steady hold (live) owns the surface loop
+                self._surface_shadow = {"status": "your setting: steady hold is live"}
+                return
             ctl = self.cycle.controller
             now_utc = datetime.now(timezone.utc)
             night = self.cycle.night_date(now)
@@ -2920,6 +2927,123 @@ class LiveDashboardDaemon:
                 loop.save(self.repo.conn)
         except Exception as exc:
             self._skip("surface shadow loop", exc)
+
+    # ------------------------------------------------------------------ steady hold
+    def _owner_hold(self, now):
+        """``(key, level)`` of the level YOU chose and the bed is holding -- Manual mode, or a
+        change of yours held in Auto -- else ``(None, None)``. The key changes with every new
+        owner setting (the steady hold resets on it)."""
+        try:
+            if not self.power_on or self.paused or self.away:
+                return None, None
+            uo = getattr(self, "_user_override", None)
+            uo_on = bool(uo and self._user_override_active(now))
+            if uo_on and uo.get("side_off"):
+                return None, None                      # a side switched off is not a level
+            if self.mode == "manual" and self.manual_target_f is not None:
+                # a hand on the Pod in Manual becomes the manual level (_set_manual_level): the
+                # same key either way, so the hold does not restart when that hold lapses
+                level = (int(uo["level"]) if uo_on else
+                         int(self.cycle.controller.thermal.to_level(float(self.manual_target_f))))
+                return ("manual", level), level
+            if self.mode == "auto" and uo_on:
+                at = uo.get("at")
+                return (("hold", int(uo["level"]),
+                         at.isoformat() if isinstance(at, datetime) else str(at)),
+                        int(uo["level"]))
+        except Exception:
+            pass
+        return None, None
+
+    def _hold_desired(self, level: int) -> int:
+        """Your level plus the steady hold's correction, when the hold is live on that level."""
+        sh = getattr(self, "_steady", None)
+        if (sh is None or not bool(getattr(self.cfg.tunables, "surface_hold_live", True))
+                or sh.owner_level is None or int(sh.owner_level) != int(level)):
+            return int(level)
+        return int(sh._level())
+
+    def _hold_occupied(self, frame) -> Optional[bool]:
+        pres = getattr(frame, "presence", None) if frame is not None else None
+        if pres is not None:
+            return bool(pres)
+        state = getattr(getattr(self.cycle.controller, "sm", None), "state", None)
+        # no presence reading: a night session the controller believes you are asleep in
+        if getattr(state, "value", "") in ("maintenance", "wake_recovery", "wake_window"):
+            return True
+        return None
+
+    async def _steady_hold_tick(self, frame, now) -> None:
+        """Hold the bed SURFACE where your chosen level put it (controller.steady_hold). Writes
+        your level + a slow, bounded correction; nothing at all with ``surface_hold_live`` off,
+        no owner setting, an empty bed, unknown presence or no fresh surface reading. Never
+        raises."""
+        try:
+            if not bool(getattr(self.cfg.tunables, "surface_hold_live", True)):
+                self._steady = None
+                self._hold_status = {"status": "off (surface_hold_live false)"}
+                return
+            from sleepctl.controller.steady_hold import SteadyHold
+            key, level = self._owner_hold(now)
+            sh = getattr(self, "_steady", None)
+            if sh is None:
+                sh = self._steady = SteadyHold()
+            now_utc = datetime.now(timezone.utc)
+            out = sh.tick(now_utc, key, level, self._hold_occupied(frame),
+                          self._surface_now(frame, now_utc), night=self.cycle.night_date(now))
+            self._hold_status = out
+            for ev in out.get("events") or []:
+                self._log(f"steady hold: {ev}")
+            mono = time.monotonic()
+            if mono - getattr(self, "_hold_saved_mono", -1e9) >= self.STRATEGY_RECORD_S:
+                self._hold_saved_mono = mono
+                sh.save(self.repo.conn)
+            desired = out.get("level")
+            cmd = getattr(self, "_last_commanded_level", None)
+            if level is None or desired is None or cmd is None or int(desired) == int(cmd):
+                return
+            await self._set_level(int(desired))
+            self._remember_hold_write(int(desired), now)
+            if self.mode == "manual":
+                self._manual_written = (int(desired), mono)
+            delta = int(desired) - int(cmd)
+            self._log(f"steady hold: level {cmd} -> {desired} (yours {level}; surface "
+                      f"{out.get('measured_f')}F vs reference {out.get('reference_f')}F)")
+            self._emit_event("thermal", "info", "steady_hold_correction",
+                             f"steady hold: level {cmd} -> {desired} (yours {level})",
+                             {"reason": "steady hold", "reference_f": out.get("reference_f"),
+                              "measured_f": out.get("measured_f"), "error_f": out.get("error_f"),
+                              "level_delta": delta, "level": int(desired),
+                              "owner_level": int(level),
+                              "correction_levels": out.get("correction_levels"),
+                              "status": out.get("status")})
+        except Exception as exc:
+            self._skip("steady hold", exc, note="your level is held as written")
+
+    def _hold_brief(self) -> dict:
+        """For /status: ``{reference_f, measured_f, error_f, correcting, ...}`` -- the app's
+        "holding 85.2F"."""
+        h = getattr(self, "_hold_status", None) or {}
+        return {"live": bool(getattr(self.cfg.tunables, "surface_hold_live", True)),
+                "status": h.get("status"), "owner_level": h.get("owner_level"),
+                "reference_f": h.get("reference_f"), "measured_f": h.get("measured_f"),
+                "error_f": h.get("error_f"), "correcting": bool(h.get("correcting")),
+                "level": h.get("level"), "correction_levels": h.get("correction_levels"),
+                "surface_age_min": h.get("surface_age_min")}
+
+    def _remember_hold_write(self, level: int, now) -> None:
+        """The pod guard must know the hold's writes are ours (``_ours_recently``) -- but only the
+        latest two: a tap of yours landing on a level the hold passed through an hour ago is a
+        tap, not our echo."""
+        mine = list(getattr(self, "_hold_writes", []) or [])
+        ours = list(getattr(self, "_our_levels", []) or [])
+        if ours and int(ours[-1][0]) == int(level):
+            mine.append(ours[-1])
+        old, mine = mine[:-2], mine[-2:]
+        self._hold_writes = mine
+        if old:
+            self._our_levels = [e for e in ours if e not in old]
+            self._save_our_levels()
 
     BIAS_FLOOR_KV_KEY = "night_bias_floor"
 
@@ -3824,6 +3948,8 @@ class LiveDashboardDaemon:
                       # bed-surface loop would command, shadow only (controller.surface_loop).
                       "thermal_strategy": getattr(self, "_strategy", None) or {},
                       "surface_shadow": getattr(self, "_surface_shadow", None) or {},
+                      # your chosen level held steady on the measured surface (LIVE)
+                      "hold": self._hold_brief(),
                       "device": self._safe_device_status(),
                       "experiment": self.active_experiment,
                       "efficacy_arm": self.efficacy_arm,
@@ -4595,6 +4721,7 @@ class LiveDashboardDaemon:
                     self._skip("manual adopt", exc)
             return
         level = self.cycle.controller.thermal.to_level(self.manual_target_f)
+        level = self._hold_desired(level)          # + the steady hold's correction, if any
         last = getattr(self, "_manual_written", None)
         if last and last[0] == level and mono - last[1] < self.MANUAL_KEEPALIVE_S:
             return
@@ -6192,6 +6319,9 @@ class LiveDashboardDaemon:
                                          "+ light wake" if permanent else
                                          "retrying next tick; if this says 'no alarm slot', "
                                          "create one wake alarm in the Eight Sleep app once"))
+            # your chosen level, held steady on the measured surface (live: surface_hold_live)
+            if self.mode in ("manual", "auto"):
+                await self._steady_hold_tick(frame, now)
             self.cycle.log(frame, decision, now)
             self._stage_log_after(frame, now)
             self._capture_wake(decision, frame, now)
@@ -6408,6 +6538,8 @@ class LiveDashboardDaemon:
                     # the bed-surface shadow loop's summary of the night just ended
                     if getattr(self, "_surface_loop", None) is not None:
                         self._surface_loop.save(self.repo.conn)
+                    if getattr(self, "_steady", None) is not None:
+                        self._steady.save(self.repo.conn)
                 except Exception as exc:
                     self._skip("surface shadow summary", exc)
                 try:

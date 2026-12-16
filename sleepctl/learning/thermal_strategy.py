@@ -46,7 +46,7 @@ import json
 import math
 import statistics
 from datetime import date, datetime, timedelta
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------- bounds
 WRIST_DEADBAND_C = 0.15        # Apple's nightly value wanders this much on an ordinary night
@@ -72,7 +72,7 @@ PREBED_LEAD_MAX_MIN = 60.0
 RAMP_SPEEDUP_MAX = 0.5
 
 FEVER_WARM_WIDEN_F = 2.0
-STRATEGY_MAX_EXTRA_F = 2.5     # all warm terms together, on top of the command the controller decided
+STRATEGY_MAX_EXTRA_F = 2.5     # all warm terms together, on top of the controller's command
 
 KV_NIGHTS = "thermal_strategy_nights"
 KV_FEVER = "thermal_fever_nights"
@@ -177,10 +177,12 @@ def wrist_offset(dev: Optional[dict], validated: bool, fever: bool = False) -> d
                                                  " (half strength until validated)"))}
     if fever:
         return {"offset_f": 0.0, "direction": None,
-                "why": "wrist above baseline with other vitals up: the fever path, not a cooler bed"}
+                "why": ("wrist above baseline with other vitals up: the fever path, not a cooler "
+                        "bed")}
     if not validated:
         return {"offset_f": 0.0, "direction": None,
-                "why": "wrist above baseline; not cooling the bed until the wrist term is validated"}
+                "why": ("wrist above baseline; not cooling the bed until the wrist term is "
+                        "validated")}
     raw = 0.5 * WRIST_GAIN_F_PER_C * (d - WRIST_DEADBAND_C)
     off = -_clip(raw, 0.0, WRIST_MAX_COOL_F)
     return {"offset_f": round(off, 2), "direction": "cooler",
@@ -410,7 +412,10 @@ def report(conn) -> dict:
     """Everything private the dashboard shows: per-night terms, the shadow summaries, the fever
     nights and the personal model's fitted terms."""
     from sleepctl.controller import surface_loop
+    from sleepctl.controller import steady_hold
     out = {"nights": night_values(conn), "fever_nights": sorted(excluded_nights(conn)),
+           "steady_hold": steady_hold.nights(conn),
+           "steady_hold_aggregate": steady_hold.aggregate(conn),
            "shadow": surface_loop.nights(conn), "shadow_aggregate": surface_loop.aggregate(conn),
            "calibration": surface_loop.load_calibration(conn),
            "switch_live_criteria": list(SWITCH_CRITERIA),
@@ -432,6 +437,11 @@ def bounds() -> dict:
             "wake_extra_max_f": WAKE_EXTRA_MAX_F, "prebed_lead_max_min": PREBED_LEAD_MAX_MIN,
             "ramp_speedup_max": RAMP_SPEEDUP_MAX, "fever_warm_widen_f": FEVER_WARM_WIDEN_F,
             "strategy_max_extra_f": STRATEGY_MAX_EXTRA_F}
+
+
+def _hold_aggregate(conn) -> dict:
+    from sleepctl.controller import steady_hold
+    return steady_hold.aggregate(conn)
 
 
 def snapshot(conn) -> dict:
@@ -458,14 +468,16 @@ def snapshot(conn) -> dict:
             "wrist_validated": bool(wv.get("validated")),
             "personal_model_terms": {k: {"validated": bool(v.get("validated")), "n": v.get("n")}
                                      for k, v in pm.items() if isinstance(v, dict)},
-            "surface_loop": surface_loop.aggregate(conn),
+            "surface_loop": surface_loop.aggregate(conn),          # Auto's steering: SHADOW
+            "steady_hold": _hold_aggregate(conn),                  # your chosen level: LIVE
             "bounds": bounds(),
         }
     except Exception as exc:
         return {"error": type(exc).__name__}
 
 
-__all__ = ["offset_target", "sum_terms", "excluded_nights", "fever_from_readiness", "fever_tonight", "mark_fever",
-           "night_values", "prewarm_plan", "record_night", "report", "room_cold_scale",
-           "room_trend", "snapshot", "trend_bias", "wake_pre_ramp", "wrist_deviation",
-           "wrist_offset", "wrist_validation", "KV_FEVER", "KV_NIGHTS"]
+__all__ = ["excluded_nights", "fever_from_readiness", "fever_tonight", "mark_fever",
+           "night_values", "offset_target", "prewarm_plan", "record_night", "report",
+           "room_cold_scale", "room_trend", "snapshot", "sum_terms", "trend_bias",
+           "wake_pre_ramp", "wrist_deviation", "wrist_offset", "wrist_validation", "KV_FEVER",
+           "KV_NIGHTS"]
