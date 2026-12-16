@@ -42,6 +42,10 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - Read the result without a Mac: `curl -s https://api.github.com/repos/dgkenn/SleepController/commits/<sha>/check-runs`
   then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
   annotation, `%0A`-separated). Fix until the `build` job (app build + unit tests, one Mac) is green.
+- Before any Mac, the `names` job (Linux, seconds) runs `python3 ios/scripts/dup_types.py`: one
+  top-level type name declared in two files of a target fails it (a merge broke the build this
+  way). Run it locally before pushing a merge; rename a private helper rather than share a name.
+- A dropped Mac job is re-run by `ci-retry.yml`; `build` moves to the Intel Macs on attempt 2.
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
 - "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
   pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
