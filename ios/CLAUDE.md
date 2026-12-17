@@ -69,8 +69,8 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - Free Mac capacity beyond GitHub's (not set up): Xcode Cloud (25 h/month with the paid
   program) or paid M4 runners (WarpBuild / Depot, ~$0.08/min, a `runs-on` label change).
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
-- "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
-  pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
+- "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity:
+  `ci-retry.yml` re-runs it by itself (see above); don't push a commit to retry.
 - UI lanes (`[ui]`): permission sheets (notifications, Health, microphone) cover the app and swallow
   every tap in the simulator — never request permissions automatically when `Store.testBox` is set.
   The Watch lane's request failures were measured on the pre-2026-12-15 Watch app too (baseline).
