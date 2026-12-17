@@ -305,7 +305,11 @@ final class PhoneFlowTests: CrawlTestCase {
                 return self.app.activityIndicators.count == 0
             }
             Thread.sleep(forTimeInterval: 1.0)
-            let why = errors.count > 0 ? errors.firstMatch.label : ""
+            // the banner is an icon ("Warning") and its text: report the text
+            let why: String = errors.count > 0
+                ? errors.allElementsBoundByIndex.map(\.label).filter { $0 != "Warning" && !$0.isEmpty }
+                    .joined(separator: " | ")
+                : ""
             step(flow, "\(chip): no error", errors.count == 0, why)
             step(flow, "\(chip): not \"Collecting data\"", collecting.count == 0,
                  collecting.count > 0 ? collecting.firstMatch.label : "")

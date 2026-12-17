@@ -62,6 +62,7 @@ public final class APIClient: @unchecked Sendable {
             guard let url = URL(string: base.absoluteString + path) else { continue }
             var req = URLRequest(url: url)
             req.httpMethod = method
+            if let wait = APIClient.patience(method: method, path: path) { req.timeoutInterval = wait }
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             if let token, auth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
             if let json {
@@ -89,6 +90,21 @@ public final class APIClient: @unchecked Sendable {
             }
         }
         throw APIError.unreachable(lastError)
+    }
+
+    /// How long a read may take before the app gives up on it, when that is longer than the
+    /// usual 8 s. The Data tab's reads are computed over weeks of nights and the box answers
+    /// them one at a time: on a busy or freshly started box the last of a dozen can take more
+    /// than 8 s, and a spinner is better than "unavailable" (2026-12-17).
+    public static func patience(method: String, path: String) -> TimeInterval? {
+        guard method == "GET" else { return nil }
+        let slow: [String] = ["/datacenter/", "/biomarkers", "/reports/", "/review/", "/fitness/",
+                              "/outcomes/", "/insights/feed", "/insights/alcohol", "/insights/mood",
+                              "/nights"]
+        for prefix in slow where path.hasPrefix(prefix) {
+            return 20
+        }
+        return nil
     }
 
     public func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {

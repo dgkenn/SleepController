@@ -7,10 +7,13 @@ with eight. Seventeen reads that take 1.8 s one after another took 13 s together
 8 s timeout: the Data tab's Summary showed an error on a freshly started box.
 
 This ASGI middleware lets one GET compute at a time and queues the rest. The turn ends when the
-response starts, so a stream (SSE, a download) holds it only until its first byte. A request
-never waits longer than ``SLEEPCTL_READ_QUEUE_S`` seconds (default 4): after that it runs
-alongside the others, as before, so one stuck read cannot hold everything. 0 turns the queue off.
+response starts, so a stream (SSE, a download) holds it only until its first byte. A read that
+is still computing after ``SLEEPCTL_READ_TURN_S`` seconds (default 3) keeps going but gives its
+turn to the next one, so one slow or stuck read cannot hold the others. 0 turns the queue off.
 Writes (POST, PUT, DELETE) are not queued.
+
+(The first cut let each WAITING read give up after 4 s instead. On a slow machine that released
+the whole queue at once, which is the stampede this is here to prevent.)
 """
 
 from __future__ import annotations
@@ -19,22 +22,22 @@ import asyncio
 import os
 
 
-def _max_wait() -> float:
+def _turn_s() -> float:
     try:
-        return max(0.0, float(os.environ.get("SLEEPCTL_READ_QUEUE_S", "4")))
+        return max(0.0, float(os.environ.get("SLEEPCTL_READ_TURN_S", "3")))
     except ValueError:
-        return 4.0
+        return 3.0
 
 
 class OneReadAtATime:
-    def __init__(self, app, max_wait_s: float | None = None) -> None:
+    def __init__(self, app, turn_s: float | None = None) -> None:
         self.app = app
-        self.max_wait_s = _max_wait() if max_wait_s is None else max(0.0, float(max_wait_s))
+        self.turn_s = _turn_s() if turn_s is None else max(0.0, float(turn_s))
         self._lock: asyncio.Lock | None = None
         self._loop = None
-        #: for tests and /diagnostics: how many reads ran in turn, and how many gave up waiting
+        #: for tests: how many reads took a turn, and how many outstayed theirs
         self.queued = 0
-        self.gave_up = 0
+        self.outstayed = 0
 
     def _lock_here(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -43,16 +46,11 @@ class OneReadAtATime:
         return self._lock
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope.get("type") != "http" or scope.get("method") != "GET" or self.max_wait_s <= 0:
+        if scope.get("type") != "http" or scope.get("method") != "GET" or self.turn_s <= 0:
             await self.app(scope, receive, send)
             return
         lock = self._lock_here()
-        try:
-            await asyncio.wait_for(lock.acquire(), timeout=self.max_wait_s)
-        except asyncio.TimeoutError:
-            self.gave_up += 1
-            await self.app(scope, receive, send)
-            return
+        await lock.acquire()
         self.queued += 1
         held = True
 
@@ -62,6 +60,13 @@ class OneReadAtATime:
                 held = False
                 lock.release()
 
+        def outstay() -> None:
+            if held:
+                self.outstayed += 1
+                release()
+
+        timer = asyncio.get_running_loop().call_later(self.turn_s, outstay)
+
         async def send_and_release(message) -> None:
             if message.get("type") == "http.response.start":
                 release()
@@ -70,4 +75,5 @@ class OneReadAtATime:
         try:
             await self.app(scope, receive, send_and_release)
         finally:
+            timer.cancel()
             release()

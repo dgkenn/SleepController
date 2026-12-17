@@ -29,7 +29,7 @@ def test_two_reads_take_turns():
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"{}"})
 
-    q = OneReadAtATime(app, max_wait_s=5)
+    q = OneReadAtATime(app, turn_s=5)
 
     async def go():
         async def sink(_):
@@ -39,7 +39,7 @@ def test_two_reads_take_turns():
 
     _run(go())
     assert order == ["in /a", "out /a", "in /b", "out /b"]
-    assert q.queued == 2 and q.gave_up == 0
+    assert q.queued == 2 and q.outstayed == 0
 
 
 def test_writes_are_not_queued():
@@ -53,7 +53,7 @@ def test_writes_are_not_queued():
         running.pop()
         await send({"type": "http.response.start", "status": 200, "headers": []})
 
-    q = OneReadAtATime(app, max_wait_s=5)
+    q = OneReadAtATime(app, turn_s=5)
 
     async def go():
         async def sink(_):
@@ -78,7 +78,7 @@ def test_a_stream_holds_its_turn_only_until_it_starts():
             order.append("read ran")
             await send({"type": "http.response.start", "status": 200, "headers": []})
 
-    q = OneReadAtATime(app, max_wait_s=5)
+    q = OneReadAtATime(app, turn_s=5)
 
     async def go():
         async def sink(_):
@@ -92,7 +92,7 @@ def test_a_stream_holds_its_turn_only_until_it_starts():
     assert order == ["stream started", "read ran", "stream ended"]
 
 
-def test_a_read_never_waits_longer_than_the_cap():
+def test_a_slow_read_gives_its_turn_away_and_keeps_going():
     order = []
 
     async def app(scope, receive, send):
@@ -102,7 +102,7 @@ def test_a_read_never_waits_longer_than_the_cap():
         await send({"type": "http.response.start", "status": 200, "headers": []})
         order.append("out " + scope["path"])
 
-    q = OneReadAtATime(app, max_wait_s=0.1)
+    q = OneReadAtATime(app, turn_s=0.1)
 
     async def go():
         async def sink(_):
@@ -114,7 +114,32 @@ def test_a_read_never_waits_longer_than_the_cap():
 
     _run(go())
     assert order == ["in /stuck", "in /quick", "out /quick", "out /stuck"]
-    assert q.gave_up == 1
+    assert q.outstayed == 1
+
+
+def test_the_reads_behind_a_slow_one_still_take_turns():
+    running = []
+    most = []
+
+    async def app(scope, receive, send):
+        running.append(scope["path"])
+        most.append(len(running))
+        await asyncio.sleep(0.5 if scope["path"] == "/stuck" else 0.03)
+        running.remove(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    q = OneReadAtATime(app, turn_s=0.1)
+
+    async def go():
+        async def sink(_):
+            return None
+        s = asyncio.create_task(q({**_scope(), "path": "/stuck"}, _nothing, sink))
+        await asyncio.sleep(0.02)
+        await asyncio.gather(*[q({**_scope(), "path": f"/r{i}"}, _nothing, sink) for i in range(6)])
+        await s
+
+    _run(go())
+    assert max(most) == 2            # the slow one and ONE other at a time, never all six
 
 
 def test_a_read_that_raises_gives_its_turn_back():
@@ -123,7 +148,7 @@ def test_a_read_that_raises_gives_its_turn_back():
             raise RuntimeError("boom")
         await send({"type": "http.response.start", "status": 200, "headers": []})
 
-    q = OneReadAtATime(app, max_wait_s=5)
+    q = OneReadAtATime(app, turn_s=5)
 
     async def go():
         async def sink(_):
@@ -146,7 +171,7 @@ def test_zero_turns_the_queue_off():
         await asyncio.sleep(0.05)
         running.pop()
 
-    q = OneReadAtATime(app, max_wait_s=0)
+    q = OneReadAtATime(app, turn_s=0)
 
     async def go():
         async def sink(_):

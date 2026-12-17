@@ -319,22 +319,19 @@ class CrawlTestCase: XCTestCase {
         return true
     }
 
-    /// Taps a button where it is at the moment of the tap (looked up by XCUITest as it taps),
-    /// not at a place taken from an earlier snapshot. False if it is no longer on screen.
+    /// Taps a button at its place, looked up afresh just before the tap. False if it is no
+    /// longer on screen (the screen refreshed and another button took its place). Not
+    /// `XCUIElement.tap()`: that left "system.advanced" unopened twice (2026-12-17).
     @discardableResult
     func tapNow(_ f: Found) -> Bool {
         #if os(iOS)
-        if f.type == .button {
-            let e = app.buttons[f.key].firstMatch
-            if !e.exists { return false }
-            if e.isHittable {
-                e.tap()
-                return true
-            }
-        }
-        #endif
+        guard let now = found().first(where: { $0.key == f.key && $0.type == f.type }) else { return false }
+        tap(now)
+        return true
+        #else
         tap(f)
         return true
+        #endif
     }
 
     // MARK: results
@@ -465,13 +462,6 @@ class CrawlTestCase: XCTestCase {
             if !tapNow(f) {
                 record(screen, f.key, intent, "SKIP", "gone before it could be pressed (the screen refreshed)")
                 return true
-            }
-            // Nothing opened and the button is still there (so the tap went nowhere, not to
-            // another screen): press it at its place, as before. "system.advanced" did not
-            // answer the tap by name (2026-12-17).
-            if let o = intent?.opens, !waitUntil(3, { exists(o) }),
-               let again = found().first(where: { $0.key == f.key && $0.type == f.type }) {
-                tap(again)
             }
         } else {
             tap(f)
