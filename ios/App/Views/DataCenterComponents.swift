@@ -20,22 +20,33 @@ extension DCTone {
 }
 
 /// Loading / "collecting data" / error for one section's endpoint. Shows nothing once loaded.
+/// With `section`, the summary's reason for an empty section (what it waits for and when) is
+/// said instead of the generic text, and a failed status is an error banner.
 struct DCLoadNote: View {
     let load: DataCenterStore.Load
     let hasData: Bool
     let collecting: String
+    var section: String? = nil
 
     var body: some View {
         let _ = PerfProbe.render("DCLoadNote")
+        let status: SectionStatus? = (hasData || section == nil) ? nil
+            : DataCenterStore.shared.status(section ?? "")
+        let why: String? = status?.why?.trimmingCharacters(in: .whitespaces)
+        let reason: String? = (why ?? "").isEmpty ? nil : why
         switch load {
         case .loading where !hasData:
             ProgressView().frame(maxWidth: .infinity, minHeight: 80)
-        case .missing where !hasData:
-            DCCollectingCard(text: collecting)
-        case .failed(let why):
-            ErrorBanner(text: why)
+        case .failed(let failure):
+            ErrorBanner(text: failure)
         default:
-            EmptyView()
+            if let r = reason, status?.isFailed == true {
+                ErrorBanner(text: r)
+            } else if let r = reason, status?.isPending == true {
+                DCWaitingCard(why: r, when: status?.when)
+            } else if load == .missing && !hasData {
+                DCCollectingCard(text: collecting)
+            }
         }
     }
 }
@@ -54,6 +65,46 @@ struct DCCollectingCard: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("data.collecting")
+    }
+}
+
+/// An empty section with its reason: why there is nothing yet, and when there will be.
+struct DCWaitingCard: View {
+    let why: String
+    let when: String?
+
+    var body: some View {
+        let _ = PerfProbe.render("DCWaitingCard")
+        let soon: String = (when ?? "").trimmingCharacters(in: .whitespaces)
+        Card {
+            Label("Not yet", systemImage: "hourglass")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(why).font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !soon.isEmpty {
+                Text(soon).font(.footnote.weight(.medium))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("data.collecting")
+    }
+}
+
+/// "Updated 07:42 · Watch + bed", under a section's picker. Nothing when the box did not say.
+struct DCFreshnessLine: View {
+    let section: String
+
+    var body: some View {
+        let _ = PerfProbe.render("DCFreshnessLine")
+        let line: String? = DataCenterStore.shared.status(section)?.freshnessLine()
+        if let text = line {
+            Text(text)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("data.freshness")
+        }
     }
 }
 

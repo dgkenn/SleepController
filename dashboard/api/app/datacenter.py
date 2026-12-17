@@ -14,6 +14,15 @@
                                          HRV, breathing, bed / commanded / room temperature and
                                          movement, plus markers (awakenings and their cause, what
                                          the bed did and when, what you logged)
+* ``GET /datacenter/summary``            the Data tab's first section in one read: last night in a
+                                         sentence, what is outside your usual, what is waiting and
+                                         why, and when each source last delivered
+                                         (learning.data_summary)
+* ``GET /datacenter/profiles?days=14|30|90`` the Rhythms: your usual by hour of the day or night,
+                                         with the latest night / day over it (learning.profiles)
+* ``GET /datacenter/deviations?days=14|30|60`` every measure by night, how far from your usual
+* ``GET /datacenter/nights-stacked?days=7|14|30`` recent nights as bars on one clock
+* ``GET /datacenter/weeks``              this week against your last four
 * ``GET /datacenter/system``             the system in one read: health verdict and checks,
                                          daemon, Pod, wearable, what has been learned, alerts
 
@@ -30,6 +39,7 @@ rest of the app; nothing here goes into the public health snapshot except counts
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta
 from typing import Optional
 
@@ -39,6 +49,8 @@ from app import services
 from app.db import get_repo
 from app.request_safety import SafeJSONResponse, StrictJSONRoute
 from app.security import AuthDep
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(route_class=StrictJSONRoute, default_response_class=SafeJSONResponse)
 
@@ -219,6 +231,61 @@ def records_get(repo=Depends(_repo), user: str = AuthDep):
         from app import day_coach
         return day_coach.monthly(repo)
     return app_records(records.build(repo.conn, findings=findings, monthly=_safe(monthly)))
+
+
+# ------------------------------------------------------------------ summary / rhythms
+def _open_conn():
+    return get_repo().conn
+
+
+def summary(repo, now: Optional[datetime] = None) -> dict:
+    """The Data tab's Summary. Also starts the biomarker run (as ``GET /biomarkers`` does) when
+    it has never run or is a few hours old, so a first visit fills the section."""
+    from app.biomarkers_api import REFRESH_AFTER_H
+    from sleepctl.biomarkers import engine
+    from sleepctl.learning import data_summary
+    out = data_summary.build(repo, now=now, last_night=_safe(lambda: last_night(repo)))
+    try:
+        engine.refresh_in_background(_open_conn, log=log.info, max_age_h=REFRESH_AFTER_H)
+    except Exception:
+        pass
+    return out
+
+
+@router.get("/datacenter/summary")
+def summary_get(repo=Depends(_repo), user: str = AuthDep):
+    return summary(repo)
+
+
+@router.get("/datacenter/profiles")
+def profiles_get(days: int = 30, repo=Depends(_repo), user: str = AuthDep):
+    from sleepctl.learning import profiles
+    if days not in profiles.DAYS:
+        raise HTTPException(400, "days must be 14, 30 or 90")
+    return profiles.build(repo.conn, days=days)
+
+
+# ------------------------------------------------------------------ patterns (D1, D2, D5)
+@router.get("/datacenter/deviations")
+def deviations_get(days: int = 30, repo=Depends(_repo), user: str = AuthDep):
+    from sleepctl.learning import deviations
+    if days not in deviations.DAYS:
+        raise HTTPException(400, "days must be 14, 30 or 60")
+    return deviations.build(repo.conn, days=days)
+
+
+@router.get("/datacenter/nights-stacked")
+def nights_stacked_get(days: int = 14, repo=Depends(_repo), user: str = AuthDep):
+    from sleepctl.learning import stacked_nights
+    if days not in stacked_nights.DAYS:
+        raise HTTPException(400, "days must be 7, 14 or 30")
+    return stacked_nights.build(repo.conn, days=days)
+
+
+@router.get("/datacenter/weeks")
+def weeks_get(repo=Depends(_repo), user: str = AuthDep):
+    from sleepctl.learning import weeks
+    return weeks.build(repo.conn)
 
 
 # ------------------------------------------------------------------ the app's shapes
@@ -765,4 +832,4 @@ def eight_backfill_status(request: Request, token: str = "", repo=Depends(_repo)
     return eight_backfill.status(repo.conn)
 
 
-__all__ = ["router", "last_night", "today", "night_timeline", "system"]
+__all__ = ["router", "last_night", "today", "night_timeline", "system", "summary"]

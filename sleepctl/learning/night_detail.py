@@ -365,7 +365,7 @@ def empty(night_date: Optional[str]) -> dict:
                                             "neither_min": None},
             "comparisons": {"apple": None, "eightsleep": None, "ours": None,
                             "agreement": {}},
-            "notes": []}
+            "notes": [], "verdict": None, "unusual": []}
 
 
 def _from_rollup(conn, night_date: str, out: dict) -> dict:
@@ -400,7 +400,29 @@ def _from_rollup(conn, night_date: str, out: dict) -> dict:
 
 
 def build(conn, night_date: str, *, band: Optional[dict] = None,
-          coverage: Optional[dict] = None, coverage_sentence: Optional[str] = None) -> dict:
+          coverage: Optional[dict] = None, coverage_sentence: Optional[str] = None,
+          light: bool = False) -> dict:
+    """``light=True`` skips the parts that cost a scan of Apple heart rate or of earlier nights
+    (``hr.dip_pct``, ``verdict``, ``unusual``): for callers that draw many nights at once.
+
+    The night in full, plus ``verdict`` ({text, tone}) and ``unusual`` (the tile keys outside
+    the owner's usual range). Those two are best effort: a failure leaves them null / empty."""
+    out = _build(conn, night_date, band=band, coverage=coverage,
+                 coverage_sentence=coverage_sentence, dip=not light)
+    if light:
+        return out
+    try:
+        judged = judge(conn, out, night_date)
+        out["unusual"] = [j["tile"] for j in judged if j["side"]]
+        out["verdict"] = verdict(out, judged)
+    except Exception:
+        out["unusual"], out["verdict"] = [], None
+    return out
+
+
+def _build(conn, night_date: str, *, band: Optional[dict] = None,
+           coverage: Optional[dict] = None, coverage_sentence: Optional[str] = None,
+           dip: bool = True) -> dict:
     out = empty(night_date)
     eight = eight_by_night(conn, (date.fromisoformat(night_date) - timedelta(days=1)).isoformat()
                            ).get(night_date, [])
@@ -484,6 +506,8 @@ def build(conn, night_date: str, *, band: Optional[dict] = None,
                           "nadir_frac": round((nad[0] - sl_lo) / (sl_hi - sl_lo), 2)
                           if sl_hi > sl_lo else None, "source": hr_src})
     try:
+        if not dip:
+            raise LookupError
         from sleepctl.learning.morning import hr_dip_pct
         out["hr"]["dip_pct"] = hr_dip_pct(conn, date.fromisoformat(night_date) + timedelta(days=1))
     except Exception:
@@ -671,4 +695,157 @@ def latest_night(conn, today: Optional[date] = None) -> Optional[str]:
     return max(cands) if cands else None
 
 
-__all__ = ["build", "empty", "latest_night", "OUT_EPOCH_S"]
+# ------------------------------------------------------------------ verdict and unusual tiles
+#: The usual range is the median plus or minus this many robust spreads (like the biomarkers').
+RANGE_K = 2.0
+#: Fewest earlier nights a usual range needs.
+MIN_USUAL_N = 7
+#: tile key -> (night_metrics column, label, unit, favourable direction: +1 higher / -1 lower /
+#: 0 neither, the smallest spread worth believing). Tiles with no earlier record to compare to
+#: (in_bed, hr_dip, spo2_min, in_band) are never called unusual.
+TILES = {
+    "asleep": ("sleep_min", "Time asleep", "min", +1, 10.0),
+    "deep": ("deep_min", "Deep sleep", "min", +1, 8.0),
+    "rem": ("rem_min", "REM sleep", "min", +1, 8.0),
+    "light": ("light_min", "Light sleep", "min", 0, 10.0),
+    "awake": ("waso_min", "Time awake", "min", -1, 5.0),
+    "onset": ("onset_latency_min", "Time to fall asleep", "min", -1, 4.0),
+    "hr_nadir": ("hr_nadir", "Lowest heart rate", "bpm", -1, 1.0),
+    "hrv": ("hrv", "HRV", "ms", +1, 2.0),
+    "resp": ("resp_rate", "Breathing rate", "/min", 0, 0.3),
+    "bed_temp": ("bed_temp_f", "Bed temperature", "°F", 0, 0.5),
+    "room_temp": ("room_temp_f", "Room temperature", "°F", 0, 0.5),
+}
+
+
+def dur(minutes) -> str:
+    """"7 h 12 min", "45 min"."""
+    m = int(round(float(minutes)))
+    h, r = divmod(m, 60)
+    return f"{h} h {r:02d} min" if h else f"{r} min"
+
+
+def tile_text(unit: str, v: float) -> str:
+    if unit == "min":
+        return dur(v)
+    if unit == "bpm":
+        return f"{v:.0f} bpm"
+    if unit == "ms":
+        return f"{v:.0f} ms"
+    if unit == "°F":
+        return f"{v:.1f} °F"
+    return f"{v:.1f} {unit}".strip()
+
+
+def _tile_values(out: dict) -> Dict[str, Optional[float]]:
+    st = out.get("stages") or {}
+    awake = [w.get("min") for w in out.get("awakenings") or [] if w.get("min") is not None]
+    vals = {"asleep": out.get("asleep_min"), "deep": st.get("deep"), "rem": st.get("rem"),
+            "light": st.get("light"), "awake": round(sum(awake)) if out.get("awakenings") else None,
+            "onset": out.get("onset_latency_min"),
+            "hr_nadir": (out.get("hr") or {}).get("nadir"),
+            "hrv": (out.get("hrv") or {}).get("rmssd_night"),
+            "resp": (out.get("resp") or {}).get("rate"),
+            "bed_temp": (out.get("temps") or {}).get("bed_mean_f"),
+            "room_temp": (out.get("temps") or {}).get("room_mean_f")}
+    return {k: finite(v) for k, v in vals.items()}
+
+
+def judge(conn, out: dict, night_date: str) -> List[dict]:
+    """Each tile with a value, against the owner's own earlier nights (up to 90, never this
+    one, same source where the stores say which): ``{tile, metric, label, unit, better, value,
+    median, low, high, n, side ("low"/"high"/None), dev}``. ``dev`` is the distance from the
+    median in units of half the usual range, so above 1 is outside it. Tiles with fewer than
+    ``MIN_USUAL_N`` earlier values have no range (``median`` None, ``side`` None)."""
+    from sleepctl.learning import night_metrics as nm
+    vals = _tile_values(out)
+    d = date.fromisoformat(night_date)
+    try:
+        table = nm.table(conn, days=91, today=d + timedelta(days=1))
+    except Exception:
+        table = {}
+    this = table.get(night_date) or {}
+    res: List[dict] = []
+    for tile, (metric, label, unit, better, floor) in TILES.items():
+        v = vals.get(tile)
+        if v is None:
+            continue
+        src = (this.get("src") or {}).get(metric)
+        hist = [x[metric] for k, x in table.items()
+                if k < night_date and x.get(metric) is not None
+                and (src is None or (x.get("src") or {}).get(metric) == src)]
+        band = nm.robust_band(hist) if len(hist) >= MIN_USUAL_N else None
+        j = {"tile": tile, "metric": metric, "label": label, "unit": unit, "better": better,
+             "value": v, "median": None, "low": None, "high": None, "n": len(hist),
+             "side": None, "dev": None}
+        if band:
+            med = band["median"]
+            spread = max(band["spread"], 0.03 * abs(med), floor)
+            lo, hi = med - RANGE_K * spread, med + RANGE_K * spread
+            j.update(median=med, low=lo, high=hi, dev=abs(v - med) / (RANGE_K * spread),
+                     side="low" if v < lo else "high" if v > hi else None)
+        res.append(j)
+    return res
+
+
+_CAUSE_WORDS = {"cold": "when the bed ran cold", "hot": "when the bed ran hot",
+                "noise": "because of a noise", "bathroom": "for the bathroom"}
+_TIMES = {1: "once", 2: "twice"}
+
+
+def _times(n: int) -> str:
+    return _TIMES.get(n, f"{n} times")
+
+
+def verdict(out: dict, judged: List[dict]) -> Optional[dict]:
+    """One or two plain sentences about the night against the owner's own usual, and a tone
+    ("good" / "usual" / "poor" / "unknown"). No score."""
+    if not out.get("date") or (out.get("source") is None and out.get("asleep_min") is None):
+        return None
+    by = {j["tile"]: j for j in judged}
+    asleep = by.get("asleep")
+    tone = "unknown"
+    if out.get("asleep_min") is None:
+        first = "The bed has no sleep time for last night yet."
+    else:
+        first = f"{dur(out['asleep_min'])} asleep"
+        if asleep and asleep["median"] is not None:
+            z = (asleep["value"] - asleep["median"]) / ((asleep["high"] - asleep["median"])
+                                                       / RANGE_K)
+            if abs(z) < 0.5:
+                first += ", about your usual"
+                tone = "usual"
+            else:
+                size = "much" if abs(z) >= RANGE_K else "a little"
+                first += f", {size} {'more' if z > 0 else 'less'} than your usual"
+                tone = "good" if z >= 1 else "poor" if z <= -1 else "usual"
+            worse = [j for j in judged if j["side"] and j["tile"] in ("deep", "rem", "awake")
+                     and j["better"] * (1 if j["side"] == "high" else -1) < 0]
+            if tone == "usual" and len(worse) >= 2:
+                tone = "poor"
+        first += "."
+    sentences = [first]
+    wakes = out.get("awakenings")
+    if out.get("source") == "timeline" and wakes is not None:
+        n = len(wakes)
+        if n == 0:
+            sentences.append("No waking of a minute or more.")
+        else:
+            causes: Dict[str, int] = {}
+            for w in wakes:
+                if w.get("cause") in _CAUSE_WORDS:
+                    causes[w["cause"]] = causes.get(w["cause"], 0) + 1
+            txt = "Awake once" if n == 1 else f"Awake {_times(n)}"
+            if causes:
+                c, k = max(causes.items(), key=lambda kv: kv[1])
+                if k == n:
+                    txt += f", {'both times' if n == 2 else 'every time'} {_CAUSE_WORDS[c]}" \
+                        if n > 1 else f", {_CAUSE_WORDS[c]}"
+                else:
+                    txt += f", {_times(k)} {_CAUSE_WORDS[c]}"
+            sentences.append(txt + ".")
+    return {"text": " ".join(sentences), "tone": tone}
+
+
+__all__ = ["build", "empty", "latest_night", "judge", "verdict", "dur", "tile_text", "TILES",
+           "OUT_EPOCH_S"]

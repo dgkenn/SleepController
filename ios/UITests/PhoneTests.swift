@@ -276,12 +276,17 @@ final class PhoneFlowTests: CrawlTestCase {
         let flow = "Flow · Data tab with history"
         launch()
         tab("Data")
-        let sections: [(chip: String, rows: String?)] = [
-            ("lastNight", "night.row."), ("today", nil), ("trends", "data.trend."),
-            ("biomarkers", "data.biomarker."), ("drivers", nil), ("records", "data.record.")]
-        for (chip, rows) in sections {
+        // Summary is the section the tab opens on; Records sit at the bottom of Trends.
+        // `rows`: identifier prefixes that must show; `either`: one of these must show instead
+        // (the summary has a verdict, or says what is waiting; Trends has its Patterns grid).
+        let sections: [(chip: String, rows: [String], either: [String])] = [
+            ("summary", [], ["data.summary.verdict", "data.summary.waiting"]),
+            ("lastNight", ["night.row."], []), ("rhythms", [], ["data.rhythm.chart"]),
+            ("trends", ["data.trend.", "data.record."], ["data.patterns.grid"]),
+            ("biomarkers", ["data.biomarker."], []), ("drivers", [], [])]
+        for (chip, rows, either) in sections {
             let name = "data.section." + chip
-            if chip != "lastNight" {
+            if chip != "summary" {
                 _ = tapChip("data.tab." + chip, bar: "data.chips")
             }
             guard waitUntil(20, { self.exists(name) }) else {
@@ -293,7 +298,8 @@ final class PhoneFlowTests: CrawlTestCase {
             // loaded: a row shows, or (sections without rows) the spinner has gone
             _ = waitUntil(25) {
                 if errors.count > 0 || collecting.count > 0 { return true }
-                if let r = rows { return self.found().contains { $0.key.hasPrefix(r) } }
+                if !either.isEmpty { return either.contains { self.exists($0) } }
+                if let r = rows.first { return self.found().contains { $0.key.hasPrefix(r) } }
                 return self.app.activityIndicators.count == 0
             }
             Thread.sleep(forTimeInterval: 1.0)
@@ -301,18 +307,29 @@ final class PhoneFlowTests: CrawlTestCase {
             step(flow, "\(chip): no error", errors.count == 0, why)
             step(flow, "\(chip): not \"Collecting data\"", collecting.count == 0,
                  collecting.count > 0 ? collecting.firstMatch.label : "")
-            if let r = rows {
-                var seen = found().contains { $0.key.hasPrefix(r) }
+            if !either.isEmpty {
+                var seen = either.contains { self.exists($0) }
                 var n = 0
                 while !seen && n < 5 {
+                    scrollUp(); Thread.sleep(forTimeInterval: 0.4)
+                    seen = either.contains { self.exists($0) }
+                    n += 1
+                }
+                step(flow, "\(chip): shows \(either.joined(separator: " or "))", seen, seen ? "" : describeScreen())
+            }
+            for r in rows {
+                var seen = found().contains { $0.key.hasPrefix(r) }
+                var n = 0
+                // Trends is long: its records are at the bottom
+                while !seen && n < 12 {
                     scrollUp(); Thread.sleep(forTimeInterval: 0.4)
                     seen = found().contains { $0.key.hasPrefix(r) }
                     n += 1
                 }
-                step(flow, "\(chip): shows its rows", seen, seen ? "" : describeScreen())
+                step(flow, "\(chip): shows its rows (\(r))", seen, seen ? "" : describeScreen())
             }
             // back to the chips at the top for the next section
-            for _ in 0..<6 where !app.descendants(matching: .any)["data.chips"].isHittable {
+            for _ in 0..<14 where !app.descendants(matching: .any)["data.chips"].isHittable {
                 app.swipeDown()
             }
         }

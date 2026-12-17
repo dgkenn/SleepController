@@ -577,10 +577,17 @@ public struct LastNightReport: Decodable, Equatable, Sendable {
     public var coverage: NightCoverageMinutes?
     public var comparisons: JSONValue?
     public var notes: [String]?
+    /// The night in one sentence (the same object as /datacenter/summary's verdict).
+    public var verdict: SummaryVerdict?
+    /// Tile keys whose value is outside your usual range ("deep", "awake", "hr_dip", ...).
+    /// nil when the box doesn't send it (older box): the phone then decides from tones.
+    public var unusual: [String]?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DCAnyKey.self)
         date = c.dcText("date")
+        verdict = c.dc(SummaryVerdict.self, "verdict")
+        unusual = c.dcLines("unusual")
         inBed = c.dc(DCSpan.self, "in_bed")
         asleepMin = c.dcNumber("asleep_min")
         inBedMin = c.dcNumber("in_bed_min")
@@ -675,10 +682,13 @@ public struct TrendMetric: Decodable, Equatable, Sendable, Identifiable {
 
 public struct TrendsReport: Decodable, Equatable, Sendable {
     public var metrics: [TrendMetric]?
+    /// event marks for the window, oldest first (alcohol, late meal, workout ...)
+    public var events: [TrendEvent]?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DCAnyKey.self)
         metrics = c.dcList(TrendMetric.self, "metrics")
+        events = c.dcList(TrendEvent.self, "events")
     }
 }
 
@@ -694,9 +704,12 @@ public struct DriverFinding: Decodable, Equatable, Sendable {
     public var n: Int?
     public var sentence: String?
     public var strength: String?
+    /// the per-night outcome values the finding rests on, newest first
+    public var nights: [DriverNight]?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DCAnyKey.self)
+        nights = c.dcList(DriverNight.self, "nights")
         factor = c.dcText("factor")
         outcome = c.dcText("outcome")
         effect = c.dcNumber("effect")

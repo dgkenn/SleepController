@@ -183,7 +183,7 @@ ios/
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions (`run(name, confirm:)` marks each one sending / sent / applied / failed); the dial's batch and its state line; the selected tab; the hero + insight feed (cached for the next launch, 404 = hidden); night-mode return
-    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh; also a night's report + timeline by date (last 6 opened), your usual ranges, trend sparklines, the System read, the nights history
+    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh; also a night's report + timeline by date (last 6 opened), your usual ranges, trend sparklines, the System read, the nights history; also the summary, the rhythm profiles with their chart geometry, and the biomarker buckets (all worked out off the main actor)
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account); registers every notification category (the check-ins' too) and routes their buttons
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
@@ -223,18 +223,20 @@ ios/
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
     RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
     WorkRoomAir.swift         HomeKit work room -> POST /room/climate with room "work"; "open a window" notification from the box's reply
-    Views/DataCenterView.swift  Data tab (was Sleep): section chips Last night · Today · Trends · Biomarkers · What moves you · Records; top left System, top right Advanced (web dashboard)
+    Views/DataCenterView.swift  Data tab (was Sleep): section chips Summary · Last night · Rhythms · Trends · Biomarkers · What moves you (opens on Summary); top left System, top right Advanced (web dashboard)
     Views/MetricViews.swift   ONE VISUAL GRAMMAR, for every tab: MetricRow, MetricTile (+ MetricTileGrid), Sparkline; initialisers take plain values; colour only outside your range; wraps at large text; one VoiceOver element each
     Views/NightTimelineView.swift  the aligned night timeline: stages / heart rate / bed + set-to + comfort band / room / movement on one axis, marker strip, scrub (drag, tap or slider) with a readout of every value at that minute, marker list; lanes are Equatable (scrubbing redraws no chart)
     Views/SystemView.swift    Data > System: health verdict + checks, the Pod, controller + sensors, what has been learned, alerts, Nights (history -> a night's timeline), Advanced (web); `SystemView()` works in any NavigationStack
-    Views/DataCenterComponents.swift  Data tab pieces: range bar, banded chart (your range shaded), status tag, effect bar, "collecting data", loose cards
-    Views/DataLastNightSection.swift  Last night: NightReportContent (shared with NightDetailView): summary tiles against your ranges, the aligned timeline, awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
+    Views/DataCenterComponents.swift  Data tab pieces: range bar, banded chart (your range shaded), status tag, effect bar, DCLoadNote (loading / error / the summary's reason), DCWaitingCard(why:when:) and "collecting data" (both `data.collecting`), DCFreshnessLine (`data.freshness`), loose cards
+    Views/DataLastNightSection.swift  Last night: the verdict sentence + "Show all" (`data.lastNight.showAll`; only tiles that differ from your usual until pressed), NightReportContent (shared with NightDetailView): summary tiles against your ranges, the aligned timeline, awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
     Views/NightDetailView.swift  any night (nights list, Records, System > Nights, Home): the same content as Last night, by date; SleepWindowCard (CBT-I sleep window coach)
-    Views/DataTodaySection.swift  Today: readiness, plan, energy, movement, daylight, caffeine, last meal, stress, air (loosely typed cards)
-    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure as a MetricRow with its sparkline -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts
-    Views/DataBiomarkersSection.swift  Biomarkers by group (Heart, Heart & breathing, Rhythm, Daytime), each a MetricRow; MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
+    Views/DataSummarySection.swift  Summary (GET /datacenter/summary; the default section): verdict, notable items (`data.summary.notable.<n>`, each opens its section), "everything else is in range", what is waiting and why (`data.summary.waiting`), source freshness
+    Views/DataPatternsSection.swift  Trends > Patterns (each card loads on its own, drawn with a Canvas): the deviation grid (`data.patterns.grid`, rows `data.patterns.grid.row.<key>` open the measure), nights stacked on one clock (`data.patterns.nights`), this week against the last four (`data.patterns.weeks`); event marks under trend charts; the finding dot plot (`screen.driverDots`, opened by `data.driver.<n>`)
+    Views/DataRhythmsSection.swift  Rhythms (GET /datacenter/profiles?days=): signal chips (`data.rhythm.<key>`), 14/30/90 days (`data.rhythms.days.<d>`), the usual band + median + latest line + flagged hours drawn with a Canvas (`data.rhythm.chart`), the summary sentence
+    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure as a MetricRow with its sparkline -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts; Records at the bottom
+    Views/DataBiomarkersSection.swift  Biomarkers in buckets (outside your range: MetricRows; in range: compact rows; still waiting: folded, `data.biomarkers.waiting`, each with its reason); MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
     Views/DataDriversSection.swift  What moves you: findings with effect + 95% CI + n, still-collecting progress; disruptors + mood & alcohol
-    Views/DataRecordsSection.swift  Records: usual ranges (MetricRow, range only), best / hardest nights (open the night), streaks
+    Views/DataRecordsSection.swift  Records (the bottom of Trends): usual ranges (MetricRow, range only), best / hardest nights (open the night), streaks
     Views/ReportsView.swift   the old Sleep tab's cards, now inside Data: RecentNightsCharts, NightsListCard, WeeklyReviewCard, DisruptorsCard, TrendTiles (MetricTiles), NightRow
     Views/MonthlyReportView.swift  Data > Trends: the month in health (30-day trends, one focus, start its experiment)
     Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air

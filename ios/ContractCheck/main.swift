@@ -54,6 +54,17 @@ for d in [7, 30, 90, 365] {
 }
 _ = await check("Data · What moves you") { try await api.driversReport() }
 _ = await check("Data · Records") { try await api.recordsReport() }
+_ = await check("Data · Summary") { try await api.dataSummary() }
+for d in [14, 30, 90] {
+    _ = await check("Data · Rhythms \(d) days") { try await api.profiles(days: d) }
+}
+for d in [14, 30, 60] {
+    _ = await check("Data · Deviations \(d) days") { try await api.deviations(days: d) }
+}
+for d in [7, 14, 30] {
+    _ = await check("Data · Nights stacked \(d) days") { try await api.stackedNights(days: d) }
+}
+_ = await check("Data · This week") { try await api.weeks() }
 _ = await check("Data · System") { try await api.systemReport() }
 
 // Today tab and the reports

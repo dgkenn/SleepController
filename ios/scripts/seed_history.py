@@ -99,6 +99,13 @@ def seed(db_path: str, nights: int = 60) -> dict:
         insight.fill(conn, today, nights=nights, seed=7)
         # the readings the biomarkers use, for the last 30 nights (INSERT OR REPLACE: no clash)
         bio.populate(conn, today - timedelta(days=1), nights=min(30, nights), seed=7)
+        # The fake box seeds its own minute-by-minute night (fake_box._seed_timeline) the evening
+        # before and files it under yesterday. Left in, yesterday held two nights: the Data
+        # tab's verdict read "15 h 24 min asleep". The nights below replace it.
+        y = (today - timedelta(days=1)).isoformat()
+        conn.execute("DELETE FROM raw_samples WHERE night_date = ?", (y,))
+        conn.execute("DELETE FROM interventions WHERE night_date = ?", (y,))
+        conn.execute("DELETE FROM events WHERE code = 'awakening' AND ts < ?", (y + "T12:00:00",))
         for k in range(1, 11):
             _controller_night(conn, (today - timedelta(days=k)).isoformat(), seed=k)
         for k in range(nights + 1, nights + 6):

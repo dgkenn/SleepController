@@ -93,7 +93,7 @@ struct BedView: View {
         case .startExperiment(let key):
             Task { await model.startExperiment(key, mark: "hero.experiment") }
         case .tab(let t, let section):
-            if t == .data, let name = section, let sec = DataSection(rawValue: name) {
+            if t == .data, let name = section, let sec = DataSection.named(name) {
                 DataCenterStore.shared.section = sec
             }
             model.tab = t
