@@ -9,6 +9,8 @@ schema. ``Repository`` (from sleepctl) is used for all sleep-data reads.
 from __future__ import annotations
 
 import sqlite3
+import time
+from typing import Callable, Optional
 
 from sleepctl.storage import schema as engine_schema
 from sleepctl.storage.repository import Repository
@@ -331,6 +333,45 @@ def init_schema(path: str | None = None) -> None:
     conn = connect(path)
     conn.close()
     _schema_initialized = True
+
+
+# Indexes the reads need on the big tables, built once by ``ensure_read_indexes``. Not in the
+# DDL above: on a box with months of Apple Health data a build takes seconds and holds the write
+# lock, and the API and the daemon both run that DDL at start.
+#
+# apple_health is keyed (ts, metric), so a read of ONE metric over a span walked every metric
+# in it: the real box gets about 36,000 rows a day (heart rate every few seconds, walking
+# metrics), and with 180 days of that the Data tab's Summary took 18 s, Nights compared 38 s and
+# Records 28 s, past the app's 20 s limit: the tab showed its loading bar and nothing else
+# (2026-12-17). With (metric, ts) the slowest Data-tab read took 2 s.
+READ_INDEXES: list[tuple[str, str]] = [
+    ("idx_apple_health_metric_ts",
+     "CREATE INDEX IF NOT EXISTS idx_apple_health_metric_ts ON apple_health(metric, ts)"),
+]
+
+
+def ensure_read_indexes(path: str | None = None,
+                        log: Optional[Callable[[str], None]] = None) -> list[str]:
+    """Build the missing ``READ_INDEXES``; returns the names built. Instant once they exist.
+    Its own connection, which waits up to 2 min for the write lock."""
+    conn = sqlite3.connect(path or settings.db_path, timeout=120)
+    try:
+        have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        built = []
+        for name, sql in READ_INDEXES:
+            table = sql.split(" ON ", 1)[1].split("(", 1)[0].strip()
+            if name in have or table not in tables:
+                continue
+            t0 = time.time()
+            conn.execute(sql)
+            conn.commit()
+            built.append(name)
+            if log:
+                log(f"index {name} built in {time.time() - t0:.1f} s")
+        return built
+    finally:
+        conn.close()
 
 
 def get_repo() -> Repository:

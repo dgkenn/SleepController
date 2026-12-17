@@ -16,6 +16,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.config import settings
 from app.db import get_repo
 from app.request_safety import SafeJSONResponse, StrictJSONRoute
 from app.security import AuthDep
@@ -41,10 +42,6 @@ def _repo():
         repo.close()
 
 
-def _open_conn():
-    return get_repo().conn
-
-
 @router.get("/biomarkers")
 def biomarkers(recompute: bool = False, repo=Depends(_repo), user: str = AuthDep):
     from sleepctl.biomarkers import engine
@@ -52,7 +49,7 @@ def biomarkers(recompute: bool = False, repo=Depends(_repo), user: str = AuthDep
         engine.run(repo.conn, budget_s=SYNC_BUDGET_S)
         started = False
     else:
-        started = engine.refresh_in_background(_open_conn, log=log.info, max_age_h=REFRESH_AFTER_H)
+        started = engine.refresh_in_child(settings.db_path, max_age_h=REFRESH_AFTER_H)
     out = engine.summary(repo.conn)
     out["refreshing"] = bool(started)
     return out

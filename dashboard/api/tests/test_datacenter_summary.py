@@ -18,15 +18,15 @@ TILE_KEYS = {"asleep", "deep", "rem", "light", "awake", "in_bed", "onset", "hr_n
 
 @pytest.fixture()
 def no_background_run(monkeypatch):
-    """The endpoint starts the biomarker run on its own thread; here it only records the call
+    """The endpoint starts the biomarker run in its own process; here it only records the call
     (a real one would still be writing to the shared test DB while the next test runs)."""
     from sleepctl.biomarkers import engine
     calls = []
 
-    def fake(open_conn, log=None, budget_s=900.0, force=False, max_age_h=26.0):
-        calls.append({"max_age_h": max_age_h, "force": force})
+    def fake(db_path, budget_s=900.0, max_age_h=26.0):
+        calls.append({"max_age_h": max_age_h, "force": False})
         return True
-    monkeypatch.setattr(engine, "refresh_in_background", fake)
+    monkeypatch.setattr(engine, "refresh_in_child", fake)
     return calls
 
 

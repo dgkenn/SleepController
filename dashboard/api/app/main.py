@@ -96,6 +96,16 @@ def _startup() -> None:
             print(f"sensor archive restore skipped: {exc}", flush=True)
     import threading as _th
     _th.Thread(target=_restore_archives, name="archive-restore", daemon=True).start()
+
+    # The big tables' read indexes (app/db.py READ_INDEXES): the first build takes seconds on a
+    # box with months of Apple Health data, so off the startup path, like the restore above.
+    def _read_indexes():
+        try:
+            from app.db import ensure_read_indexes
+            ensure_read_indexes(log=lambda m: print(m, flush=True))
+        except Exception as exc:
+            print(f"read indexes skipped: {exc}", flush=True)
+    _th.Thread(target=_read_indexes, name="read-indexes", daemon=True).start()
     # The HDS watch app's own port (3476), so "192.168.1.163" alone works in the watch app too.
     try:
         from app import hds_port
