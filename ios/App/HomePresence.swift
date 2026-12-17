@@ -20,8 +20,14 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
         manager.delegate = self
     }
 
-    /// Call at launch: re-attaches the delegate so region events reach us.
-    func activate() { _ = manager }
+    /// Call at launch: re-attaches the delegate so region events reach us, and asks iOS
+    /// whether we are inside home now (the app's address choice follows it: Store.atHome).
+    func activate() {
+        for r in manager.monitoredRegions where r.identifier == regionID {
+            manager.requestState(for: r)
+        }
+        if !isSet { Store.shared.atHome = nil }
+    }
 
     /// "This is home": ask for Always, then put a 150 m geofence here.
     func setHomeHere() {
@@ -40,6 +46,7 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
         for r in manager.monitoredRegions where r.identifier == regionID {
             manager.stopMonitoring(for: r)
         }
+        Store.shared.atHome = nil
     }
 
     // MARK: delegate
@@ -73,7 +80,20 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
         if region.identifier == regionID { report(atHome: false) }
     }
 
+    /// The answer to `requestState` at launch: kept for the address choice, not sent to the box
+    /// (entering and leaving are).
+    func locationManager(_ m: CLLocationManager, didDetermineState state: CLRegionState,
+                         for region: CLRegion) {
+        guard region.identifier == regionID else { return }
+        switch state {
+        case .inside: Store.shared.atHome = true
+        case .outside: Store.shared.atHome = false
+        default: break
+        }
+    }
+
     private func report(atHome: Bool) {
+        Store.shared.atHome = atHome
         Task { try? await APIClient.shared.presence(atHome: atHome, source: "phone") }
     }
 }

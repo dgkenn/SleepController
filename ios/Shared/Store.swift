@@ -66,6 +66,15 @@ public final class Store: @unchecked Sendable {
         }
     }
 
+    /// Home or away, from the "This is home" geofence (HomePresence); nil when no home is set
+    /// or it is not known yet. Picks which address the app tries (APIClient.order).
+    public var atHome: Bool? {
+        get { defaults.object(forKey: "atHome") as? Bool }
+        set {
+            if let v = newValue { defaults.set(v, forKey: "atHome") } else { defaults.removeObject(forKey: "atHome") }
+        }
+    }
+
     /// The address that answered last (tried first next time).
     public var lastGoodURL: String? {
         get { defaults.string(forKey: "lastGoodURL") }
