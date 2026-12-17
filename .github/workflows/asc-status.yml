@@ -1,0 +1,27 @@
+name: TestFlight status
+
+# Asks App Store Connect what became of the last uploads (processing, TestFlight state, tester
+# groups). Runs on a pushed commit whose message contains [asc], or "Run workflow" on GitHub.
+# Linux runner, a few seconds; prints states and counts only (this repository is public).
+on:
+  push:
+    branches: [claude/glitch-test, claude/confident-gates-rg7af0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[asc]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      BUNDLE_ID: com.dgkenn.homebase
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet "pyjwt[crypto]"
+      - run: python3 ios/scripts/asc_status.py
