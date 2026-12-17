@@ -52,3 +52,41 @@ def test_an_event_with_no_decision_log_around_it_is_left_as_recorded(tmp_path):
     repo.conn.commit()
     rows = repo.maneuver_records("deepen")
     assert rows[0]["applied"] == 1 and rows[0]["delivered"] is None
+
+
+# --- the learner: an actuated event nobody can verify is not evidence (2026-12-16) -----------
+def _rows(n, **kw):
+    return [dict(kw) for _ in range(n)]
+
+
+def test_unverifiable_actuated_events_cannot_disable_the_maneuver():
+    """The box on 2026-12-16: 26 actuated events with no decision log around them (85% followed
+    by an awakening), 50 that provably never moved the bed, none that did. That is no evidence
+    that cooling wakes this sleeper, so the policy must still be learning, not DISABLED."""
+    from sleepctl.learning.deepening import learn_deepening, next_steer_mode
+    recs = (_rows(22, applied=1, delivered=None, deepened=1, caused_wake=1)
+            + _rows(4, applied=1, delivered=None, deepened=1, caused_wake=0)
+            + _rows(50, applied=0, delivered=False, deepened=0, caused_wake=0)
+            + _rows(78, applied=0, delivered=None, deepened=1, caused_wake=1))
+    pol = learn_deepening(recs)
+    assert pol.enabled is True and pol.is_personalized is False
+    assert pol.n_act == 0 and pol.n_ctrl == 128 and pol.n_unverified == 26
+    assert "DISABLED" not in pol.rationale and "left out" in pol.rationale
+    assert pol.to_dict()["n_unverified"] == 26
+    assert next_steer_mode(pol, 1) == "act"
+
+
+def test_verified_actuated_events_that_wake_still_disable_it():
+    from sleepctl.learning.deepening import learn_deepening
+    recs = (_rows(8, applied=1, delivered=True, deepened=1, caused_wake=1)
+            + _rows(8, applied=0, delivered=None, deepened=0, caused_wake=0))
+    pol = learn_deepening(recs)
+    assert pol.enabled is False and "DISABLED" in pol.rationale and pol.n_unverified == 0
+
+
+def test_records_without_a_delivered_key_count_as_recorded():
+    from sleepctl.learning.deepening import learn_deepening
+    recs = (_rows(8, applied=1, deepened=1, caused_wake=0)
+            + _rows(8, applied=0, deepened=0, caused_wake=0))
+    pol = learn_deepening(recs)
+    assert pol.n_act == 8 and pol.enabled is True and pol.is_personalized is True

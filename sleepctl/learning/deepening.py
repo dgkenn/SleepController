@@ -48,6 +48,9 @@ class DeepeningPolicy:
     mode: Optional[str]
     is_personalized: bool         # we have enough data to have actually judged it
     rationale: str
+    #: actuated events left out because nothing shows whether the bed moved (see
+    #: ``learn_maneuver_response``)
+    n_unverified: int = 0
 
     def to_dict(self) -> dict:
         def r(x):
@@ -58,7 +61,7 @@ class DeepeningPolicy:
                 "wake_rate_act": r(self.wake_rate_act), "n_act": self.n_act,
                 "n_ctrl": self.n_ctrl, "confidence": round(self.confidence, 2),
                 "mode": self.mode, "is_personalized": self.is_personalized,
-                "rationale": self.rationale}
+                "rationale": self.rationale, "n_unverified": self.n_unverified}
 
 
 def _rate(rows, key) -> Optional[float]:
@@ -81,7 +84,21 @@ def learn_maneuver_response(records: List[dict], maneuver: str = "deepen",
     Compares the ACTUATED arm to the SHADOW/CONTROL arm to get a confound-free causal estimate of
     (a) the lift toward the target stage and (b) any extra awakenings. ``enabled`` starts True
     (evidence prior) and only flips False once YOUR randomized data shows the maneuver wakes you or
-    doesn't beat the natural base rate. Per night-MODE when there's enough data."""
+    doesn't beat the natural base rate. Per night-MODE when there's enough data.
+
+    An actuated event whose delivery CANNOT be checked (``delivered`` is None: no decision log
+    around it, so nothing shows whether the water moved) is evidence about nothing and is left
+    out of both arms. On 2026-12-16 the policy read "DISABLED -- deepening raised your
+    awakening rate (85% vs 41%)" from 26 such events, while every one of the 50 events that
+    could be checked had NOT moved the bed and none had: a harm verdict on a maneuver that was
+    never shown to have happened, which would have kept steering off even with the trust gate
+    open. Rows without a ``delivered`` key (hand-built records) count as recorded."""
+    unverified = [r for r in records
+                  if r.get("applied") == 1 and r.get("delivered", True) is None]
+    if unverified:
+        records = [r for r in records
+                   if not (r.get("applied") == 1 and r.get("delivered", True) is None)]
+    n_unverified = len(unverified)
     verb = {"deepen": "deepening", "rem_warm": "lightening (REM)"}.get(maneuver, maneuver)
     target = {"deepen": "deep", "rem_warm": "REM"}.get(maneuver, "the target stage")
     usable = _filter_mode([r for r in records if r.get("applied") in (0, 1)],
@@ -103,7 +120,9 @@ def learn_maneuver_response(records: List[dict], maneuver: str = "deepen",
         return DeepeningPolicy(
             True, lift, wake_lift, d_act, d_ctrl, w_act, n_act, n_ctrl, 0.0, mode, False,
             f"learning — {n_act}/{_MIN_ACT} actuated + {n_ctrl}/{_MIN_CTRL} control nights "
-            f"before judging whether {verb} actually works for you")
+            f"before judging whether {verb} actually works for you"
+            + (f" ({n_unverified} older actuated event(s) left out: nothing shows the bed moved)"
+               if n_unverified else ""), n_unverified)
 
     confidence = max(0.0, min(1.0, (n_act + n_ctrl - (_MIN_ACT + _MIN_CTRL)) / 16.0))
 
@@ -115,20 +134,21 @@ def learn_maneuver_response(records: List[dict], maneuver: str = "deepen",
         return DeepeningPolicy(
             False, lift, wake_lift, d_act, d_ctrl, w_act, n_act, n_ctrl, confidence, mode, True,
             f"DISABLED — {verb} raised your awakening rate "
-            f"({w_act:.0%} vs {w_ctrl:.0%} control, +{wake_lift:.0%}); won't do that again")
+            f"({w_act:.0%} vs {w_ctrl:.0%} control, +{wake_lift:.0%}); won't do that again",
+            n_unverified)
 
     # Do-no-harm #2: if it doesn't beat the natural base rate, STOP churning the bed for nothing.
     if lift is not None and lift < _MIN_USEFUL_LIFT:
         return DeepeningPolicy(
             False, lift, wake_lift, d_act, d_ctrl, w_act, n_act, n_ctrl, confidence, mode, True,
             f"DISABLED — {verb} doesn't beat your natural {target} rate "
-            f"({d_act:.0%} vs {d_ctrl:.0%} control); holding instead of churning")
+            f"({d_act:.0%} vs {d_ctrl:.0%} control); holding instead of churning", n_unverified)
 
     # It works for you: keep actuating.
     return DeepeningPolicy(
         True, lift, wake_lift, d_act, d_ctrl, w_act, n_act, n_ctrl, confidence, mode, True,
         f"{verb} works for you — reaches {target} {d_act:.0%} of the time vs {d_ctrl:.0%} "
-        f"without it (+{lift:.0%}), and doesn't wake you")
+        f"without it (+{lift:.0%}), and doesn't wake you", n_unverified)
 
 
 def learn_deepening(records: List[dict], mode: Optional[str] = None) -> DeepeningPolicy:

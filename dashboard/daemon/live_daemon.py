@@ -925,6 +925,21 @@ class LiveDashboardDaemon:
             self._trust_logged = True
             self._log(f"staging trust gate {'OPEN' if ctrl.labels_trusted else 'closed'}: "
                       f"{gate.get('reason')}")
+        # ...and whether the Pod's late label still overrides the live estimator (measured
+        # head to head each morning; learning.live_sources). Unchanged on any error.
+        try:
+            from sleepctl.learning.live_sources import demote_pod_label
+            pol = demote_pod_label(self.repo.conn)
+            was = bool(getattr(ctrl, "pod_label_demoted", False))
+            ctrl.pod_label_demoted = bool(pol.get("demote"))
+            ctrl.pod_label_reason = pol.get("reason")
+            if was != ctrl.pod_label_demoted or getattr(self, "_pod_order_logged", None) is None:
+                self._pod_order_logged = True
+                self._log("live stage order: "
+                          + ("the estimator leads" if ctrl.pod_label_demoted
+                             else "the Pod's label leads") + f" -- {pol.get('reason')}")
+        except Exception as exc:
+            self._skip("live stage order", exc)
 
     def _apply_night_type(self, hint: str) -> None:
         try:
