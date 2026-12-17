@@ -47,7 +47,25 @@ if let n = night {
     _ = await check("Data · A past night (\(n))") { try await api.lastNightReport(date: n) }
     _ = await check("Data · Night samples (\(n))") { try await api.nightSamples(date: n) }
 }
-_ = await check("Data · Night timeline") { try await api.nightTimeline() }
+struct Empty: Error, CustomStringConvertible { let description: String }
+// last night's timeline must have something in every lane (the same checks as the app's own
+// BoxDataFlowTests, which only runs on a simulator)
+_ = await check("Data · Night timeline") { () -> String in
+    let r = try await api.nightTimeline()
+    guard let t = NightTimelineMath.prepare(r) else { throw Empty(description: "last night has no timeline") }
+    var missing: [String] = []
+    if !t.hasStages { missing.append("stages") }
+    if t.hr.isEmpty { missing.append("heart rate") }
+    if t.bed.isEmpty { missing.append("bed surface") }
+    if t.target.isEmpty { missing.append("what the bed was set to") }
+    if t.movement.isEmpty { missing.append("movement") }
+    if !t.markers.contains(where: { $0.kind == .awakening }) { missing.append("the awakening") }
+    if !t.markers.contains(where: { $0.kind == .bed }) { missing.append("what the bed did") }
+    if !missing.isEmpty {
+        throw Empty(description: "night \(r.date ?? "?"): nothing in " + missing.joined(separator: ", "))
+    }
+    return "\(t.count) min"
+}
 _ = await check("Data · Today") { try await api.todayReport() }
 for d in [7, 30, 90, 365] {
     _ = await check("Data · Trends \(d) days") { try await api.trendsReport(days: d) }

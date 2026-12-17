@@ -64,6 +64,14 @@ def run_daemon(dirpath: str) -> None:
         def now(self) -> datetime:
             return datetime.now()
 
+        async def fetch_night_summary(self, date: str):
+            # Like the real Pod's adapter: no summary of its own. The script's summary carries
+            # the script's own start (2026-06-23 23:00), and "I'm awake" filed it as last
+            # night's bedtime and wake time: the night's timeline then covered June and came
+            # back with nothing in it (BoxDataFlowTests, 2026-12-17).
+            from sleepctl.models import NightSummary
+            return NightSummary(date=date)
+
         def read_frame(self):
             # the scripted night never runs out: an exhausted script reports an empty bed,
             # which ended every night the tests started (the alarm buttons vanished)

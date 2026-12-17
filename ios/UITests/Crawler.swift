@@ -293,8 +293,31 @@ class CrawlTestCase: XCTestCase {
     @discardableResult
     func tapScrolling(_ key: String) -> Bool {
         waitQuiet()
+        guard scrollTo(key) != nil else { return false }
+        // The scroll brought new cards on screen and they fill in as their reads arrive: with
+        // weeks of history the Today tab kept growing for seconds, and the row moved a row
+        // down between the look and the tap ("Your experiments" opened Travel, 2026-12-17).
+        waitQuiet(1.5, timeout: 12)
         guard let f = scrollTo(key) else { return false }
-        tap(settled(f))
+        tapNow(settled(f))
+        return true
+    }
+
+    /// Taps a button where it is at the moment of the tap (looked up by XCUITest as it taps),
+    /// not at a place taken from an earlier snapshot. False if it is no longer on screen.
+    @discardableResult
+    func tapNow(_ f: Found) -> Bool {
+        #if os(iOS)
+        if f.type == .button {
+            let e = app.buttons[f.key].firstMatch
+            if !e.exists { return false }
+            if e.isHittable {
+                e.tap()
+                return true
+            }
+        }
+        #endif
+        tap(f)
         return true
     }
 
@@ -377,7 +400,11 @@ class CrawlTestCase: XCTestCase {
                     if miss.hasPrefix("no ") { notes.append(describeScreen()) }
                 }
             }
-            if let o = i.opens, !waitUntil(6, { exists(o) }) { ok = false; notes.append("did not open \(o)") }
+            if let o = i.opens, !waitUntil(6, { exists(o) }) {
+                ok = false
+                notes.append("did not open \(o)")
+                notes.append(describeScreen())
+            }
             if i.leavesApp && app.state == .runningForeground { notes.append("stayed in the app") }
         }
         let reqs = box.requests(since: req0)
@@ -415,7 +442,17 @@ class CrawlTestCase: XCTestCase {
         let f = settled(seen)
         let intent = Catalog.intent(f.key, in: table)
         let req0 = box.requestMark, cmd0 = box.commandMark
-        tap(f)
+        if intent?.opens != nil {
+            // The Bed tab's main button changes as the morning's reads arrive (check-in, then
+            // last night, then today's plan). A tap at the old button's place pressed its
+            // replacement: "hero.lastNight did not open screen.nightDetail" (2026-12-17).
+            if !tapNow(f) {
+                record(screen, f.key, intent, "SKIP", "gone before it could be pressed (the screen refreshed)")
+                return true
+            }
+        } else {
+            tap(f)
+        }
         #if os(iOS)
         if intent?.dialog == true {
             let sheet = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
@@ -561,8 +598,15 @@ class CrawlTestCase: XCTestCase {
             if waitUntil(5, here) {
                 record(screen, "(screen)", nil, "FAIL", "a system alert covered the screen at launch")
             } else {
-                record(screen, "(screen)", nil, "FAIL", "the screen didn't open; " + describeScreen())
-                return
+                // once more from the start: a tap that landed on a neighbour is the test's
+                // miss, not the app's. A screen that still does not open is a failure.
+                let first = describeScreen()
+                open()
+                if !waitUntil(20, here) {
+                    record(screen, "(screen)", nil, "FAIL", "the screen didn't open; " + describeScreen())
+                    return
+                }
+                record(screen, "(opened on the second try)", nil, "SKIP", "first try: " + first)
             }
         }
         var done = Set<String>()
