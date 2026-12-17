@@ -255,11 +255,27 @@ class CrawlTestCase: XCTestCase {
     func tapChip(_ key: String, bar: String) -> Bool {
         let chip = app.buttons[key]
         guard chip.waitForExistence(timeout: 15) else { return false }
+        #if !os(iOS)
         let strip = app.scrollViews[bar]
         for _ in 0..<5 where !chip.isHittable {
             if strip.exists { strip.swipeLeft() } else { break }
             Thread.sleep(forTimeInterval: 0.4)
         }
+        #endif
+        #if os(iOS)
+        // `swipeLeft()` on the strip did not move it (five swipes, "Biomarkers" still off the
+        // right edge, 2026-12-17): drag along the row of chips itself, as a finger would.
+        let y: CGFloat = chip.frame.midY
+        let w: CGFloat = app.frame.width
+        for _ in 0..<5 where !chip.isHittable && y > 0 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: w * 0.85, dy: y))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: w * 0.25, dy: y))
+            from.press(forDuration: 0.05, thenDragTo: to)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        #endif
         guard chip.isHittable else { return false }
         chip.tap()
         return true
@@ -449,6 +465,13 @@ class CrawlTestCase: XCTestCase {
             if !tapNow(f) {
                 record(screen, f.key, intent, "SKIP", "gone before it could be pressed (the screen refreshed)")
                 return true
+            }
+            // Nothing opened and the button is still there (so the tap went nowhere, not to
+            // another screen): press it at its place, as before. "system.advanced" did not
+            // answer the tap by name (2026-12-17).
+            if let o = intent?.opens, !waitUntil(3, { exists(o) }),
+               let again = found().first(where: { $0.key == f.key && $0.type == f.type }) {
+                tap(again)
             }
         } else {
             tap(f)

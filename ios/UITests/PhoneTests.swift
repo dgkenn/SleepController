@@ -201,6 +201,8 @@ final class PhoneScreensTests: CrawlTestCase {
     func testNightTimeline() {
         crawl("Data · a night's timeline", open: { [unowned self] in
             launch(); tab("Data")
+            // the tab opens on Summary; the recent nights are in Last night
+            tapChip("data.tab.lastNight", bar: "data.chips")
             self.waitQuiet()
             if let row = self.firstNightRow() { self.tap(self.settled(row)) }
         }, here: { [unowned self] in self.exists("screen.nightDetail") })
@@ -320,8 +322,9 @@ final class PhoneFlowTests: CrawlTestCase {
             for r in rows {
                 var seen = found().contains { $0.key.hasPrefix(r) }
                 var n = 0
-                // Trends is long: its records are at the bottom
-                while !seen && n < 12 {
+                // Trends is long (patterns, every measure, the week, the month, the nights'
+                // charts): its records are at the very bottom
+                while !seen && n < 40 {
                     scrollUp(); Thread.sleep(forTimeInterval: 0.4)
                     seen = found().contains { $0.key.hasPrefix(r) }
                     n += 1
