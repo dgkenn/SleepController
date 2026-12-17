@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 // A night on ONE time axis: stages, heart rate, the bed's surface with what it was set to and
@@ -202,24 +201,14 @@ struct TimelineStageLane: View, Equatable {
 
     var body: some View {
         let _ = PerfProbe.render("TimelineStageLane")
-        let lanes: [String] = [Stage.awake.label, Stage.rem.label, Stage.light.label, Stage.deep.label]
+        let bars: [LanePlotBar] = LanePlot.stageBars(segments, start: start, end: end)
+        let ticks: [Double] = LanePlot.hourTicks(start: start, end: end)
         VStack(alignment: .leading, spacing: 3) {
             TimelineLaneTitle(title: "Stages", detail: "awake on top · deep at the bottom")
-            Chart(segments) { (s: StageSegment) in
-                RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
-                              y: .value("Stage", s.stage.label))
-                    .foregroundStyle(HypnogramCard.color(s.stage))
-                    .cornerRadius(2)
+            Canvas { (ctx: inout GraphicsContext, size: CGSize) in
+                LaneDraw.grid(ctx, ticks: ticks, size: size)
+                LaneDraw.stages(ctx, bars: bars, size: size)
             }
-            .chartYScale(domain: lanes)
-            .chartXScale(domain: start...end)
-            .chartXAxis {
-                AxisMarks(values: .stride(by: .hour)) { _ in
-                    AxisGridLine()
-                }
-            }
-            .chartYAxis(.hidden)
-            .chartLegend(.hidden)
             .frame(height: 96)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Sleep stages")
@@ -245,43 +234,31 @@ struct TimelineLineLane: View, Equatable {
 
     var body: some View {
         let _ = PerfProbe.render("TimelineLineLane")
-        let lo: Double? = bandLow
-        let hi: Double? = bandHigh
-        let from: Date = start
-        let to: Date = end
+        let values: [Double] = points.map(\.value) + dashed.map(\.value)
+        let dom: (lo: Double, hi: Double) = LanePlot.domain(values, bandLow: bandLow, bandHigh: bandHigh)
+        let solid: [[LanePlotPoint]] = LanePlot.lines(points, start: start, end: end,
+                                                      lo: dom.lo, hi: dom.hi)
+        let set: [[LanePlotPoint]] = LanePlot.lines(dashed, start: start, end: end,
+                                                    lo: dom.lo, hi: dom.hi, step: true)
+        let ticks: [Double] = LanePlot.hourTicks(start: start, end: end)
+        var band: (Double, Double)? = nil
+        if let a = bandLow, let b = bandHigh {
+            band = (LanePlot.y(a, lo: dom.lo, hi: dom.hi), LanePlot.y(b, lo: dom.lo, hi: dom.hi))
+        }
+        let shaded: (Double, Double)? = band
         let tint: Color = color
-        VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 3) {
             TimelineLaneTitle(title: title, detail: detail)
-            Chart {
-                if let a = lo, let b = hi {
-                    RectangleMark(xStart: .value("From", from), xEnd: .value("To", to),
-                                  yStart: .value("Low", a), yEnd: .value("High", b))
-                        .foregroundStyle(Theme.cool.opacity(0.13))
+            Canvas { (ctx: inout GraphicsContext, size: CGSize) in
+                if let s = shaded {
+                    LaneDraw.band(ctx, low: s.0, high: s.1, size: size, color: Theme.cool.opacity(0.13))
                 }
-                ForEach(dashed) { (p: TimelinePoint) in
-                    LineMark(x: .value("Time", p.t), y: .value("Set to", p.value),
-                             series: .value("Run", "set \(p.run)"))
-                        .foregroundStyle(Theme.moon)
-                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                        .interpolationMethod(.stepEnd)
-                }
-                ForEach(points) { (p: TimelinePoint) in
-                    LineMark(x: .value("Time", p.t), y: .value("Value", p.value),
-                             series: .value("Run", "value \(p.run)"))
-                        .foregroundStyle(tint)
-                        .lineStyle(StrokeStyle(lineWidth: 1.6))
-                        .interpolationMethod(.monotone)
-                }
+                LaneDraw.grid(ctx, ticks: ticks, size: size)
+                LaneDraw.lines(ctx, runs: set, size: size, color: Theme.moon,
+                               style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                LaneDraw.lines(ctx, runs: solid, size: size, color: tint,
+                               style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
             }
-            .chartYScale(domain: .automatic(includesZero: false))
-            .chartXScale(domain: from...to)
-            .chartXAxis {
-                AxisMarks(values: .stride(by: .hour)) { _ in
-                    AxisGridLine()
-                }
-            }
-            .chartYAxis(.hidden)
-            .chartLegend(.hidden)
             .frame(height: height)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
@@ -299,22 +276,20 @@ struct TimelineMovementLane: View, Equatable {
 
     var body: some View {
         let _ = PerfProbe.render("TimelineMovementLane")
+        let bars: [LanePlotPoint] = LanePlot.bars(points, start: start, end: end)
+        let ticks: [Double] = LanePlot.hourTicks(start: start, end: end)
         VStack(alignment: .leading, spacing: 3) {
             TimelineLaneTitle(title: "Movement", detail: "taller: more movement")
-            Chart(points) { (p: TimelinePoint) in
-                RuleMark(x: .value("Time", p.t), yStart: .value("None", 0.0),
-                         yEnd: .value("Movement", p.value))
-                    .foregroundStyle(Theme.mid.opacity(0.85))
-                    .lineStyle(StrokeStyle(lineWidth: 1))
-            }
-            .chartXScale(domain: start...end)
-            .chartXAxis {
-                AxisMarks(values: .stride(by: .hour)) { _ in
-                    AxisGridLine()
+            Canvas { (ctx: inout GraphicsContext, size: CGSize) in
+                LaneDraw.grid(ctx, ticks: ticks, size: size)
+                var path = Path()
+                for b in bars {
+                    let x: CGFloat = CGFloat(b.x) * size.width
+                    path.move(to: CGPoint(x: x, y: size.height))
+                    path.addLine(to: CGPoint(x: x, y: size.height * CGFloat(1 - b.y)))
                 }
+                ctx.stroke(path, with: .color(Theme.mid.opacity(0.85)), lineWidth: 1)
             }
-            .chartYAxis(.hidden)
-            .chartLegend(.hidden)
             .frame(height: 50)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Movement")

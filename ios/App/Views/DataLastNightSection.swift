@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 /// Data tab, Last night (GET /datacenter/last-night): the summary against your usual ranges,
@@ -155,15 +154,10 @@ struct LastNightSummaryCard: View {
     }
 }
 
-/// The night's stages over time (Swift Charts: one rectangle per stretch of one stage).
+/// The night's stages over time: one rectangle per stretch of one stage (drawn by LaneDraw).
 struct HypnogramCard: View {
     let report: LastNightReport
     let segments: [StageSegment]
-
-    private var lanes: [String] {
-        let order: [Stage] = [.awake, .rem, .light, .deep]
-        return order.map { (s: Stage) -> String in s.label }
-    }
 
     var body: some View {
         let _ = PerfProbe.render("HypnogramCard")
@@ -173,23 +167,12 @@ struct HypnogramCard: View {
             if segments.isEmpty {
                 Text("No stage timeline for this night.").font(.footnote).foregroundStyle(.secondary)
             } else {
-                Chart(segments) { (s: StageSegment) in
-                    RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
-                                  y: .value("Stage", s.stage.label))
-                        .foregroundStyle(HypnogramCard.color(s.stage))
-                        .cornerRadius(2)
-                }
-                .chartYScale(domain: lanes)
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .hour)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.hour())
-                    }
-                }
-                .frame(height: 170)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Sleep stages")
-                .accessibilityValue(NightTimelineMath.stageSummary(segments))
+                HypnogramPlot(segments: segments)
+                    .equatable()
+                    .frame(height: 170)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Sleep stages")
+                    .accessibilityValue(NightTimelineMath.stageSummary(segments))
             }
             HStack(spacing: 10) {
                 stageTotal(.deep, st?.deep)
@@ -215,6 +198,36 @@ struct HypnogramCard: View {
         case .rem: return Theme.cool
         case .light: return Theme.mid.opacity(0.7)
         case .deep: return Color(red: 0.30, green: 0.30, blue: 0.85)
+        }
+    }
+}
+
+/// The hypnogram's drawing: four rows with hour lines, and the hours underneath.
+struct HypnogramPlot: View, Equatable {
+    let segments: [StageSegment]
+
+    var body: some View {
+        let from: Date = segments.map(\.start).min() ?? Date()
+        let to: Date = segments.map(\.end).max() ?? from
+        let bars: [LanePlotBar] = LanePlot.stageBars(segments, start: from, end: to)
+        let ticks: [Double] = LanePlot.hourTicks(start: from, end: to)
+        let rows: [Stage] = [.awake, .rem, .light, .deep]
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows, id: \.self) { (s: Stage) in
+                    Text(s.label).font(.caption2).foregroundStyle(.secondary)
+                        .frame(maxHeight: .infinity)
+                }
+                Color.clear.frame(height: 16)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 2) {
+                Canvas { (ctx: inout GraphicsContext, size: CGSize) in
+                    LaneDraw.grid(ctx, ticks: ticks, size: size)
+                    LaneDraw.stages(ctx, bars: bars, size: size)
+                }
+                LaneHourLabels(start: from, end: to)
+            }
         }
     }
 }
