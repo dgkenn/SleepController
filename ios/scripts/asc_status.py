@@ -76,8 +76,10 @@ for b in builds["data"]:
     a = b["attributes"]
     rel = (b.get("relationships", {}).get("buildBetaDetail", {}) or {}).get("data") or {}
     bd = details.get(rel.get("id"), {})
-    in_groups = get(f"/v1/builds/{b['id']}/betaGroups?limit=50", fatal=False).get("data")
+    if not bd:
+        # the include left it out (build 620, 2026-12-17): ask for it directly
+        bd = (get(f"/v1/builds/{b['id']}/buildBetaDetail", fatal=False).get("data") or {}).get("attributes", {})
     note(f"build {a.get('version')}: uploaded {a.get('uploadedDate')}, processing {a.get('processingState')}, "
          f"expired {a.get('expired')}, encryption answered {a.get('usesNonExemptEncryption') is not None}, "
          f"TestFlight internal {bd.get('internalBuildState')} / external {bd.get('externalBuildState')}, "
-         f"in {'?' if in_groups is None else len(in_groups)} group(s), min iOS {a.get('minOsVersion')}")
+         f"auto-notify {bd.get('autoNotifyEnabled')}, min iOS {a.get('minOsVersion')}")
