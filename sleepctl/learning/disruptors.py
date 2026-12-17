@@ -56,6 +56,34 @@ LATE_WORKOUT_HOUR = 19
 LOW_MOOD_VALENCE = -0.3
 
 
+CHIPS = ("caffeine", "alcohol", "late_night_work", "stress", "illness", "travel")
+
+
+def context_chips(conn) -> Dict[str, dict]:
+    """The morning check-in per night: the chips (a blank chip on a checked-in night is "no"),
+    how rested you felt, and the night type. Shared with ``learning.drivers``."""
+    ctx: Dict[str, dict] = {}
+    from sleepctl.learning import felt
+    try:
+        felt.fix_legacy_review_scale(conn)   # one rested scale (0-10) before reading it
+    except Exception:
+        pass
+    try:
+        for r in conn.execute("SELECT date, caffeine, alcohol, late_night_work, stress, illness, "
+                              "travel, subjective_quality, night_type FROM context").fetchall():
+            c = {"caffeine": r[1], "alcohol": r[2], "late_night_work": r[3],
+                 "stress": None if r[4] is None else int(float(r[4]) >= 7),
+                 "illness": r[5], "travel": r[6], "rested": r[7], "night_type": r[8]}
+            if c.get("rested") is not None:
+                for k in CHIPS:
+                    if c.get(k) is None:
+                        c[k] = 0
+            ctx[str(r[0])] = c
+    except Exception:
+        pass
+    return ctx
+
+
 def _rows(conn) -> List[dict]:
     from sleepctl.learning import recovery
     recovery.ensure_schema(conn)
@@ -64,28 +92,12 @@ def _rows(conn) -> List[dict]:
                            "total_sleep_min FROM night_reference ORDER BY date").fetchall()
     except Exception:
         return []
-    ctx: Dict[str, dict] = {}
-    from sleepctl.learning import felt
-    felt.fix_legacy_review_scale(conn)   # one rested scale (0-10) before reading it
-    try:
-        for r in conn.execute("SELECT date, caffeine, alcohol, late_night_work, stress, illness, "
-                              "travel, subjective_quality, night_type FROM context").fetchall():
-            ctx[str(r[0])] = {"caffeine": r[1], "alcohol": r[2], "late_night_work": r[3],
-                              "stress": None if r[4] is None else int(float(r[4]) >= 7),
-                              "illness": r[5], "travel": r[6], "rested": r[7],
-                              "night_type": r[8]}
-    except Exception:
-        pass
+    # A morning check-in was done: a chip left un-ticked means "no", not "unknown" (the card
+    # only sends the ones tapped), so these nights are the comparison group (context_chips).
+    ctx = context_chips(conn)
     rows = []
-    chips = ("caffeine", "alcohol", "late_night_work", "stress", "illness", "travel")
     for date, waso, wakes, hr, hrv, tst in ref:
         c = dict(ctx.get(str(date), {}))
-        if c.get("rested") is not None:
-            # A morning check-in was done: a chip left un-ticked means "no", not "unknown"
-            # (the card only sends the ones tapped), so these nights are the comparison group.
-            for k in chips:
-                if c.get(k) is None:
-                    c[k] = 0
         rows.append({"date": str(date), "waso_min": waso, "wake_events": wakes, "hr_min": hr,
                      "hrv_mean": hrv, "tst": tst, "rested": c.get("rested"),
                      **{k: c.get(k) for k in ("caffeine", "alcohol", "late_night_work", "stress",

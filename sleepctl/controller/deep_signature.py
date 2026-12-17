@@ -15,6 +15,13 @@ become DEEP at a moderate confidence (``DEEP_CONF``, below every model label) wh
     <= 0.10, or a steady Pod breathing rate),
   * and none of the evidence is from a band that is off the arm.
 
+On a night the wrist is not measuring movement, the nightstand phone's sonar is handed in
+(``sonar``, ``signals.sonar_motion``; the daemon passes it only then). It is a low-confidence
+stand-in that speaks only where the movement index (the bed's own live movement) does not: a
+movement it saw in the last 5 min means NOT still (also against wrist counts, which are stale
+whenever the sonar is handed in), and its own 5 still minutes count as stillness only where
+nothing else measured it and the same echo shows breathing.
+
 It is deliberately stricter than the retired ``deep_corroboration`` (stillness + HR below
 baseline only; on held-out BIDSleep nights 7% of its upgrades were EEG deep): it requires an
 independent vagal or respiratory marker on top.
@@ -128,16 +135,36 @@ class DeepSignature:
         return val
 
     def assess(self, frame, recent, cfg, hr_base: Optional[float], hrv_base: Optional[float],
-               breathing: Optional[dict], now_unix: Optional[float] = None) -> dict:
-        """``{"deep": bool, "still", "hr_low", "hrv_high", "breath_regular", "rem_doubt"}``."""
+               breathing: Optional[dict], now_unix: Optional[float] = None,
+               sonar: Optional[dict] = None) -> dict:
+        """``{"deep": bool, "still", "hr_low", "hrv_high", "breath_regular", "rem_doubt"}``.
+        ``sonar`` = the phone's sonar movement reading (only given while no wrist counts
+        arrive), or None."""
         t = getattr(cfg, "tunables", cfg)
         out = {"deep": False, "rem_doubt": False}
         r = self._note_rmssd(frame)
         pim = float(getattr(t, "est_stage_actigraphy_wake_pim", 5.0))
+        def _index_still():
+            return _movement_still(frame, recent, float(getattr(t, "est_stage_deep_movement", 0.06)),
+                                   int(getattr(t, "est_stage_deep_sustain", 4)))
         still = _counts_still(frame, pim)
+        indexed = None                                # what the movement index said, if asked
         if still is None:
-            still = _movement_still(frame, recent, float(getattr(t, "est_stage_deep_movement", 0.06)),
-                                    int(getattr(t, "est_stage_deep_sustain", 4)))
+            still = indexed = _index_still()
+        still_source = None
+        if sonar and now_unix is not None:
+            try:
+                from sleepctl.signals import sonar_motion
+                s_still = sonar_motion.still(sonar, now_unix)
+                if s_still is not None and still is not None and indexed is None:
+                    indexed = _index_still()
+            except Exception:
+                s_still = None
+            # The bed's own movement index outranks the echo wherever it has an answer.
+            if s_still is False and still is not False and indexed is None:
+                still, still_source = False, "phone_sonar"       # it saw a movement
+            elif s_still is True and still is None:
+                still, still_source = True, "phone_sonar"        # nothing else measured it
         tnt = getattr(frame, "pod_tnt", None)
         if still and tnt is not None:
             try:
@@ -170,6 +197,8 @@ class DeepSignature:
                 breath_regular = sd <= STEADY_RESP_SD
         out.update(still=still, hr_low=hr_low, hrv_high=hrv_high, breath_regular=breath_regular,
                    rmssd=None if r is None else round(r, 1))
+        if still_source:
+            out["still_source"] = still_source
         out["deep"] = bool(still and hr_low and (hrv_high or breath_regular))
         # REM doubt: a flat heart rate and regular breathing are not REM.
         hist = getattr(frame, "hr_history", None) or []

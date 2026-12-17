@@ -215,6 +215,15 @@ def revealed(conn, now: Optional[datetime] = None) -> Optional[dict]:
     """The neutral (and per-phase extra warmth) your recent choices reveal, or None."""
     now = now or datetime.now()
     nights = update(conn, now)
+    # A fever night's choices (learning.thermal_strategy) are the fever's, not your comfort:
+    # kept on record, left out of what the bed learns.
+    try:
+        from sleepctl.learning.thermal_strategy import excluded_nights
+        skip = excluded_nights(conn)
+    except Exception:
+        skip = set()
+    if skip:
+        nights = {n: r for n, r in nights.items() if n not in skip}
     if not nights:
         return None
     latest = max(datetime.fromisoformat(n) for n in nights)

@@ -4,7 +4,7 @@ name: CI retry
 # hosted even after multiple attempts"): the job is cancelled without running a single step and
 # the run fails though nothing was built or tested (2026-12-15: most of the day's runs). This
 # re-runs exactly those jobs, on an Ubuntu runner (plentiful), with a back-off, up to 8 attempts;
-# from the 3rd attempt the iOS workflows ask for another kind of Mac (see their `runs-on`).
+# from the 2nd attempt the iOS workflows ask for another kind of Mac (Intel for build/TestFlight) (see their `runs-on`).
 # A job that ran and failed is a real failure and is NOT retried; neither is a run a newer
 # commit on the same branch has replaced. Runs for every branch (workflow_run lives on the
 # default branch).
@@ -34,28 +34,45 @@ jobs:
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -uo pipefail
           jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
-          # never picked up = ended without a runner and without one step
+          # never picked up (no runner, no step: "not acquired by Runner"), or the Mac itself died
+          # mid-job ("lost communication with the server"): infrastructure, not the code
           ids=$(echo "$jobs" | jq -r '.jobs[]
-                | select(.conclusion == "cancelled" or .conclusion == "failure")
-                | select(((.runner_id // 0) == 0) and (((.steps // []) | length) == 0)) | .id')
+                | select(.conclusion == "cancelled" or .conclusion == "failure") | .id')
           dropped=0
           for id in $ids; do
             if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2>/dev/null \
-                 | grep -q "not acquired by Runner"; then dropped=$((dropped + 1)); fi
+                 | grep -qE "not acquired by Runner|runner lost communication with the server"; then
+              dropped=$((dropped + 1))
+            fi
           done
-          echo "attempt $ATTEMPT: $dropped job(s) never got a Mac"
+          echo "attempt $ATTEMPT: $dropped job(s) never got a Mac or lost it"
           if [ "$dropped" -eq 0 ]; then echo "nothing to retry (real failures are not retried)"; exit 0; fi
-          # a newer commit on the branch has its own run: leave this one
-          if [ "$EVENT" = "push" ] && [ -n "$BRANCH" ]; then
-            head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || echo "")
-            if [ -n "$head" ] && [ "$head" != "$SHA" ]; then echo "superseded by $head"; exit 0; fi
-          fi
-          wait=$((ATTEMPT * 180)); [ "$wait" -gt 900 ] && wait=900
+          # a newer commit on the branch has its own run: leave this one (re-running it would join
+          # the branch's concurrency group and CANCEL the newer run, 2026-12-16). Checked again
+          # after the wait, since a push can land during it.
+          # "Newer" = a later run of the same workflow on the branch (a commit that touches no
+          # ios/ file starts no run, so the branch head alone says nothing).
+          superseded() {
+            [ "$EVENT" = "push" ] && [ -n "$BRANCH" ] || return 1
+            newest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+                       -f branch="$BRANCH" -f event=push -f per_page=1 --jq '.workflow_runs[0].id' 2>/dev/null || echo "")
+            [ -n "$newest" ] && [ "$newest" != "$RUN_ID" ] && echo "superseded by run $newest"
+          }
+          if superseded; then exit 0; fi
+          # attempt 2 goes to another pool of Macs (Intel): no point waiting for it
+          wait=$(((ATTEMPT - 1) * 180)); [ "$wait" -gt 900 ] && wait=900
           echo "waiting ${wait}s for Mac capacity, then re-running the dropped job(s)"
           sleep "$wait"
-          gh run rerun "$RUN_ID" --failed --repo "$REPO"
+          if superseded; then exit 0; fi
+          # someone (or a person's manual re-run) may have re-run it during the wait: that is fine
+          if ! out=$(gh run rerun "$RUN_ID" --failed --repo "$REPO" 2>&1); then
+            echo "$out"
+            if echo "$out" | grep -qi "already running"; then echo "already re-run: nothing to do"; exit 0; fi
+            exit 1
+          fi
           echo "::notice::attempt $ATTEMPT dropped $dropped job(s) for want of a Mac: re-run requested"

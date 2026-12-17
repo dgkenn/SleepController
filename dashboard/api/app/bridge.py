@@ -276,6 +276,24 @@ def recent_rr_intervals(conn: sqlite3.Connection, minutes: float = 45.0,
     return out
 
 
+def rr_runs(conn: sqlite3.Connection, start_ts: float, end_ts: float) -> list[list[tuple[float, float]]]:
+    """Contiguous beat-to-beat series in [start_ts, end_ts] (unix seconds): one list of
+    ``(t, rr_ms)`` per unbroken run, oldest first, ``t`` = the beat ending the interval. For the
+    beat-pattern biomarkers (deceleration capacity, fragmentation, DFA a1, CPC). Implemented in
+    ``sleepctl.learning.biosignals.rr_runs`` (``rr_run_records`` there adds each run's source);
+    sources: the Watch's continuous 5-min runs, its 30-s windows, Apple's heartbeat series, ECGs,
+    and the strap's ``rr_intervals`` rebuilt into runs. docs/BIOSIGNALS.md."""
+    from sleepctl.learning import biosignals
+    return biosignals.rr_runs(conn, start_ts, end_ts)
+
+
+def rr_run_records(conn: sqlite3.Connection, start_ts: float, end_ts: float,
+                   sources: list | None = None) -> list[dict]:
+    """``rr_runs`` with each run's source, span and whether its beat times are exact."""
+    from sleepctl.learning import biosignals
+    return biosignals.rr_run_records(conn, start_ts, end_ts, sources)
+
+
 _ACTIGRAPHY_RETENTION_DAYS = 400
 _last_actigraphy_prune_monotonic = 0.0
 
@@ -721,6 +739,37 @@ def read_wearable_off_arm(conn: sqlite3.Connection, max_age_s: float = WEARABLE_
         return {"state": rec["state"], "age_s": round(age, 1), "source": rec.get("source")}
     except Exception:
         return None
+
+
+#: Wrist movement counts older than this are not "live" (services.WATCH_LIVE_S).
+WRIST_MOVEMENT_LIVE_S = 180.0
+
+
+def wrist_movement_live(conn: sqlite3.Connection, max_age_s: float = WRIST_MOVEMENT_LIVE_S) -> bool:
+    """Is a WORN wrist band's movement (actigraphy counts) arriving right now? The daemon hands
+    the phone's sonar movement to the stager only while this is False.
+
+    A source whose band says it is off the arm does not count: the Watch's own "off the wrist"
+    record (``read_wearable_off_arm(..., source="apple_watch")``) and the shared charger /
+    off-arm record of the band it names. Fails to True -- "the wrist is measuring" -- so a
+    lookup problem leaves the stager exactly as it was without the sonar."""
+    try:
+        cut = (datetime.now(timezone.utc) - timedelta(seconds=float(max_age_s))).isoformat()
+        rows = conn.execute("SELECT DISTINCT source FROM actigraphy WHERE ts >= ? "
+                            "AND pim IS NOT NULL", (cut,)).fetchall()
+        if not rows:
+            return False
+        shared = read_wearable_off_arm(conn)
+        for r in rows:
+            src = str(r[0] or "")
+            if read_wearable_off_arm(conn, source=src) is not None:
+                continue                           # this band's own word: not on the arm
+            if shared and (not shared.get("source") or str(shared.get("source")) == src):
+                continue
+            return True
+        return False
+    except Exception:
+        return True
 
 
 def read_cardiac_sample(conn: sqlite3.Connection) -> dict | None:

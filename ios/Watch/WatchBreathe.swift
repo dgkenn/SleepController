@@ -115,7 +115,7 @@ enum WatchBreathe {
         guard let t = HKObjectType.categoryType(forIdentifier: .mindfulSession) else { return }
         let store = HKHealthStore()
         do {
-            try await store.requestAuthorization(toShare: [t], read: [])
+            try await store.ask(toShare: [t], read: [])
             try await store.save(HKCategorySample(type: t, value: HKCategoryValue.notApplicable.rawValue,
                                                   start: start, end: end))
         } catch {}

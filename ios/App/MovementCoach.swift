@@ -65,7 +65,7 @@ final class MovementCoach: @unchecked Sendable {
         var read = Set<HKObjectType>()
         if let s = stepType { read.insert(s) }
         if let e = energyType { read.insert(e) }
-        try? await store.requestAuthorization(toShare: [], read: read)
+        try? await store.ask(toShare: [], read: read)
         _ = await AlarmNotifications.shared.requestPermission()
         start()
         await refresh(force: true)
@@ -93,6 +93,9 @@ final class MovementCoach: @unchecked Sendable {
 
     /// Upload hourly totals, check the meal walk, re-plan the break prompts.
     func refresh(force: Bool = false) async {
+        // the morning / evening check-ins are planned on the same occasions: the app opening,
+        // a background refresh, new steps (App/CheckinNotifications.swift)
+        await CheckinNotifications.shared.plan()
         guard HKHealthStore.isHealthDataAvailable() else { return }
         await uploadHourly(force: force)
         let now = Date()
@@ -113,9 +116,23 @@ final class MovementCoach: @unchecked Sendable {
                 busy: MovementPlanner.blocks(busy?.busy),
                 quietStart: busy?.quiet?.start ?? MovementPlanner.defaultQuietStart,
                 quietEnd: busy?.quiet?.end ?? MovementPlanner.defaultQuietEnd) else { return }
+            // the notification centre's quiet hours and daily cap (Settings > Notifications)
+            var ledger = LocalNudges.ledger()
+            guard !LocalNudges.allowed([t], ledger: ledger).isEmpty else { return }
+            ledger.record(id: self.mealID, at: t, now: Date())
+            LocalNudges.save(ledger)
             self.schedule(id: self.mealID, at: t, title: "Walk after your meal",
                      body: "A 10-minute walk now blunts the sugar spike.")
         }
+    }
+
+    /// Undo of "Meal" (the one-tap bar): no walk prompt for a meal that wasn't eaten.
+    func mealUndone() {
+        center.removePendingNotificationRequests(withIdentifiers: [mealID])
+        defaults.removeObject(forKey: "move.meal.at")
+        var ledger = LocalNudges.ledger()
+        ledger.dropPending(prefix: mealID, now: Date())
+        LocalNudges.save(ledger)
     }
 
     /// Steps today so far, Health's deduplicated count (the card shows it live).
@@ -145,6 +162,9 @@ final class MovementCoach: @unchecked Sendable {
             .map { $0.identifier }
             .filter { $0.hasPrefix(breakPrefix) }
         center.removePendingNotificationRequests(withIdentifiers: old)
+        var ledger = LocalNudges.ledger(now: now)
+        ledger.dropPending(prefix: breakPrefix, now: now)
+        LocalNudges.save(ledger)
         guard breaksOn else { return }
         if busy?.sleeping == true || busy?.away == true { return }
         if Store.shared.lastStatus?.isSessionRunning == true { return }
@@ -156,10 +176,15 @@ final class MovementCoach: @unchecked Sendable {
             quietStart: busy?.quiet?.start ?? MovementPlanner.defaultQuietStart,
             quietEnd: busy?.quiet?.end ?? MovementPlanner.defaultQuietEnd)
         let walk = Int(busy?.breakMin ?? 2)
-        for (i, t) in times.enumerated() {
-            schedule(id: breakPrefix + String(i), at: t, title: "Time to move",
+        // the notification centre's quiet hours and daily cap (Settings > Notifications)
+        let allowed = LocalNudges.allowed(times, ledger: ledger, now: now)
+        for (i, t) in allowed.enumerated() {
+            let id = breakPrefix + String(i)
+            schedule(id: id, at: t, title: "Time to move",
                      body: "You've been still for about \(Int(sit)) minutes. Stand up and walk for \(walk) minutes.")
+            ledger.record(id: id, at: t, now: now)
         }
+        LocalNudges.save(ledger)
     }
 
     /// Today's busy blocks / quiet hours / asleep / away from the box; the last answer from

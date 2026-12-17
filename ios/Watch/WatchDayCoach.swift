@@ -35,7 +35,10 @@ struct WatchDayCoachCard: View {
                 .accessibilityIdentifier("watch.day.breathe")
             Toggle("Offer when my heart rate is up", isOn: $stressOn)
                 .font(.system(size: 11))
-                .onChange(of: stressOn) { _, on in WatchStressCoach.shared.enabled = on }
+                .onChange(of: stressOn) { _, on in
+                    WatchStressCoach.shared.enabled = on
+                    if on { WatchStressCoach.shared.activate() }   // asks for permission now
+                }
         }
         .task { nap = try? await APIClient.shared.napCoach() }
     }

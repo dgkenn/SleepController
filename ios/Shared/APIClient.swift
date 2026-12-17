@@ -160,11 +160,13 @@ public final class APIClient: @unchecked Sendable {
 
     /// Health samples in the Shortcuts format (`app/apple_health.py: ingest_shortcut`).
     @discardableResult
+    /// `backfill`: part of the one-time history backfill (the box batches its follow-up work).
     public func ingestHealth(kind: String, starts: [String], ends: [String]?, values: [String],
-                             source: String) async throws -> IngestResult {
+                             source: String, backfill: Bool = false) async throws -> IngestResult {
         var body: [String: Any] = ["kind": kind, "start": starts, "value": values,
                                    "source": Array(repeating: source, count: starts.count)]
         if let ends { body["end"] = ends }
+        if backfill { body["backfill"] = true }
         return try decode(IngestResult.self, try await request("POST", "/apple/shortcut", json: body))
     }
 

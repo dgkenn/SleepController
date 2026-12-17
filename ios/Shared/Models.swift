@@ -13,6 +13,62 @@ public struct BedNow: Codable, Equatable, Sendable {
     public var trend: String?          // warming | cooling | steady
 }
 
+/// `hold` in GET /status (sleepctl/controller/steady_hold.py): a level you chose is held steady
+/// on the MEASURED bed surface -- in Manual, and in Auto while a change of yours is held.
+/// `referenceF` / `measuredF` are surface °F (not the water the dial shows). Decoded field by
+/// field and never throwing: an unexpected shape must not cost the whole status.
+public struct HoldInfo: Codable, Equatable, Sendable {
+    /// The steady hold is switched on at the box.
+    public var live: Bool?
+    /// holding | settling | bed empty | presence unknown | no owner setting | ...
+    public var status: String?
+    public var ownerLevel: Double?
+    public var referenceF: Double?
+    public var measuredF: Double?
+    public var errorF: Double?
+    public var correcting: Bool?
+    public var level: Double?
+    public var correctionLevels: Double?
+    public var surfaceAgeMin: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case live, status, ownerLevel, referenceF, measuredF, errorF, correcting, level
+        case correctionLevels, surfaceAgeMin
+    }
+
+    public init(live: Bool? = nil, status: String? = nil, ownerLevel: Double? = nil,
+                referenceF: Double? = nil, measuredF: Double? = nil, errorF: Double? = nil,
+                correcting: Bool? = nil) {
+        self.live = live
+        self.status = status
+        self.ownerLevel = ownerLevel
+        self.referenceF = referenceF
+        self.measuredF = measuredF
+        self.errorF = errorF
+        self.correcting = correcting
+    }
+
+    public init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        live = try? c.decodeIfPresent(Bool.self, forKey: .live)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+        ownerLevel = try? c.decodeIfPresent(Double.self, forKey: .ownerLevel)
+        referenceF = try? c.decodeIfPresent(Double.self, forKey: .referenceF)
+        measuredF = try? c.decodeIfPresent(Double.self, forKey: .measuredF)
+        errorF = try? c.decodeIfPresent(Double.self, forKey: .errorF)
+        correcting = try? c.decodeIfPresent(Bool.self, forKey: .correcting)
+        level = try? c.decodeIfPresent(Double.self, forKey: .level)
+        correctionLevels = try? c.decodeIfPresent(Double.self, forKey: .correctionLevels)
+        surfaceAgeMin = try? c.decodeIfPresent(Double.self, forKey: .surfaceAgeMin)
+    }
+
+    /// The surface the bed is being kept at, once it has one (nil while settling or off).
+    public var holdingF: Double? {
+        guard live != false, let r = referenceF, r.isFinite else { return nil }
+        return r
+    }
+}
+
 public struct RoomInfo: Codable, Equatable, Sendable {
     public var f: Double?
     public var usualF: Double?
@@ -68,6 +124,8 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var wakeAlert: WakeAlert?
     /// Is the Watch's overnight stream arriving at the box (GET /status `watch_stream`)?
     public var watchStream: WatchStream?
+    /// The bed holding a set temperature steady (when the box sends it).
+    public var hold: HoldInfo?
 
     public init() {}
 

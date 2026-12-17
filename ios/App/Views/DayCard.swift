@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The top of Home follows the day, like the Watch (ios/Shared/DayContext.swift): the morning's
-/// "why" and readiness, the day's caffeine and daylight, the evening's bedtime (and an early
-/// meeting's alarm), bedtime's "Going to sleep", the night's dial. Away from home: the travel
-/// plan's light times.
+/// The day's own card, like the Watch (ios/Shared/DayContext.swift): the morning's "why" and
+/// readiness, the day's caffeine and daylight, the evening's bedtime (and an early meeting's
+/// alarm), bedtime's "Going to sleep". Away from home: the travel plan's light times. Its
+/// headline is the Bed tab's hero when the box has no /insights/now (Hero.fallback); the whole
+/// card is on Bed > More > Today's plan.
 struct DayCard: View {
     @Environment(AppModel.self) private var model
 
@@ -68,7 +69,7 @@ struct DayCard: View {
 
     @ViewBuilder private func day(_ t: WatchToday?, now: Date) -> some View {
         let cutoff = t?.cutoffToday ?? "14:00"
-        if let m = DayContext.minutesUntil(cutoff, now: now), m > 0 {
+        if let m = Hero.minutesUntilToday(cutoff, now: now), m > 0 {
             Text("Caffeine until \(cutoff) · \(DayContext.span(m)) left")
         } else {
             Text("No more caffeine today (past \(cutoff))").foregroundStyle(.orange)

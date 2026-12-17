@@ -1,87 +1,132 @@
 import SwiftUI
 
-// The phone at night: a dim, red-shifted Home while you sleep, a breathing coach, and help
-// for lying awake at 3 a.m.
+// The phone at night: a pure black screen with two very large buttons while you sleep, a
+// breathing coach, and help for lying awake at 3 a.m.
 
 /// Warm, low light for the night screens (no blue).
 enum NightInk {
     static let text = Color(red: 0.95, green: 0.55, blue: 0.40)
     static let dim = Color(red: 0.55, green: 0.30, blue: 0.22)
     static let fill = Color(red: 0.20, green: 0.08, blue: 0.05)
+    /// Red-light mode: the buttons without any blue (Colder dark, Hotter brighter).
+    static let redColder = Color(red: 0.30, green: 0.07, blue: 0.05)
+    static let redHotter = Color(red: 0.62, green: 0.12, blue: 0.08)
 }
 
-/// Home while a night is running: the dial, the alarm, "Can't sleep?" and "I'm awake", dim.
+/// The Bed tab while a night is running: true night mode. Pure black, no navigation bar, no
+/// tab bar, no clock; the dial, Colder and Hotter as two very large targets (each tap confirmed
+/// on the line under the number), the alarm, "Can't sleep?", and "I'm awake" behind a
+/// confirmation. "Full app" brings everything back for five minutes; "Red light" takes the blue
+/// out of the buttons. The lock screen's Live Activity and controls stay the first way in
+/// (LiveNight.swift, Widgets): this is what opens when the phone is picked up.
 struct NightHomeView: View {
     @Environment(AppModel.self) private var model
-    @Binding var showFull: Bool
+    /// Opens a Bed screen (Can't sleep).
+    let open: (BedScreen) -> Void
+    @AppStorage("night.red") private var red = false
     @State private var confirmAwake = false
 
     var body: some View {
         let _ = PerfProbe.render("NightHomeView")
-        let s = model.status
-        let shown = model.shownLevel
-        let canChange = model.shownPower && model.shownMode != "view"
-        VStack(spacing: 22) {
+        let s: BedStatus? = model.status
+        let shown: Double? = model.shownLevel
+        let canChange: Bool = model.shownPower && model.shownMode != "view"
+        let wake: SendPhase = model.phase("wake")
+        VStack(spacing: 14) {
             HStack {
                 Text(Fmt.stateText(s)).font(.footnote).foregroundStyle(NightInk.dim)
                 Spacer()
-                Button("Full app") { showFull = true }.font(.footnote).foregroundStyle(NightInk.dim)
+                Button(red ? "Red light on" : "Red light") { red.toggle() }
+                    .font(.footnote).foregroundStyle(NightInk.dim)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("night.red")
+                Button("Full app") { model.nightFullSince = Date() }
+                    .font(.footnote).foregroundStyle(NightInk.dim)
+                    .frame(minHeight: 44)
+                    .padding(.leading, 10)
             }
-            Spacer()
-            Text(Fmt.dial(level: shown))
+            Spacer(minLength: 0)
+            Text(model.shownPower ? Fmt.dial(level: shown) : "Off")
                 .font(.system(size: 84, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .foregroundStyle(NightInk.text)
                 .animation(.snappy, value: shown)
-            if model.batch.pending != 0 || model.sending {
-                Text(model.batch.pending != 0 ? String(format: "%+d", model.batch.pending) : "sending")
-                    .font(.footnote).foregroundStyle(NightInk.dim)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(height: 92)
+                .accessibilityLabel("Bed temperature")
+                .accessibilityValue(model.shownPower ? "dial \(Fmt.dial(level: shown))" : "off")
+            SendStateLine(phase: model.dialPhase, idle: model.dialNote ?? "", night: true,
+                          retry: { model.retryDial() })
+                .frame(maxWidth: 260)
+            HStack(spacing: 14) {
+                NightDialButton(hotter: false, red: red, enabled: canChange) { model.tapDial(-1) }
+                NightDialButton(hotter: true, red: red, enabled: canChange) { model.tapDial(1) }
             }
-            HStack(spacing: 18) {
-                nightButton("minus") { model.tapDial(-1) }
-                nightButton("plus") { model.tapDial(1) }
-            }
-            .disabled(!canChange)
             .sensoryFeedback(.selection, trigger: model.batch.pending)
-            if let n = model.dialNote { Text(n).font(.caption).foregroundStyle(NightInk.dim) }
-            if let w = s?.wake?.wakeTime {
-                Text("Alarm \(Fmt.clock(w))").font(.subheadline).foregroundStyle(NightInk.dim)
-            }
-            Spacer()
-            NavigationLink {
-                CantSleepView()
-            } label: {
+            .sensoryFeedback(.error, trigger: model.dialRefusals)
+            .sensoryFeedback(.success, trigger: model.dialApplies)
+            Text(alarmText(s))
+                .font(.subheadline).monospacedDigit().foregroundStyle(NightInk.dim)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button { open(.cantSleep) } label: {
                 Text("Can't sleep?").font(.headline).foregroundStyle(NightInk.text)
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .frame(maxWidth: .infinity, minHeight: 56)
                     .background(NightInk.fill, in: RoundedRectangle(cornerRadius: 16))
             }
-            Button("I'm awake") { confirmAwake = true }
+            .buttonStyle(.plain)
+            Button(wake.inFlight ? "Ending the night…" : "I'm awake") { confirmAwake = true }
                 .font(.subheadline).foregroundStyle(NightInk.dim)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .disabled(wake.inFlight)
                 .accessibilityIdentifier("night.awake")
+            SendStateLine(phase: wake, night: true, retry: { Task { await model.wakeUp() } })
+                .frame(maxWidth: 260)
         }
-        .padding(24)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .confirmationDialog("End the night?", isPresented: $confirmAwake) {
             Button("I'm awake") { Task { await model.wakeUp() } }
             Button("Cancel", role: .cancel) {}
         }
     }
 
-    /// Colder (blue, down) / Hotter (red, up), the same colours as by day.
-    private func nightButton(_ symbol: String, _ action: @escaping () -> Void) -> some View {
-        let hotter = symbol == "plus"
-        return VStack(spacing: 4) {
-            Image(systemName: hotter ? "arrow.up" : "arrow.down").font(.title.weight(.bold))
-            Text(hotter ? "Hotter" : "Colder").font(.headline)
+    private func alarmText(_ s: BedStatus?) -> String {
+        guard let w = s?.wake?.wakeTime else { return "No alarm set" }
+        return "Alarm \(Fmt.clock(w))"
+    }
+}
+
+/// Colder (down) / Hotter (up) for the dark: the full width between them, 132 pt high (well
+/// over the 88 pt a half-asleep thumb needs). Blue and red as by day, dimmed; with "Red light"
+/// both are red, the darker one Colder.
+struct NightDialButton: View {
+    let hotter: Bool
+    let red: Bool
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let _ = PerfProbe.render("NightDialButton")
+        let fill: Color = red ? (hotter ? NightInk.redHotter : NightInk.redColder)
+                              : (hotter ? Theme.hotter : Theme.colder).opacity(0.6)
+        VStack(spacing: 6) {
+            Image(systemName: hotter ? "arrow.up" : "arrow.down").font(.largeTitle.weight(.bold))
+            Text(hotter ? "Hotter" : "Colder").font(.title3.weight(.semibold))
         }
-        .foregroundStyle(.white)
-        .frame(width: 120, height: 84)
-        .background(hotter ? Theme.hotter : Theme.colder, in: RoundedRectangle(cornerRadius: 20))
-        .rapidTap(action)          // the row's .disabled(!canChange) turns it off
+        .foregroundStyle(red ? NightInk.text : Color.white.opacity(0.9))
+        .frame(maxWidth: .infinity, minHeight: 132)
+        .background(fill, in: RoundedRectangle(cornerRadius: 24))
+        .rapidTap(enabled: enabled, action)
+        .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel(hotter ? "Hotter" : "Colder")
-        .accessibilityIdentifier("night.\(symbol)")
+        .accessibilityIdentifier(hotter ? "night.plus" : "night.minus")
     }
 }
 
@@ -117,6 +162,8 @@ struct CantSleepView: View {
         .navigationTitle("Can't sleep")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
     }
 
     private func step<C: View>(_ n: Int, _ title: String, _ text: String,
@@ -194,6 +241,8 @@ struct BreatheView: View {
         .accessibilityIdentifier("screen.breathe")
         .navigationTitle("Breathe")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(night ? .hidden : .automatic, for: .tabBar)
         .sensoryFeedback(.impact(weight: .light), trigger: turns)
         .onDisappear { if running { finish() } }
     }

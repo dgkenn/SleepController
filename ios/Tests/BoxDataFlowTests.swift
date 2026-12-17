@@ -55,6 +55,54 @@ final class BoxDataFlowTests: XCTestCase {
         await read("GET /circadian/shift-plan") { _ = try await self.api.activeShiftPlan(); return "ok" }
         await read("GET /experiments/templates") { "\(try await self.api.experimentTemplates().count) templates" }
         await read("GET /experiments") { "\(try await self.api.experiments().count) experiments" }
+        // the Data tab: what the box sends must be what the app reads (lists, not keyed tables)
+        await read("GET /biomarkers") {
+            let b = try await self.api.biomarkers()
+            XCTAssertNotNil(b.markers, "markers")
+            return "\(b.markers?.count ?? 0) markers"
+        }
+        await read("GET /datacenter/last-night") { _ = try await self.api.lastNightReport(); return "ok" }
+        await read("GET /datacenter/today") { _ = try await self.api.todayReport(); return "ok" }
+        await read("GET /datacenter/trends") {
+            let t = try await self.api.trendsReport(days: 30)
+            XCTAssertNotNil(t.metrics, "trends must arrive as a list")
+            return "\(t.metrics?.count ?? 0) measures"
+        }
+        await read("GET /datacenter/drivers") {
+            let d = try await self.api.driversReport()
+            XCTAssertNotNil(d.waiting ?? d.findings, "drivers must carry findings or waiting")
+            return "\(d.findings?.count ?? 0) findings, \(d.waiting?.count ?? 0) waiting"
+        }
+        await read("GET /datacenter/records") {
+            let r = try await self.api.recordsReport()
+            XCTAssertNotNil(r.baselines, "records' baselines must arrive as a list")
+            return "\(r.baselines?.count ?? 0) baselines"
+        }
+        // the aligned night timeline: last night is seeded minute by minute (fake_box.py)
+        await read("GET /datacenter/night-timeline") {
+            let r = try await self.api.nightTimeline()
+            let t = try XCTUnwrap(NightTimelineMath.prepare(r), "last night must have a timeline")
+            XCTAssertTrue(t.hasStages, "stages")
+            XCTAssertFalse(t.hr.isEmpty, "heart rate")
+            XCTAssertFalse(t.bed.isEmpty, "bed surface")
+            XCTAssertFalse(t.target.isEmpty, "what the bed was set to")
+            XCTAssertFalse(t.movement.isEmpty, "movement")
+            XCTAssertLessThanOrEqual(t.hr.count, 600)
+            XCTAssertTrue(t.markers.contains { $0.kind == .awakening }, "the awakening")
+            XCTAssertTrue(t.markers.contains { $0.kind == .bed }, "what the bed did")
+            return "\(t.count) min, \(t.markers.count) markers"
+        }
+        await read("GET /datacenter/system") {
+            let r = try await self.api.systemReport()
+            let h = try XCTUnwrap(r.health, "health")
+            XCTAssertNotNil(h.verdict)
+            XCTAssertFalse(h.checks.isEmpty, "checks must arrive as a list")
+            let s = SystemMath.screen(r)
+            XCTAssertFalse(s.control.isEmpty, "controller rows")
+            XCTAssertFalse(s.learning.isEmpty, "learning rows")
+            return "\(h.verdict ?? "-"), \(h.checks.count) checks"
+        }
+        await read("GET /nights?limit=90") { "\(try await self.api.nightHistory().count) nights" }
     }
 
     /// The Control Center / lock screen / Live Activity / Siri buttons: each one's intent, run.

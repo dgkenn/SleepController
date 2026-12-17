@@ -99,6 +99,10 @@ final class WatchModel: NSObject, WCSessionDelegate {
         WCSession.default.activate()
     }
 
+    /// The screens' clock (the day's phase, "last update 3 min ago"): see WatchTicking.
+    var clock = Date()
+    private var clockTask: Task<Void, Never>?
+
     func start() {
         poll?.cancel()
         poll = Task { [weak self] in
@@ -107,9 +111,20 @@ final class WatchModel: NSObject, WCSessionDelegate {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }
+        clock = Date()
+        clockTask?.cancel()
+        clockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                self?.clock = Date()
+            }
+        }
     }
 
-    func stop() { poll?.cancel(); poll = nil }
+    func stop() {
+        poll?.cancel(); poll = nil
+        clockTask?.cancel(); clockTask = nil
+    }
 
     func refresh() async {
         guard configured else { askPhoneForConfig(); return }

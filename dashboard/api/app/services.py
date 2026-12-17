@@ -354,6 +354,9 @@ def build_status(repo) -> dict:
         "room": _room_brief(extra.get("room")),                    # bedroom + its bed bias
         "wake_alert": extra.get("wake_alert"),                     # ringing / snoozed
         "simple_control": bool(extra.get("simple_control")),       # docs/SIMPLE_MODE.md
+        # your chosen level held steady on the measured surface: "holding 85.2 F"
+        # (docs/THERMAL_STRATEGY.md, steady hold)
+        "hold": extra.get("hold"),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
@@ -916,6 +919,18 @@ def perfect_weights_view(repo) -> dict:
             "is_personalized": learned != prior,
             "rationale": t.rationale,
         }
+    # ONE definition of a good night (sleepctl.insight.outcomes), beside the index
+    try:
+        from sleepctl.insight import outcomes, tunables
+        if tunables.get(repo.conn, "outcomes_for_perfect_weights"):
+            tab = outcomes.table(repo.conn, days=30)
+            last = tab[max(tab)] if tab else None
+            out["night_score"] = {
+                "latest": None if last is None else {k: last[k] for k in (
+                    "date", "score", "usable", "components", "coverage")},
+                "summary": outcomes.summary(tab), "definition": outcomes.describe()}
+    except Exception:
+        out["night_score"] = None
     return out
 
 
@@ -3294,7 +3309,25 @@ def _phone_push(repo, title: str, body: str, tag: str, level: str = "active",
     app (``apns``). Returns a ``push_sender.PushResult`` with the counts of both, so callers
     that read ``.ok``/``.sent`` work unchanged. ``level`` is the iPhone interruption level:
     "time-sensitive" (breaks through Focus; night failures, tonight-will-not-work), "active"
-    (normal), or "passive" (silent, e.g. the routine morning report)."""
+    (normal), or "passive" (silent, e.g. the routine morning report).
+
+    The notification centre is asked first (``notification_prefs.gate``: the kind's switch,
+    quiet hours, the coaching cap, the digest). A push it keeps back comes back as not sent,
+    with the reason; with the default settings it keeps nothing back."""
+    try:
+        from app import notification_prefs
+        kept = notification_prefs.gate(repo, title, body, tag, level)
+    except Exception:
+        kept = None             # the settings can never stop an alert by failing
+    if kept is not None:
+        return push_sender.PushResult(ok=False, reason=f"notification settings: {kept}")
+    return _phone_push_now(repo, title, body, tag, level, subscriptions)
+
+
+def _phone_push_now(repo, title: str, body: str, tag: str, level: str = "active",
+                    subscriptions: list[dict] | None = None):
+    """``_phone_push`` without asking the notification centre (it calls this itself for what
+    quiet hours held and for the summaries)."""
     subs = list_push_subscriptions(repo) if subscriptions is None else subscriptions
     web = push_sender.deliver_custom(title=title, body=body, subscriptions=subs, tag=tag)
     try:
@@ -3460,6 +3493,12 @@ def evaluate_and_sync_health_alerts(repo, recent_errors: list[str] | None = None
 
     pushed = 0
     to_push = push_sender.select_new_critical(newly_raised, previously_active | suppressed)
+    try:    # the notification centre's switch for "the bed's computer needs attention"
+        from app import notification_prefs
+        if to_push and not notification_prefs.enabled(repo, "system_down"):
+            to_push = []
+    except Exception:
+        pass
     if to_push:
         subs = list_push_subscriptions(repo)
         for issue in to_push:
@@ -4754,8 +4793,33 @@ def sonar_directive(repo) -> bool:
         return False
 
 
+#: The Watch's continuous 5-min heartbeat runs (ios/Watch/HeartStreamer.swift): one every 30
+#: min asleep, for the beat-pattern biomarkers (docs/BIOSIGNALS.md)
+BCG_RUN_EVERY_S = 1800
+
+
 def bcg_directive(repo, now: datetime | None = None) -> dict:
-    """``{"bcg_every_s", "reason"}`` for the Watch (returned by /watch/ingest)."""
+    """``{"bcg_every_s", "reason", "bcg_run_every_s", "run_reason"}`` for the Watch (returned by
+    /watch/ingest): how often to take a 30-s heartbeat window, and a continuous 5-min run."""
+    out = _bcg_window_directive(repo, now)
+    every, why = BCG_RUN_EVERY_S, "asleep: continuous beats for the biomarkers"
+    if out.get("reason") == "no session":
+        every, why = 0, "no session"
+    elif out.get("reason") == "beat stream from a strap":
+        every, why = 0, "the strap's beats are continuous already"
+    else:
+        try:
+            rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+            if str(rt.get("state") or "").lower() == "induction":
+                every, why = 0, "falling asleep: runs start once asleep"
+        except Exception:
+            pass
+    out["bcg_run_every_s"], out["run_reason"] = every, why
+    return out
+
+
+def _bcg_window_directive(repo, now: datetime | None = None) -> dict:
+    """``{"bcg_every_s", "reason"}``: the 30-s heartbeat windows."""
     now = now or datetime.now()
     every, reason = BCG_EVERY_DEFAULT_S, "routine"
     try:
@@ -4816,6 +4880,10 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
         out["calendar"] = audit["calendar"]
     if t:
         out["tonight"] = {k: t.get(k) for k in ("in_bed_by", "asleep_by", "lights_down_by", "wake")}
+        # advice fields from sleep regularity + body-clock phase (advisory; insight.wiring)
+        for k in ("suggested_bed", "suggested_wake_window", "regularity_note"):
+            if k in t:
+                out["tonight"][k] = t.get(k)
         out["wake_is_usual"] = bool(t.get("wake_is_usual"))
         try:
             hh, mm = (int(x) for x in str(t["in_bed_by"]).split(":"))
@@ -4905,8 +4973,19 @@ def watch_today(repo, audit: dict | None = None, now: datetime | None = None) ->
         if r:
             out["readiness"] = {k: r.get(k) for k in ("score", "call", "advice", "reasons",
                                                       "illness_watch", "illness_text")}
+            # which markers moved the call (insight.wiring.readiness_drivers)
+            out["readiness"]["drivers"] = [
+                {k: d.get(k) for k in ("key", "name", "status", "value", "unit", "points",
+                                       "text")}
+                for d in r.get("drivers") or [] if d.get("moved")]
     except Exception:
         pass
+    # the one marker out of your range, else null (Watch face / widgets)
+    try:
+        from sleepctl.insight import wiring
+        out["attention"] = wiring.attention(repo.conn, now.date())
+    except Exception:
+        out["attention"] = None
     try:
         from sleepctl.learning import shift_plan
         p = shift_plan.active(repo.conn)
@@ -5210,7 +5289,9 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
                 out.append({"kind": "air", "key": now.isoformat(timespec="minutes"),
                             "title": "Stale bedroom air",
                             "body": f"CO2 is {ppm:.0f} ppm in the bedroom. Open a window a crack "
-                                    f"or run a fan before bed; sleep is lighter above ~1000."})
+                                    f"or run a fan before bed; sleep is lighter above ~1000.",
+                            "why": f"The bedroom sensor reads {ppm:.0f} ppm (exempt from the "
+                                   f"evidence gate: air quality)."})
         except Exception:
             pass
     # daylight: late morning, none yet
@@ -5220,9 +5301,15 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
             and _health_live(repo, datetime.now(timezone.utc))):
         dl, _ = _health_today(repo, "time_in_daylight", now)
         if dl < DAYLIGHT_NUDGE_BELOW_MIN:
-            out.append({"kind": "daylight", "key": today, "title": "Get some daylight",
-                        "body": "No outdoor light yet today. 15 minutes outside before noon "
-                                "keeps your body clock early, so tonight's sleep comes on time."})
+            # A behavioural nudge about a factor: only with a confirmed personal effect, or as
+            # a rate-limited gentle default while there is too little data to judge; never when
+            # your data says daylight makes no difference (sleepctl.insight.evidence).
+            g = nudge_gate(repo, "daylight", now)
+            if g["allowed"]:
+                out.append({"kind": "daylight", "key": today, "title": "Get some daylight",
+                            "body": "No outdoor light yet today. 15 minutes outside before noon "
+                                    "keeps your body clock early, so tonight's sleep comes on "
+                                    "time.", "why": g["why"], "gentle": g["gentle"]})
     # weekly review: Sunday evening
     wk = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]:02d}"
     if (cfg["weekly"] and now.weekday() == WEEKLY_NUDGE_DAY and sent.get("weekly") != wk
@@ -5231,8 +5318,32 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
         if rv.get("nights", 0) >= 3:
             sug = (rv.get("suggestion") or {}).get("text") or ""
             out.append({"kind": "weekly", "key": wk, "title": "Your week of sleep",
-                        "body": (rv.get("headline") or "") + (" " + sug if sug else "")})
+                        "body": (rv.get("headline") or "") + (" " + sug if sug else ""),
+                        "why": (rv.get("suggestion") or {}).get("why")
+                        or "The last 7 nights against the 4 weeks before."})
     return out
+
+
+def nudge_gate(repo, kind: str, now: datetime | None = None, record: bool = True) -> dict:
+    """The evidence gate's decision for a nudge kind (sleepctl.insight.evidence.gate). A gate
+    that cannot be computed lets the nudge through as before, saying so."""
+    try:
+        from sleepctl.insight import evidence
+        return evidence.gate(repo.conn, kind, now, record=record)
+    except Exception:
+        return {"allowed": True, "decision": "error", "status": None, "gentle": False,
+                "why": "Still learning.", "kind": kind, "factor": None, "evidence": None,
+                "next_gentle": None}
+
+
+def nudge_sent(repo, n: dict, now: datetime | None = None) -> None:
+    """A nudge went out: a gentle default starts its rate limit."""
+    if n.get("gentle"):
+        try:
+            from sleepctl.insight import evidence
+            evidence.sent(repo.conn, n["kind"], now)
+        except Exception:
+            pass
 
 
 def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
@@ -5247,6 +5358,7 @@ def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
                         level="active")
         except Exception:
             pass
+        nudge_sent(repo, n, now)
         sent[n["kind"]] = n["key"]
         try:
             repo.log_event("wellness", "info", f"nudge_{n['kind']}", n["body"][:200], {})

@@ -3,7 +3,8 @@
 The experiment engine (``sleepctl.experiments``) runs rigorous n-of-1 crossovers -- counterbalanced
 arms, washout nights, a cycle-paired 95% interval -- but only when someone starts one. This keeps
 one running: when no experiment is active it starts the next entry of :data:`PROGRAM` (ordered
-by strength of evidence, best-supported first), judged on
+by strength of evidence, best-supported first), judged on the **night-outcome score**
+(``sleepctl.insight.outcomes``) once enough nights have one, else on
 the **recovery score** (``learning.recovery``: Apple-measured, independent of the controller),
 and at each night's start it checks the running one:
 
@@ -69,9 +70,26 @@ def enabled() -> bool:
         "0", "false", "no", "off")
 
 
-def _spec(entry: dict) -> dict:
+def metric(repo) -> str:
+    """What a NEW programme experiment is judged on: the night-outcome score
+    (``sleepctl.insight.outcomes``: ONE definition of a good night, including time awake, the
+    time inside your comfort band and how rested you felt) once :data:`MIN_REFERENCE_NIGHTS`
+    recent nights have a usable one and the ``outcomes_for_experiments`` switch is on; else the
+    recovery score, as before. A running experiment keeps the metric it started with."""
+    try:
+        from sleepctl.insight import outcomes, tunables
+        if tunables.get(repo.conn, "outcomes_for_experiments"):
+            tab = outcomes.table(repo.conn, days=30)
+            if sum(1 for o in tab.values() if o["usable"]) >= MIN_REFERENCE_NIGHTS:
+                return ex.NIGHT_SCORE
+    except Exception:
+        pass
+    return METRIC
+
+
+def _spec(entry: dict, judged_on: str = METRIC) -> dict:
     return {"name": PREFIX + entry["name"], "hypothesis": entry["hypothesis"],
-            "variable": entry["variable"], "metric": METRIC,
+            "variable": entry["variable"], "metric": judged_on,
             "min_nights_per_arm": NIGHTS_PER_ARM, "washout_nights": WASHOUT,
             "arm_a": {"label": "current setting", "params": {entry["param"]: 0.0}},
             "arm_b": {"label": f"{entry['delta']:+.1f}°F", "params": {entry["param"]:
@@ -187,7 +205,7 @@ def tick(repo, actionable: Optional[bool] = None, superseded: bool = False) -> d
         return {"action": "waiting", "why": f"needs {MIN_REFERENCE_NIGHTS} nights with an "
                                             f"Apple-measured recovery score"}
     entry = _next_entry(repo, actionable)
-    exp = ex.create_experiment(repo, _spec(entry))
+    exp = ex.create_experiment(repo, _spec(entry, metric(repo)))
     return {"action": "started", "name": exp["name"]}
 
 

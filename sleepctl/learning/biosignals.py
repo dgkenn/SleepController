@@ -9,8 +9,12 @@ Streams (``signal_chunks``, one row per uploaded chunk; docs/BIOSIGNALS.md):
   wrist_bcg       Watch accelerometer at 800 Hz  100 Hz  3 (g)     heartbeats (ballisto-
                   (CMBatchedSensorManager), 30 s                   cardiography) -> beat
                   windows while still, averaged                    intervals
-  sonar           iPhone 19 kHz tone + mic,      10 Hz   1         breathing without the
-                  demodulated chest-motion phase                    Watch, movement, pauses
+  sonar           iPhone 19 kHz tone + mic,      10 Hz   2 (I, Q)  breathing without the
+                  demodulated chest-motion phase                    Watch, pauses, and body
+                                                                     movement for the live
+                                                                     stage while no wrist
+                                                                     counts arrive
+                                                                     (recent_sonar_movement)
   audio_level     iPhone mic loudness (dBFS)     1 Hz    1         snore -> silence -> gasp
                                                                      pauses (airway report)
   camera_ppg      iPhone camera + torch, the     ~30 Hz  1         morning HRV + the stand
@@ -20,15 +24,28 @@ Streams (``signal_chunks``, one row per uploaded chunk; docs/BIOSIGNALS.md):
                   series (HKHeartbeatSeriesSample),                   (Apple's overnight HRV
                   beat times from t0                                  readings)
 
+  wrist_bcg_run   the Watch's CONTINUOUS 5-min    100 Hz   3 (g)     an unbroken beat-to-beat
+                  heartbeat runs (twice an hour                     series (``rr_runs``) for
+                  asleep), uploaded in 60-s parts                   the beat-pattern
+                  sharing ``meta.run_t0``                           biomarkers
+
 Every heartbeat source lands in ``rr_intervals`` with its own ``source``, so the autonomic
 rescorer, SleepECG and the morning consensus read them like the Verity's beats. The signal
 processing itself is in ``sleepctl.signals`` (pure, tested on synthetic signals).
+
+Contiguous beat runs (``rr_runs`` table, read with :func:`rr_runs`): every beat-producing chunk
+also files its beats with their exact times as unbroken runs, split wherever an interval is not
+a plausible single beat (outside 250-2500 ms). ``rr_runs(conn, start_ts, end_ts)`` returns them
+as ``[[(t, rr_ms), ...], ...]`` (``t`` = the unix time of the beat that ENDS the interval), plus
+runs rebuilt from ``rr_intervals`` for sources with no exact runs in the window (the Verity /
+H10 strap, history from before 2026-12-16). Re-exported as ``app.bridge.rr_runs``.
 """
 
 from __future__ import annotations
 
 import json
 import statistics
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
@@ -38,12 +55,32 @@ KINDS: Dict[str, dict] = {
     "sonar": {"rate": (5.0, 25.0), "channels": 2, "max_n": 2 * 25 * 600},    # I, Q
     "audio_level": {"rate": (0.5, 2.0), "channels": 1, "max_n": 2 * 3600},
     "camera_ppg": {"rate": (15.0, 120.0), "channels": 1, "max_n": 120 * 180},
-    "ecg": {"rate": (128.0, 1024.0), "channels": 1, "max_n": 1024 * 60},
-    "beats": {"rate": (0.0, 0.0), "channels": 1, "max_n": 20000},
+    # ECGs and Apple's beat series reach back years: the phone's one-time history backfill
+    "ecg": {"rate": (128.0, 1024.0), "channels": 1, "max_n": 1024 * 60, "max_age_d": 1200},
+    "beats": {"rate": (0.0, 0.0), "channels": 1, "max_n": 20000, "max_age_d": 1200},
+    # one continuous run: up to 5.5 min at 200 Hz in one record, or 60-s parts of one run
+    "wrist_bcg_run": {"rate": (50.0, 200.0), "channels": 3, "max_n": 3 * 200 * 330},
 }
+#: Chunks older than this many days are refused unless the kind says otherwise (``max_age_d``).
+MAX_AGE_D = 14
 #: rr_intervals.source for each beat-producing kind
 BEAT_SOURCE = {"wrist_bcg": "watch_bcg", "ecg": "apple_ecg", "camera_ppg": "camera_ppg",
-               "beats": "apple_hrv"}
+               "beats": "apple_hrv", "wrist_bcg_run": "watch_bcg"}
+#: rr_runs.source for each beat-producing kind (the continuous Watch runs kept apart from the
+#: 30-s windows, so a reader can ask for the long runs alone)
+RUN_SOURCE = {"wrist_bcg": "watch_bcg", "ecg": "apple_ecg", "camera_ppg": "camera_ppg",
+              "beats": "apple_hrv", "wrist_bcg_run": "watch_bcg_run"}
+#: rr_runs.source -> the rr_intervals.source the same beats were filed under
+RUN_TO_RR_SOURCE = {"watch_bcg_run": "watch_bcg"}
+#: a beat interval outside this (seconds) is not one beat: the run is split there
+RUN_IBI_S = (0.25, 2.5)
+#: rr_intervals keeps 400 days (app.bridge); older beats (a history backfill) go to rr_runs only
+RR_INTERVALS_MAX_AGE_D = 395
+#: the continuous runs' raw 100 Hz data is large (~2.5 MB a night); its beats are kept for good
+#: in rr_runs, the raw samples this long (for re-processing with a better detector)
+RUN_RAW_KEEP_D = 60
+#: the continuous runs are cut into 30-s windows (5 s overlap) for the BCG detector
+RUN_SEG_S, RUN_STEP_S = 30.0, 25.0
 MIN_QUALITY = 0.5
 CHECKS_KV = "hrv_checks"
 
@@ -53,9 +90,16 @@ DDL = """CREATE TABLE IF NOT EXISTS signal_chunks (
     received TEXT, PRIMARY KEY (t0, kind, source))"""
 
 
+RUNS_DDL = """CREATE TABLE IF NOT EXISTS rr_runs (
+    t0 REAL NOT NULL, t1 REAL NOT NULL, source TEXT NOT NULL, n INTEGER,
+    beats TEXT NOT NULL, received TEXT, PRIMARY KEY (t0, source))"""
+
+
 def ensure_schema(conn) -> None:
     conn.execute(DDL)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signal_chunks_kind_t0 ON signal_chunks(kind, t0)")
+    conn.execute(RUNS_DDL)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rr_runs_t1 ON rr_runs(t1)")
 
 
 def _finite(v) -> Optional[float]:
@@ -74,7 +118,7 @@ def _insert_beats(conn, beat_times: List[float], source: str) -> int:
     """File beat intervals in rr_intervals, one row per <=120 beats, stamped at the row's last
     beat (UTC ISO) so time-windowed readers place them right."""
     bt = sorted(float(t) for t in beat_times)
-    if len(bt) < 3:
+    if len(bt) < 3 or bt[-1] < time.time() - RR_INTERVALS_MAX_AGE_D * 86400:
         return 0
     n = 0
     for k in range(1, len(bt), 120):
@@ -82,9 +126,15 @@ def _insert_beats(conn, beat_times: List[float], source: str) -> int:
         rr = [round((b - a) * 1000.0, 1) for a, b in zip(seg, seg[1:]) if 0.25 <= b - a <= 2.5]
         if len(rr) < 2:
             continue
-        ts = datetime.fromtimestamp(seg[-1], timezone.utc).isoformat()
+        at = datetime.fromtimestamp(seg[-1], timezone.utc)
+        # the same beats filed before (a re-sent Apple series, the history backfill): once
+        if conn.execute("SELECT 1 FROM rr_intervals WHERE source = ? AND n = ? AND ts >= ? AND "
+                        "ts <= ? LIMIT 1",
+                        (source, len(rr), (at - timedelta(milliseconds=10)).isoformat(),
+                         (at + timedelta(milliseconds=10)).isoformat())).fetchone():
+            continue
         conn.execute("INSERT INTO rr_intervals (ts, rr_ms, n, source) VALUES (?,?,?,?)",
-                     (ts, json.dumps(rr), len(rr), source))
+                     (at.isoformat(), json.dumps(rr), len(rr), source))
         n += len(rr)
     return n
 
@@ -122,7 +172,11 @@ def _process(conn, kind: str, t0: float, rate: float, values: List[float], chann
     try:
         if kind == "beats":
             beats = [t0 + float(v) for v in values]
-            out.update(beats=len(beats), stored=_insert_beats(conn, beats, BEAT_SOURCE[kind]))
+            out.update(beats=len(beats), stored=_insert_beats(conn, beats, BEAT_SOURCE[kind]),
+                       runs=_store_runs(conn, beats, RUN_SOURCE[kind]))
+            return out
+        if kind == "wrist_bcg_run":
+            out.update(_process_run(conn, t0, meta))
             return out
         if kind == "wrist_bcg":
             from sleepctl.signals import bcg
@@ -141,6 +195,7 @@ def _process(conn, kind: str, t0: float, rate: float, values: List[float], chann
         out.update(beats=len(beats), quality=round(q, 2), hr_bpm=r.get("hr_bpm"))
         if q >= MIN_QUALITY and len(beats) >= 5:
             out["stored"] = _insert_beats(conn, beats, BEAT_SOURCE[kind])
+            out["runs"] = _store_runs(conn, beats, RUN_SOURCE[kind])
         if kind in ("ecg", "camera_ppg") and q >= MIN_QUALITY:
             rec = {"t": t0, "source": kind, "hr_bpm": r.get("hr_bpm"),
                    "rmssd_ms": _rmssd([b for b in beats
@@ -163,6 +218,7 @@ def record_chunks(conn, chunks: List[dict], source: str = "app",
     ensure_schema(conn)
     now = now or datetime.now(timezone.utc)
     stored, skipped, results = 0, 0, []
+    duplicates = 0
     for c in list(chunks or [])[:50]:
         kind = str((c or {}).get("kind") or "")
         spec = KINDS.get(kind)
@@ -170,14 +226,22 @@ def record_chunks(conn, chunks: List[dict], source: str = "app",
         rate = _finite((c or {}).get("rate_hz")) or 0.0
         vals = [v for v in ((c or {}).get("values") or []) if _finite(v) is not None]
         ch = int((c or {}).get("channels") or spec["channels"] if spec else 1)
+        max_age_d = (spec or {}).get("max_age_d", MAX_AGE_D)
         if (spec is None or t0 is None or not vals or len(vals) > spec["max_n"]
                 or ch != spec["channels"] or len(vals) % ch
                 or not (spec["rate"][0] <= rate <= spec["rate"][1])
-                or t0 > now.timestamp() + 300 or t0 < now.timestamp() - 14 * 86400):
+                or t0 > now.timestamp() + 300 or t0 < now.timestamp() - max_age_d * 86400):
             skipped += 1
             continue
         meta = c.get("meta") if isinstance(c.get("meta"), dict) else {}
         src = str(c.get("source") or source)[:20]
+        # The same chunk again (a retried upload, the phone's history backfill resuming): kept
+        # once, and its beats are not filed a second time.
+        prev = conn.execute("SELECT n FROM signal_chunks WHERE t0 = ? AND kind = ? AND source = ?",
+                            (t0, kind, src)).fetchone()
+        if prev is not None and prev[0] == len(vals):
+            duplicates += 1
+            continue
         conn.execute("INSERT OR REPLACE INTO signal_chunks (t0, kind, source, rate_hz, channels, n, "
                      "data, meta, received) VALUES (?,?,?,?,?,?,?,?,?)",
                      (t0, kind, src, rate, ch, len(vals),
@@ -186,7 +250,224 @@ def record_chunks(conn, chunks: List[dict], source: str = "app",
         stored += 1
         results.append(_process(conn, kind, t0, rate, [float(v) for v in vals], ch, meta))
     conn.commit()
-    return {"stored": stored, "skipped": skipped, "results": results}
+    out = {"stored": stored, "skipped": skipped, "results": results}
+    if duplicates:
+        out["duplicates"] = duplicates
+    return out
+
+
+# --------------------------------------------------------------- contiguous beat runs (rr_runs)
+def _split_runs(beat_times: List[float]) -> List[List[float]]:
+    """Sorted, de-duplicated beat times cut wherever an interval is not one plausible beat."""
+    bt = sorted(float(t) for t in beat_times if _finite(t) is not None)
+    runs: List[List[float]] = []
+    cur: List[float] = []
+    for b in bt:
+        if cur and b - cur[-1] < 1e-3:
+            continue                                     # the same beat twice
+        if cur and not (RUN_IBI_S[0] <= b - cur[-1] <= RUN_IBI_S[1]):
+            runs.append(cur)
+            cur = []
+        cur.append(b)
+    if cur:
+        runs.append(cur)
+    return [r for r in runs if len(r) >= 3]
+
+
+def _store_runs(conn, beat_times: List[float], source: str) -> int:
+    """File beat times as contiguous runs (exact times, offsets from the run's first beat).
+    Idempotent: a run with the same first beat and source replaces itself."""
+    n = 0
+    received = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for run in _split_runs(beat_times):
+        t0 = round(run[0], 3)
+        conn.execute("INSERT OR REPLACE INTO rr_runs (t0, t1, source, n, beats, received) "
+                     "VALUES (?,?,?,?,?,?)",
+                     (t0, round(run[-1], 3), source, len(run) - 1,
+                      json.dumps([round(b - t0, 3) for b in run]), received))
+        n += 1
+    return n
+
+
+def _run_beats(t0: float, rate: float, chans: List[List[float]],
+               hr_hint: Optional[float] = None) -> List[float]:
+    """Beat times of one continuous wrist run: the BCG detector over 30-s windows that overlap
+    by 5 s, each window owning the beats up to the middle of its overlaps (no beat twice, none
+    from a window's filter edge). A window the detector rejects (you moved) leaves a hole, and
+    the runs split there."""
+    from sleepctl.signals import bcg
+    n = min(len(c) for c in chans) if chans else 0
+    seg, step = int(RUN_SEG_S * rate), int(RUN_STEP_S * rate)
+    if n < int(bcg.MIN_DURATION_S * rate):
+        return []
+    starts = list(range(0, max(1, n - seg + 1), step))
+    if starts[-1] + seg < n:
+        starts.append(max(0, n - seg))                   # the tail
+    half = (seg - step) / 2.0 / rate
+    out: List[float] = []
+    for i, a in enumerate(starts):
+        b = min(n, a + seg)
+        ta = t0 + a / rate
+        r = bcg.beats(ta, rate, chans[0][a:b], chans[1][a:b], chans[2][a:b], hr_hint_bpm=hr_hint)
+        if float(r.get("quality") or 0.0) < MIN_QUALITY:
+            continue
+        lo = ta + (half if i > 0 else -1.0)
+        hi = (t0 + starts[i + 1] / rate + half) if i + 1 < len(starts) else t0 + n / rate + 1.0
+        out.extend(float(x) for x in (r.get("beats") or []) if lo <= float(x) < hi)
+    return sorted(out)
+
+
+def _process_run(conn, t0: float, meta: dict) -> dict:
+    """One part of a continuous Watch run arrived: stitch the parts there are (same
+    ``meta.run_t0``, ordered by time), find the beats, and (re)file the run's beats in rr_runs.
+    The beats go to rr_intervals once, when the last missing part arrives."""
+    run_t0 = _finite(meta.get("run_t0"))
+    run_t0 = t0 if run_t0 is None else run_t0
+    parts = int(_finite(meta.get("parts")) or 1)
+    rows = conn.execute("SELECT t0, rate_hz, data, meta FROM signal_chunks WHERE kind = "
+                        "'wrist_bcg_run' AND t0 >= ? AND t0 <= ? ORDER BY t0",
+                        (run_t0 - 1.0, run_t0 + 3600.0)).fetchall()
+    have = []
+    for rt0, rate, data, rmeta in rows:
+        try:
+            m = json.loads(rmeta) if rmeta else {}
+            rr0 = _finite(m.get("run_t0"))
+            if abs((rt0 if rr0 is None else rr0) - run_t0) < 1e-3:
+                have.append((rt0, float(rate), json.loads(data)))
+        except Exception:
+            continue
+    if not have:
+        return {}
+    rate = have[0][1]
+    beats: List[float] = []
+    # parts must butt up: a lost part leaves a hole, and the detector never runs across one
+    seg_t0, chans = None, [[], [], []]
+    for rt0, r, vals in have + [(None, rate, [])]:
+        if rt0 is not None and seg_t0 is not None and \
+                abs(rt0 - (seg_t0 + len(chans[0]) / rate)) <= 2.0 / rate and r == rate:
+            for c, v in enumerate(_channels(vals, 3)):
+                chans[c].extend(v)
+            continue
+        if seg_t0 is not None:
+            beats.extend(_run_beats(seg_t0, rate, chans, _finite(meta.get("hr_bpm"))))
+        if rt0 is None:
+            break
+        seg_t0, rate, chans = rt0, r, _channels(vals, 3)
+    span_hi = have[-1][0] + len(have[-1][2]) / 3.0 / rate + 5.0
+    conn.execute("DELETE FROM rr_runs WHERE source = ? AND t0 >= ? AND t0 <= ?",
+                 (RUN_SOURCE["wrist_bcg_run"], run_t0 - 1.0, span_hi))
+    out: dict = {"run_t0": run_t0, "parts": len(have), "of": parts, "beats": len(beats),
+                 "runs": _store_runs(conn, beats, RUN_SOURCE["wrist_bcg_run"])}
+    if len(have) >= parts:
+        out["stored"] = _insert_beats(conn, beats, BEAT_SOURCE["wrist_bcg_run"])
+    # the raw 100 Hz samples are large; the beats above are what is kept for good
+    conn.execute("DELETE FROM signal_chunks WHERE kind = 'wrist_bcg_run' AND t0 < ?",
+                 (time.time() - RUN_RAW_KEEP_D * 86400,))
+    return out
+
+
+def _iso_epoch(ts: str) -> Optional[float]:
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+#: rebuilding runs from rr_intervals: a batch whose first beat lands within this many seconds of
+#: where the run had got to continues it (the strap's batches are stamped when posted)
+RR_CHAIN_TOL_S = 2.0
+
+
+def _runs_from_rr_intervals(conn, lo: float, hi: float, skip_sources: set,
+                            only: Optional[set]) -> List[dict]:
+    """Contiguous runs rebuilt from ``rr_intervals`` (one row per batch, stamped at its last
+    beat or when it was posted). Consecutive batches of one source chain while each batch's first
+    beat falls within RR_CHAIN_TOL_S of the run's end; beat times then advance by the intervals
+    themselves, so the RR sequence is exact and the clock is the batch stamps'."""
+    lo_iso = datetime.fromtimestamp(lo - 5.0, timezone.utc).isoformat()
+    hi_iso = datetime.fromtimestamp(hi + 600.0, timezone.utc).isoformat()
+    try:
+        rows = conn.execute("SELECT ts, rr_ms, source FROM rr_intervals WHERE ts >= ? AND ts <= ? "
+                            "ORDER BY source, ts, id", (lo_iso, hi_iso)).fetchall()
+    except Exception:
+        return []
+    out: List[dict] = []
+    cur: Optional[dict] = None
+    for ts, rr_json, src in rows:
+        src = str(src or "")
+        if src in skip_sources or (only is not None and src not in only):
+            continue
+        t_last = _iso_epoch(ts)
+        try:
+            rr = [float(v) for v in json.loads(rr_json) if _finite(v) is not None]
+        except Exception:
+            continue
+        if t_last is None or not rr:
+            continue
+        first = t_last - sum(rr) / 1000.0
+        if cur is None or cur["source"] != src or abs(first - cur["end"]) > RR_CHAIN_TOL_S:
+            if cur is not None:
+                out.append(cur)
+            cur = {"source": src, "end": first, "beats": [], "exact": False}
+        t = cur["end"]
+        for v in rr:
+            t += v / 1000.0
+            cur["beats"].append((round(t, 3), round(v, 1)))
+        cur["end"] = t
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+def rr_run_records(conn, start_ts: float, end_ts: float,
+                   sources: Optional[List[str]] = None) -> List[dict]:
+    """Every contiguous beat run in [start_ts, end_ts], clipped to it, oldest first:
+    ``{"source", "t0", "t1", "n", "exact", "rr": [(t, rr_ms), ...]}``. ``exact`` runs come from
+    ``rr_runs`` (beat times as measured); the others are rebuilt from ``rr_intervals`` (sources
+    with no exact run in the window: the Verity / H10 strap, history from before rr_runs).
+    ``t`` is the unix time of the beat that ends the interval. Runs are raw: artefacts inside a
+    run (a missed or extra beat within 250-2500 ms) are the reader's to edit. ``sources`` limits
+    to those names (rr_runs names: watch_bcg_run, watch_bcg, apple_hrv, apple_ecg, camera_ppg;
+    rr_intervals names: verity, ...)."""
+    ensure_schema(conn)
+    lo, hi = float(start_ts), float(end_ts)
+    only = set(sources) if sources else None
+    runs: List[dict] = []
+    covered: set = set()
+    for t0, src, data in conn.execute(
+            "SELECT t0, source, beats FROM rr_runs WHERE t1 >= ? AND t0 <= ? ORDER BY t0",
+            (lo, hi)).fetchall():
+        covered.add(RUN_TO_RR_SOURCE.get(src, src))
+        if only is not None and src not in only:
+            continue
+        try:
+            bt = [float(t0) + float(x) for x in json.loads(data)]
+        except Exception:
+            continue
+        runs.append({"source": src, "exact": True,
+                     "beats": [(round(b, 3), round((b - a) * 1000.0, 1))
+                               for a, b in zip(bt, bt[1:])]})
+    runs += _runs_from_rr_intervals(conn, lo, hi, covered, only)
+    out = []
+    for r in runs:
+        rr = [(t, v) for t, v in r["beats"] if lo <= t <= hi]
+        if len(rr) < 2:
+            continue
+        out.append({"source": r["source"], "t0": round(rr[0][0] - rr[0][1] / 1000.0, 3),
+                    "t1": rr[-1][0], "n": len(rr), "exact": r["exact"], "rr": rr})
+    out.sort(key=lambda r: (r["t0"], r["source"]))
+    return out
+
+
+def rr_runs(conn, start_ts: float, end_ts: float) -> List[List[tuple]]:
+    """Contiguous RR series in [start_ts, end_ts]: ``[[(t, rr_ms), ...], ...]``, one list per
+    unbroken run, oldest first (``t`` = unix time of the beat ending the interval). Runs of
+    different sources may overlap in time (a strap and the Watch the same night):
+    :func:`rr_run_records` says which is which. Re-exported as ``app.bridge.rr_runs``."""
+    return [r["rr"] for r in rr_run_records(conn, start_ts, end_ts)]
 
 
 def chunks(conn, kind: str, lo: float, hi: float) -> List[dict]:
@@ -262,22 +543,98 @@ def recent_breathing(conn, now: Optional[float] = None, minutes: float = 3.0) ->
     The wrist is tried first; when it gives no clean window (a Watch off the wrist or on its
     charger sends a flat trace, an old build kept sending it) the phone's sonar still can --
     the nights the Watch misses are the nights the sonar runs (services.sonar_directive)."""
-    from sleepctl.signals import respiration
     now = now or datetime.now(timezone.utc).timestamp()
     for kind in ("wrist_acc_lf", "sonar"):
-        bi = _breath_input(conn, now - minutes * 60, now, kinds=(kind,))
-        if not bi:
-            continue
-        t0, rate, ch, kind = bi
-        if len(ch[0]) < rate * 60:
-            continue
-        wins = respiration.breathing_windows(t0, rate, *ch)
-        good = [w for w in wins if w.get("rate_bpm") and (w.get("quality") or 0) >= MIN_QUALITY]
-        if good and now - good[-1]["t"] <= 180:
-            w = good[-1]
-            return {"t": w["t"], "rate_bpm": w["rate_bpm"], "cv": w.get("cv"),
-                    "quality": w.get("quality"), "source": kind}
+        rb = _recent_breathing_of(conn, now, minutes, kind)
+        if rb:
+            return rb
     return None
+
+
+def _recent_breathing_of(conn, now: float, minutes: float, kind: str) -> Optional[dict]:
+    """``recent_breathing`` from one input (``wrist_acc_lf`` or ``sonar``), or None."""
+    from sleepctl.signals import respiration
+    bi = _breath_input(conn, now - minutes * 60, now, kinds=(kind,))
+    if not bi:
+        return None
+    t0, rate, ch, kind = bi
+    if len(ch[0]) < rate * 60:
+        return None
+    wins = respiration.breathing_windows(t0, rate, *ch)
+    good = [w for w in wins if w.get("rate_bpm") and (w.get("quality") or 0) >= MIN_QUALITY]
+    if good and now - good[-1]["t"] <= 180:
+        w = good[-1]
+        return {"t": w["t"], "rate_bpm": w["rate_bpm"], "cv": w.get("cv"),
+                "quality": w.get("quality"), "source": kind}
+    return None
+
+
+def _sonar_runs(conn, lo: float, hi: float) -> List[tuple]:
+    """The phone's sonar in [lo, hi] as contiguous runs ``[(t0, rate, I, Q), ...]``. Unlike
+    ``_stitch`` every run is kept: movement needs the whole window for its baseline, and a
+    filter must never run across a hole. A chunk that does not parse is skipped."""
+    runs: List[list] = []
+    for r in chunks(conn, "sonar", lo, hi):
+        try:
+            rate = float(r["rate_hz"])
+            vals = r["values"]
+            if int(r["channels"]) != 2 or not rate > 0 or len(vals) < 4 or len(vals) % 2:
+                continue
+            t0 = float(r["t0"])
+            i, q = [float(v) for v in vals[0::2]], [float(v) for v in vals[1::2]]
+        except Exception:
+            continue
+        cur = runs[-1] if runs else None
+        gap = None if cur is None else t0 - (cur[0] + len(cur[2]) / cur[1])
+        if cur is not None and cur[1] == rate and -1.0 <= gap <= 1.0:
+            cur[2].extend(i)
+            cur[3].extend(q)
+        elif cur is not None and gap < -1.0:
+            continue                                     # overlap: a duplicate upload
+        else:
+            runs.append([t0, rate, i, q])
+    return [tuple(r) for r in runs]
+
+
+#: Minutes of sonar the movement reading takes its baseline from.
+SONAR_MOVEMENT_WINDOW_MIN = 30.0
+
+
+def recent_sonar_movement(conn, now: Optional[float] = None,
+                          minutes: float = SONAR_MOVEMENT_WINDOW_MIN,
+                          breathing: Optional[dict] = None) -> Optional[dict]:
+    """Body movement from the phone's sonar echo over the last ``minutes``, for the live stage
+    on a night the wrist is not measuring it (``sleepctl.signals.sonar_motion``: the echo's
+    energy above the breathing band against the window's own still level)::
+
+        {"t", "index" 0..1, "moving_frac", "last_move_age_s", "still_s", "body_seen",
+         "quality", "n_blocks", "source": "phone_sonar", "confidence": 0.5}
+
+    None when there is no fresh sonar, too little of it, no tone in it, or anything fails.
+    ``body_seen`` says the same echo shows breathing right now (``breathing``, a
+    ``recent_breathing`` result, is used when it came from the sonar; else it is looked for
+    here): only then is its stillness the sleeper's and not an empty room's."""
+    try:
+        from sleepctl.signals import sonar_motion
+        now = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
+        lo = now - float(minutes) * 60.0
+        blocks: list = []
+        for t0, rate, i, q in _sonar_runs(conn, lo, now + 5.0):
+            blocks.extend(b for b in sonar_motion.blocks(t0, rate, i, q)
+                          if b[1] > lo and b[1] <= now + 5.0)
+        if not blocks or now - max(b[1] for b in blocks) > sonar_motion.MAX_AGE_S:
+            return None
+        seen = False
+        try:
+            br = breathing if (breathing or {}).get("source") == "sonar" else \
+                _recent_breathing_of(conn, now, 3.0, "sonar")
+            seen = bool(br and br.get("rate_bpm") and abs(now - float(br.get("t"))) <= 180.0
+                        and float(br.get("quality") or 0.0) >= MIN_QUALITY)
+        except Exception:
+            seen = False
+        return sonar_motion.summarize(blocks, body_seen=seen)
+    except Exception:
+        return None
 
 
 def night_summary(conn, lo: float, hi: float, snore_times: Optional[List[float]] = None) -> dict:
@@ -431,5 +788,6 @@ def latest_check(conn, within_h: float = 18.0) -> Optional[dict]:
     return out
 
 
-__all__ = ["record_chunks", "chunks", "recent_breathing", "night_summary", "latest_check",
+__all__ = ["record_chunks", "chunks", "recent_breathing", "recent_sonar_movement",
+           "night_summary", "latest_check",
            "KINDS", "BEAT_SOURCE"]

@@ -15,6 +15,7 @@ Stop (the ``stop`` command) hard-offs the side via ``turn_off_side()``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import threading
 import sys
@@ -152,6 +153,23 @@ class LiveDashboardDaemon:
         self._room_model_at: Optional[datetime] = None
         self._room_recorded_key: Optional[str] = None
         self._room_recorded_at: Optional[datetime] = None
+        # The thermal strategy (sleepctl.learning.thermal_strategy): tonight's terms, the offset
+        # they add to the controller's command on its way to the bed (eased in), the room's
+        # recent readings (its trend), the pre-warm check and the bed-surface shadow loop.
+        self._strategy_extra_f = 0.0
+        self._strategy_applied_f = 0.0
+        self._strategy_curve = (0.0, 0.0)
+        self._strategy: dict = {}
+        self._strategy_cache: dict = {}
+        self._room_hist: list = []
+        self._prewarm_lead_min = 0.0
+        self._prewarm_early_ok_min = 0.0
+        self._prewarm_state: dict = {}
+        self._surface_loop = None
+        self._surface_shadow: dict = {}
+        self._steady = None
+        self._hold_status: dict = {}
+        self._hold_writes: list = []
         controller = SleepController(cfg, setpoints=repo.latest_setpoints())
         self.cycle = ControlCycle(cfg, repo, controller)
         self.nightly = NightlyUpdater(cfg, repo)
@@ -1363,7 +1381,18 @@ class LiveDashboardDaemon:
                 or self.dry_run or self._session_running()):
             return False
         start = int(getattr(t, "bedtime_ready_from_hour", 20) or 20)
-        return now.hour >= start or now.hour < 5
+        if now.hour >= start or now.hour < 5:
+            return True
+        # A cold room starts the pre-warm earlier (thermal strategy; 0 = as before), and only
+        # when holding would warm the bed (_prewarm_is_warmer).
+        lead = float(getattr(self, "_prewarm_early_ok_min", 0.0) or 0.0)
+        if lead > 0:
+            try:
+                begin = now.replace(hour=start, minute=0, second=0, microsecond=0)
+                return begin - timedelta(minutes=lead) <= now < begin
+            except Exception:
+                return False
+        return False
 
     def _slept_tonight(self, now) -> bool:
         """Has a session run since this evening's get-in hold began?"""
@@ -1390,6 +1419,15 @@ class LiveDashboardDaemon:
             dial = level / 10.0
         # the curve starts from here when you get in (its first tick is not a slew from 85 F)
         ctl._last_target_f = float(level_to_fahrenheit(level))
+        if not self._slept_tonight(now):
+            # tonight's warm-only offset on the get-in hold (last night's cold wrist; thermal
+            # strategy, 0 = as before). The controller keeps the plain get-in as its start.
+            level = max(level, self._prewarm_hold_level())
+            dial = level / 10.0
+            try:
+                self._note_prewarm(frame, now, level)
+            except Exception as exc:
+                self._skip("pre-warm check", exc)
         if getattr(self, "_last_commanded_level", None) is not None:
             await self._guard_pod(frame, now)
         if self._user_override_active(now):
@@ -2256,7 +2294,10 @@ class LiveDashboardDaemon:
         weather source. The bias is applied to the thermal controller and surfaced."""
         if self.weather is None:
             return
-        loop_now = asyncio.get_event_loop().time()
+        # The monotonic clock itself (it is what a loop's time() returns). This method is not a
+        # coroutine: asking asyncio for "the current loop" from plain code answers only while
+        # the thread happens to have one, and raises once anything has closed it.
+        loop_now = time.monotonic()
         if self.precomp.get("trend") is not None and (loop_now - self._precomp_checked) < 1800:
             return
         self._precomp_checked = loop_now
@@ -2487,6 +2528,522 @@ class LiveDashboardDaemon:
                     self._room_recorded_at = stamp
         except Exception as exc:
             self._skip("room comfort", exc)
+
+    # ------------------------------------------------------------------ thermal strategy
+    STRATEGY_REFRESH_S = 1800.0
+    STRATEGY_RECORD_S = 600.0
+    ROOM_HIST_MIN_GAP_MIN = 4.0
+
+    def _note_room_point(self, room: dict, now_utc) -> None:
+        """Keep the bedroom's recent readings (for its trend): a Pod reading at its own sample
+        time, a live sensor at now minus its age. At most one point per few minutes, 4 h kept."""
+        f = room.get("f")
+        if f is None or room.get("source") in (None, "water", "pod_unreliable"):
+            return
+        at = None
+        if room.get("sample_at"):
+            try:
+                at = datetime.fromisoformat(str(room["sample_at"]))
+                at = at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+            except Exception:
+                at = None
+        if at is None:
+            at = now_utc - timedelta(minutes=float(room.get("age_min") or 0.0))
+        hist = self._room_hist
+        if hist and abs((at - hist[-1][0]).total_seconds()) < self.ROOM_HIST_MIN_GAP_MIN * 60:
+            return
+        hist.append((at, float(f)))
+        cut = now_utc - timedelta(hours=4)
+        self._room_hist = [p for p in hist if p[0] >= cut][-120:]
+
+    def _strategy_off(self) -> None:
+        """Today's behaviour exactly: no strategy offset, no early pre-warm, no widened band."""
+        ctl = self.cycle.controller
+        ctl.comfort_warm_widen_f = 0.0
+        self._strategy_extra_f = 0.0
+        self._strategy_curve = (0.0, 0.0)
+        self._prewarm_lead_min = 0.0
+        self._prewarm_early_ok_min = 0.0
+
+    def _apply_thermal_strategy(self, frame, now) -> None:
+        """Each temperature signal doing its own job (sleepctl.learning.thermal_strategy): last
+        night's wrist -> tonight's starting offset, the room's fall -> warmth ahead of it, a cold
+        room -> an earlier/stronger wake warm-up and onset pre-warm, a fever night -> a wider warm
+        side. Computes tonight's terms only: the offset is added to the controller's command on
+        its way to the bed (``_strategy_actuate``), so the controller's own decisions are exactly
+        today's. Each term is bounded and 0 without its signal; any failure is today. Never
+        raises."""
+        try:
+            from sleepctl.learning import thermal_strategy as ts
+            ctl = self.cycle.controller
+            t = self.cfg.tunables
+            now_utc = datetime.now(timezone.utc)
+            night = self.cycle.night_date(now)
+            room = self.room or {}
+            self._note_room_point(room, now_utc)
+            st = {"night": night, "terms": {}, "extra_f": 0.0,
+                  "surface_loop_live": bool(getattr(t, "surface_loop_live", False))}
+            if not bool(getattr(t, "thermal_strategy_enabled", True)):
+                self._strategy_off()
+                self._strategy = {**st, "status": "off (thermal_strategy_enabled false)"}
+                return
+            if self._simple():
+                self._strategy_off()
+                self._strategy = {**st, "status": "simple mode: the bed is your temperature"}
+                return
+            nap = str(getattr(self, "session_mode", "") or "").startswith("nap")
+            running = self._session_running()
+            conn = self.repo.conn
+            # Wrist and fever: once per night, re-read every 30 min (Health data lands by day).
+            cache = self._strategy_cache or {}
+            mono = time.monotonic()
+            if cache.get("night") != night or mono - float(cache.get("at", -1e9)) \
+                    > self.STRATEGY_REFRESH_S:
+                fever = ts.fever_tonight(conn, night)
+                dev = ts.wrist_deviation(conn, night)
+                try:
+                    from sleepctl.learning import comfort_correlates
+                    val = ts.wrist_validation(comfort_correlates.cached(conn))
+                except Exception:
+                    val = {"validated": False}
+                if fever.get("fever"):
+                    ts.mark_fever(conn, night, fever.get("signals") or [])
+                    if not (cache.get("night") == night and (cache.get("fever") or {}).get("fever")):
+                        self._log(f"thermal strategy: wrist temperature up with "
+                                  f"{', '.join(fever.get('signals') or [])}: comfort band's warm "
+                                  f"side widened {ts.FEVER_WARM_WIDEN_F:.0f}F, the night kept out "
+                                  f"of comfort learning")
+                cache = {"night": night, "at": mono, "fever": fever, "dev": dev, "val": val}
+                self._strategy_cache = cache
+            fever = bool((cache.get("fever") or {}).get("fever"))
+            validated = bool((cache.get("val") or {}).get("validated"))
+            w = ts.wrist_offset(cache.get("dev"), validated, fever)
+            wrist_f = 0.0 if nap else float(w["offset_f"])
+            # Room: the trend ahead, and how cold it is against your usual.
+            model = self._room_model or {}
+            room_ok = (bool(getattr(t, "room_comfort_enabled", True)) and room.get("f") is not None
+                       and room.get("source") not in (None, "water", "pod_unreliable"))
+            slope = ts.room_trend(self._room_hist, now_utc) if room_ok else None
+            if room_ok and running and not nap:
+                tb, twhy = ts.trend_bias(slope, room.get("age_min"),
+                                         float(model.get("slope", 0.3) or 0.0))
+            else:
+                tb, twhy = 0.0, ("no room reading" if not room_ok else "no session")
+            scale = (ts.room_cold_scale(room.get("f"), model.get("usual_room_f"))
+                     if room_ok else 0.0)
+            wb, wlead, wwhy = 0.0, 0.0, "no session"
+            if running and not nap:
+                try:
+                    wake_at = ctl._phase_wake(now, getattr(self.context, "required_wake_time",
+                                                           None))
+                except Exception:
+                    wake_at = None
+                wb, wlead, wwhy = ts.wake_pre_ramp(now, wake_at, ctl.effective_wake_window_min(),
+                                                   scale)
+            terms = {"wrist": round(wrist_f, 2), "room_trend": tb, "wake_room": wb}
+            if bool(getattr(t, "surface_loop_live", False)) and self._surface_loop is not None \
+                    and running and not nap:
+                terms["surface_loop"] = self._surface_loop.live_correction()
+            self._strategy_extra_f = ts.sum_terms(terms)
+            plan = ts.prewarm_plan(scale, max(0.0, wrist_f))
+            self._strategy_curve = (plan["curve_warm_f"], plan["ramp_speedup"])
+            ctl.comfort_warm_widen_f = ts.FEVER_WARM_WIDEN_F if fever else 0.0
+            self._prewarm_lead_min = plan["lead_min"]
+            self._prewarm_early_ok_min = (plan["lead_min"]
+                                          if plan["lead_min"] > 0 and self._prewarm_is_warmer(frame)
+                                          else 0.0)
+            dev = cache.get("dev") or {}
+            st.update({
+                "status": "on", "terms": terms, "extra_f": self._strategy_extra_f,
+                "applied_f": round(float(getattr(self, "_strategy_applied_f", 0.0) or 0.0), 2),
+                "wrist": {"offset_f": round(wrist_f, 2), "direction": w.get("direction"),
+                          "validated": validated, "why": w.get("why"),
+                          "dev_c": dev.get("dev_c"), "baseline_nights": dev.get("baseline_nights")},
+                "fever": {"on": fever, "signals": (cache.get("fever") or {}).get("signals"),
+                          "warm_widen_f": ctl.comfort_warm_widen_f},
+                "room": {"f": room.get("f"), "source": room.get("source"),
+                         "age_min": room.get("age_min"), "trend_f_per_h": slope,
+                         "trend_why": twhy, "cold_scale": scale},
+                "wake": {"bias_f": wb, "lead_min": wlead, "why": wwhy},
+                "prewarm": {**plan, "early_start_ok_min": self._prewarm_early_ok_min,
+                            **({k: v for k, v in (self._prewarm_state or {}).items()
+                                if k != "night"} if (self._prewarm_state or {}).get("night")
+                               == night else {})},
+            })
+            self._strategy = st
+            # tonight's private record for the learners, every 10 min of a night session
+            if running and not nap:
+                last = getattr(self, "_strategy_recorded_mono", None)
+                if last is None or mono - last >= self.STRATEGY_RECORD_S:
+                    self._strategy_recorded_mono = mono
+                    ts.record_night(
+                        conn, night, room_trend_f_h=slope,
+                        wrist_dev_f=(round(float(dev["dev_c"]) * 1.8, 2)
+                                     if dev.get("dev_c") is not None else None),
+                        wrist_offset_f=round(wrist_f, 2), fever=fever or None,
+                        room_cold_scale=scale)
+        except Exception as exc:
+            self._skip("thermal strategy", exc, note="today's behaviour kept")
+            try:
+                self._strategy_off()
+                self._strategy = {"status": f"error ({type(exc).__name__}): today's behaviour"}
+            except Exception:
+                pass
+
+    #: The strategy offset moves at most this much per control tick (a new term eases in).
+    STRATEGY_SLEW_F = 0.5
+    _STRATEGY_STATES = ("induction", "maintenance", "wake_recovery", "wake_window")
+
+    def _strategy_actuate(self, decision, now):
+        """The command on its way to the bed: the controller's decision (exactly today's) plus
+        the strategy offset, through ``thermal_strategy.offset_target`` -- never colder than the
+        decision, within the comfort band's warm side, eased in at ``STRATEGY_SLEW_F`` per tick.
+        Returns the SAME decision object when there is nothing to add (the bed gets exactly what
+        it got before); otherwise a copy (the controller keeps its own). Never raises."""
+        if decision is None:
+            return decision
+        try:
+            from dataclasses import replace
+
+            from sleepctl.learning import thermal_strategy as ts
+            ctl = self.cycle.controller
+            state = getattr(decision.state, "value", str(decision.state))
+            nap = str(getattr(self, "session_mode", "") or "").startswith("nap")
+            want = float(getattr(self, "_strategy_extra_f", 0.0) or 0.0)
+            curve_w, curve_s = getattr(self, "_strategy_curve", (0.0, 0.0)) or (0.0, 0.0)
+            if (state not in self._STRATEGY_STATES or nap or self.mode != "auto"
+                    or not self._session_running()):
+                self._strategy_applied_f = 0.0
+                self._strategy_last_f = None
+                return decision
+            today = float(decision.target_temp_f)
+            target = today
+            why = None
+            reason = str(decision.reason or "")
+            if state == "induction" and reason.startswith("bedtime curve") and (curve_w or curve_s):
+                # your bedtime curve, tonight's version: warmer by the wrist term, sooner in a
+                # cold room -- slew-limited from what the bed was last given, never below today
+                got = ctl._bedtime_curve_target(decision.state, now, self.cfg,
+                                                warm_offset_f=curve_w, ramp_speedup=curve_s)
+                if got is not None:
+                    step = float(getattr(self.cfg.tunables, "max_step_f", 2.0) or 2.0)
+                    prev = getattr(self, "_strategy_last_f", None)
+                    # the session's first tick is the controller's own (its slew from the hold)
+                    f = today if prev is None else min(float(got[0]), float(prev) + step)
+                    target = max(today, f)
+                    why = f"bedtime curve +{target - today:.1f}F (thermal strategy)"
+                self._strategy_applied_f = round(target - today, 3)
+            else:
+                cur = float(getattr(self, "_strategy_applied_f", 0.0) or 0.0)
+                cur = cur + max(-self.STRATEGY_SLEW_F, min(self.STRATEGY_SLEW_F, want - cur))
+                self._strategy_applied_f = round(cur, 3)
+                if abs(cur) > 1e-9:
+                    band = getattr(ctl, "comfort_profile", None) or {}
+                    hi = None
+                    if band.get("warm_edge_f") is not None:
+                        t = self.cfg.tunables
+                        hi = float(band["warm_edge_f"]) + float(
+                            getattr(t, "comfort_clamp_margin_f", 0.0) or 0.0)
+                        neutral = getattr(ctl.thermal, "measured_neutral_f", None)
+                        allow = float(getattr(t, "comfort_clamp_warm_allowance_f", 0.0) or 0.0)
+                        if neutral is not None and allow > 0:
+                            hi = max(hi, float(neutral) + allow)
+                        hi += float(getattr(ctl, "comfort_warm_widen_f", 0.0) or 0.0)
+                    target = ts.offset_target(today, cur, band.get("cool_edge_f"), hi,
+                                              getattr(ctl, "session_floor_f", None))
+                    why = f"thermal strategy {target - today:+.1f}F"
+            self._strategy_last_f = target
+            if abs(target - today) < 1e-9:
+                return decision
+            from sleepctl.controller.calibration import clamp_fahrenheit
+            target = float(clamp_fahrenheit(target))
+            level = ctl.thermal.to_level(target)
+            payload = dict(decision.log_payload or {})
+            payload["controller_target_f"] = round(today, 2)
+            payload["controller_target_level"] = decision.target_level
+            return replace(decision, target_temp_f=round(target, 2), target_level=level,
+                           reason=f"{reason}; {why}", log_payload=payload)
+        except Exception as exc:
+            self._skip("thermal strategy actuation", exc, note="the controller's command stands")
+            return decision
+
+    def _prewarm_hold_level(self) -> int:
+        """The pre-bed hold level the bedtime curve starts from, with tonight's warm offset."""
+        from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
+        dial = float(getattr(self.cfg.tunables, "bedtime_get_in_dial", -2.0))
+        level = int(round(max(-10.0, min(10.0, dial)) * 10))
+        off = max(0.0, float((getattr(self, "_strategy_curve", None) or (0.0, 0.0))[0] or 0.0))
+        if off > 0:
+            level = max(level, int(fahrenheit_to_level(float(level_to_fahrenheit(level)) + off)))
+        return max(-100, min(100, level))
+
+    def _prewarm_is_warmer(self, frame) -> bool:
+        """Starting the pre-bed hold early may only ever warm the bed: the Pod's own target must
+        not be warmer than the hold (an app schedule running warmer is left alone)."""
+        try:
+            tl = getattr(frame, "target_level", None) if frame is not None else None
+            return tl is None or int(tl) <= self._prewarm_hold_level()
+        except Exception:
+            return False
+
+    def _note_prewarm(self, frame, now, level: int) -> None:
+        """Did the bed reach the pre-bed temperature before you got in? Tracks the water (device
+        level within 5 of the hold) and, when there is one, the bed-surface reading."""
+        night = self.cycle.night_date(now)
+        st = self._prewarm_state if (self._prewarm_state or {}).get("night") == night else {}
+        if not st:
+            st = {"night": night, "started_at": now.isoformat(timespec="minutes"),
+                  "target_level": int(level), "reached_at": None}
+        st["target_level"] = int(level)
+        dl = getattr(frame, "device_level", None) if frame is not None else None
+        if dl is not None and st.get("reached_at") is None and abs(int(dl) - int(level)) <= 5:
+            st["reached_at"] = now.isoformat(timespec="minutes")
+        sf = getattr(frame, "bed_temp_f", None) if frame is not None else None
+        if sf is None:
+            reader = getattr(self.client, "bed_surface_reading", None)
+            try:
+                got = reader() if callable(reader) else None
+                sf = got[0] if got else None
+            except Exception:
+                sf = None
+        if sf is not None:
+            st["surface_f"] = round(float(sf), 1)
+        self._prewarm_state = st
+
+    def _prewarm_entry(self, now) -> None:
+        """At bed entry: freeze whether the pre-warm had arrived, onto tonight's record."""
+        st = self._prewarm_state or {}
+        night = self.cycle.night_date(now)
+        if st.get("night") != night or st.get("entry_at"):
+            return
+        st["entry_at"] = now.isoformat(timespec="minutes")
+        reached = st.get("reached_at")
+        st["reached_before_entry"] = reached is not None
+        if reached:
+            try:
+                st["reached_min_before_entry"] = round(
+                    (now - datetime.fromisoformat(reached)).total_seconds() / 60.0, 0)
+            except Exception:
+                pass
+        self._prewarm_state = st
+        try:
+            from sleepctl.learning import thermal_strategy as ts
+            ts.record_night(self.repo.conn, night,
+                            prewarm_reached=st["reached_before_entry"],
+                            prewarm_min_ahead=st.get("reached_min_before_entry"))
+            self._log("pre-warm: the bed " + ("had reached" if reached else "had NOT reached")
+                      + " the get-in temperature when you got in")
+        except Exception as exc:
+            self._skip("pre-warm record", exc)
+
+    def _surface_now(self, frame, now_utc):
+        """``(°F, sample time UTC, source)`` of the bed surface: the Pod's newest ``tempBedC`` with
+        its own sample time (35-70 min late: the populated source on Eight Sleep's feed), else
+        the frame's live reading (free-sleep's cover sensor / an external one), stamped now."""
+        reader = getattr(self.client, "bed_surface_reading", None)
+        if callable(reader):
+            try:
+                got = reader()
+            except Exception:
+                got = None
+            if got:
+                return (float(got[0]), got[1], "pod_trends")
+        f = getattr(frame, "bed_temp_f", None) if frame is not None else None
+        if f is not None:
+            return (float(f), now_utc, getattr(self, "_bed_temp_source", None) or "pod_live")
+        return None
+
+    def _surface_shadow_tick(self, frame, decision, now) -> None:
+        """The closed loop on the bed SURFACE, in shadow (controller.surface_loop): what it would
+        command beside what the bed got, on the decision's telemetry and tonight's summary. It
+        writes nothing to the bed; ``surface_loop_live`` alone would add its correction (via
+        the strategy terms, next tick). Never raises."""
+        if decision is None:
+            return
+        try:
+            from sleepctl.controller.surface_loop import SurfaceLoop, load_calibration
+            from sleepctl.learning import thermal_strategy as ts
+            running = self._session_running()
+            if running:
+                self._prewarm_entry(now)
+            if not running or str(getattr(self, "session_mode", "") or "").startswith("nap"):
+                self._surface_shadow = {"status": "no night session"}
+                return
+            if self._owner_hold(now)[0] is not None:
+                # the bed is holding YOUR level: the steady hold (live) owns the surface loop
+                self._surface_shadow = {"status": "your setting: steady hold is live"}
+                return
+            ctl = self.cycle.controller
+            now_utc = datetime.now(timezone.utc)
+            night = self.cycle.night_date(now)
+            loop = self._surface_loop
+            if loop is None or loop.night != night:
+                if loop is not None:
+                    loop.save(self.repo.conn)
+                loop = SurfaceLoop(load_calibration(self.repo.conn))
+                self._surface_loop = loop
+            band = getattr(ctl, "comfort_profile", None) or {}
+            state = getattr(decision.state, "value", str(decision.state))
+            pres = getattr(frame, "presence", None) if frame is not None else None
+            occupied = (True if pres is True or (pres is None and state in (
+                "maintenance", "wake_recovery", "wake_window", "induction")) else
+                False if pres is False else None)
+            live_corr = float((self._strategy or {}).get("terms", {}).get("surface_loop") or 0.0)
+            surface = self._surface_now(frame, now_utc)
+            out = loop.tick(now_utc, night, decision.target_temp_f, occupied, surface,
+                            cool_edge_f=band.get("cool_edge_f"),
+                            warm_edge_f=band.get("warm_edge_f"),
+                            floor_f=getattr(ctl, "session_floor_f", None),
+                            open_loop_f=decision.target_temp_f - live_corr)
+            out["live"] = bool(getattr(self.cfg.tunables, "surface_loop_live", False))
+            self._surface_shadow = out
+            try:
+                if isinstance(decision.log_payload, dict):
+                    decision.log_payload["thermal_strategy"] = {
+                        k: v for k, v in (self._strategy or {}).items()
+                        if k in ("status", "terms", "extra_f")}
+                    decision.log_payload["thermal_strategy"]["applied_f"] = round(
+                        float(getattr(self, "_strategy_applied_f", 0.0) or 0.0), 3)
+                    decision.log_payload["surface_shadow"] = {
+                        k: out.get(k) for k in ("status", "shadow_f", "divergence_f",
+                                                "correction_f", "error_f", "surface_age_min",
+                                                "uncommanded_rise_f", "live")}
+            except Exception:
+                pass
+            if out.get("new_sample") and occupied and surface is not None:
+                ts.record_night(self.repo.conn, night, surface_f=surface[0])
+            if out.get("uncommanded_rise_f") is not None and \
+                    loop.stats.get("rise_episodes", 0) != getattr(self, "_rise_logged", 0):
+                self._rise_logged = loop.stats.get("rise_episodes", 0)
+                self._emit_event("thermal", "info", "surface_rise_uncommanded",
+                                 "The bed surface rose without a warmer command (heating up "
+                                 "under the duvet?). Shadow only: the surface loop would have "
+                                 f"eased to {out['shadow_f']:.1f}F.",
+                                 {"rise_f": out["uncommanded_rise_f"], "shadow_f": out["shadow_f"],
+                                  "actual_f": out.get("actual_f"), "actuated": False})
+            mono = time.monotonic()
+            if mono - getattr(self, "_surface_saved_mono", -1e9) >= self.STRATEGY_RECORD_S:
+                self._surface_saved_mono = mono
+                loop.save(self.repo.conn)
+        except Exception as exc:
+            self._skip("surface shadow loop", exc)
+
+    # ------------------------------------------------------------------ steady hold
+    def _owner_hold(self, now):
+        """``(key, level)`` of the level YOU chose and the bed is holding -- Manual mode, or a
+        change of yours held in Auto -- else ``(None, None)``. The key changes with every new
+        owner setting (the steady hold resets on it)."""
+        try:
+            if not self.power_on or self.paused or self.away:
+                return None, None
+            uo = getattr(self, "_user_override", None)
+            uo_on = bool(uo and self._user_override_active(now))
+            if uo_on and uo.get("side_off"):
+                return None, None                      # a side switched off is not a level
+            if self.mode == "manual" and self.manual_target_f is not None:
+                # a hand on the Pod in Manual becomes the manual level (_set_manual_level): the
+                # same key either way, so the hold does not restart when that hold lapses
+                level = (int(uo["level"]) if uo_on else
+                         int(self.cycle.controller.thermal.to_level(float(self.manual_target_f))))
+                return ("manual", level), level
+            if self.mode == "auto" and uo_on:
+                at = uo.get("at")
+                return (("hold", int(uo["level"]),
+                         at.isoformat() if isinstance(at, datetime) else str(at)),
+                        int(uo["level"]))
+        except Exception:
+            pass
+        return None, None
+
+    def _hold_desired(self, level: int) -> int:
+        """Your level plus the steady hold's correction, when the hold is live on that level."""
+        sh = getattr(self, "_steady", None)
+        if (sh is None or not bool(getattr(self.cfg.tunables, "surface_hold_live", True))
+                or sh.owner_level is None or int(sh.owner_level) != int(level)):
+            return int(level)
+        return int(sh._level())
+
+    def _hold_occupied(self, frame) -> Optional[bool]:
+        pres = getattr(frame, "presence", None) if frame is not None else None
+        if pres is not None:
+            return bool(pres)
+        state = getattr(getattr(self.cycle.controller, "sm", None), "state", None)
+        # no presence reading: a night session the controller believes you are asleep in
+        if getattr(state, "value", "") in ("maintenance", "wake_recovery", "wake_window"):
+            return True
+        return None
+
+    async def _steady_hold_tick(self, frame, now) -> None:
+        """Hold the bed SURFACE where your chosen level put it (controller.steady_hold). Writes
+        your level + a slow, bounded correction; nothing at all with ``surface_hold_live`` off,
+        no owner setting, an empty bed, unknown presence or no fresh surface reading. Never
+        raises."""
+        try:
+            if not bool(getattr(self.cfg.tunables, "surface_hold_live", True)):
+                self._steady = None
+                self._hold_status = {"status": "off (surface_hold_live false)"}
+                return
+            from sleepctl.controller.steady_hold import SteadyHold
+            key, level = self._owner_hold(now)
+            sh = getattr(self, "_steady", None)
+            if sh is None:
+                sh = self._steady = SteadyHold()
+            now_utc = datetime.now(timezone.utc)
+            out = sh.tick(now_utc, key, level, self._hold_occupied(frame),
+                          self._surface_now(frame, now_utc), night=self.cycle.night_date(now))
+            self._hold_status = out
+            for ev in out.get("events") or []:
+                self._log(f"steady hold: {ev}")
+            mono = time.monotonic()
+            if mono - getattr(self, "_hold_saved_mono", -1e9) >= self.STRATEGY_RECORD_S:
+                self._hold_saved_mono = mono
+                sh.save(self.repo.conn)
+            desired = out.get("level")
+            cmd = getattr(self, "_last_commanded_level", None)
+            if level is None or desired is None or cmd is None or int(desired) == int(cmd):
+                return
+            await self._set_level(int(desired))
+            self._remember_hold_write(int(desired), now)
+            if self.mode == "manual":
+                self._manual_written = (int(desired), mono)
+            delta = int(desired) - int(cmd)
+            self._log(f"steady hold: level {cmd} -> {desired} (yours {level}; surface "
+                      f"{out.get('measured_f')}F vs reference {out.get('reference_f')}F)")
+            self._emit_event("thermal", "info", "steady_hold_correction",
+                             f"steady hold: level {cmd} -> {desired} (yours {level})",
+                             {"reason": "steady hold", "reference_f": out.get("reference_f"),
+                              "measured_f": out.get("measured_f"), "error_f": out.get("error_f"),
+                              "level_delta": delta, "level": int(desired),
+                              "owner_level": int(level),
+                              "correction_levels": out.get("correction_levels"),
+                              "status": out.get("status")})
+        except Exception as exc:
+            self._skip("steady hold", exc, note="your level is held as written")
+
+    def _hold_brief(self) -> dict:
+        """For /status: ``{reference_f, measured_f, error_f, correcting, ...}`` -- the app's
+        "holding 85.2F"."""
+        h = getattr(self, "_hold_status", None) or {}
+        return {"live": bool(getattr(self.cfg.tunables, "surface_hold_live", True)),
+                "status": h.get("status"), "owner_level": h.get("owner_level"),
+                "reference_f": h.get("reference_f"), "measured_f": h.get("measured_f"),
+                "error_f": h.get("error_f"), "correcting": bool(h.get("correcting")),
+                "level": h.get("level"), "correction_levels": h.get("correction_levels"),
+                "surface_age_min": h.get("surface_age_min")}
+
+    def _remember_hold_write(self, level: int, now) -> None:
+        """The pod guard must know the hold's writes are ours (``_ours_recently``) -- but only the
+        latest two: a tap of yours landing on a level the hold passed through an hour ago is a
+        tap, not our echo."""
+        mine = list(getattr(self, "_hold_writes", []) or [])
+        ours = list(getattr(self, "_our_levels", []) or [])
+        if ours and int(ours[-1][0]) == int(level):
+            mine.append(ours[-1])
+        old, mine = mine[:-2], mine[-2:]
+        self._hold_writes = mine
+        if old:
+            self._our_levels = [e for e in ours if e not in old]
+            self._save_our_levels()
 
     BIAS_FLOOR_KV_KEY = "night_bias_floor"
 
@@ -3099,29 +3656,44 @@ class LiveDashboardDaemon:
 
     #: one-time pull of every night Eight Sleep has (it only serves what is asked for)
     EIGHT_BACKFILL_KEY = "eight_history_backfilled"
+    #: how often the paced backfill checks whether a step is due (it is cheap when it is not)
+    EIGHT_BACKFILL_CHECK_S = 60.0
 
     async def _eight_backfill(self) -> None:
-        fn = getattr(self.client, "backfill_history", None)
-        if fn is None or getattr(self, "_eight_backfill_done", False):
+        """The account's whole Eight Sleep history, a window at a time (learning.eight_backfill):
+        read-only GETs, one per ~2 min, in daytime quiet hours (or when asked through the diag
+        action), NEVER while a night or nap session is running; resumable and idempotent."""
+        if not callable(getattr(self.client, "fetch_trends_window", None)):
+            return                                     # free-sleep, the simulator
+        mono = time.monotonic()
+        last = getattr(self, "_eight_backfill_mono", None)
+        if last is not None and mono - last < self.EIGHT_BACKFILL_CHECK_S:
             return
-        self._eight_backfill_done = True
+        self._eight_backfill_mono = mono
         try:
-            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
-                                         (self.EIGHT_BACKFILL_KEY,)).fetchone()
-            if row:
+            from sleepctl.learning import eight_backfill
+            busy = bool(self._session_running() or getattr(self, "nap_deadline", None) is not None
+                        or (getattr(self, "comfort", None) is not None
+                            and not getattr(self.comfort, "done", True)))
+            res = await eight_backfill.step(self.repo.conn, self.client, session_running=busy)
+            if not res.get("ran"):
                 return
-            days = await fn()
-            from sleepctl.learning.wearable_consensus import store_eight_nights, store_pod_hypnogram
-            n = store_eight_nights(self.repo.conn, days)
-            segs = store_pod_hypnogram(self.repo.conn, getattr(self.client, "pod_hypnogram", None))
-            self.repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
-                                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                                   (self.EIGHT_BACKFILL_KEY, datetime.now().isoformat()))
-            self.repo.conn.commit()
-            self._log(f"Eight Sleep history backfill: {len(days)} recorded night(s) found, "
-                      f"{n} kept, {segs} stage segment(s) added")
+            st = res.get("state") or {}
+            if st.get("last_error") and st.get("consecutive_errors"):
+                if st.get("consecutive_errors") in (1, 5, 20):
+                    self._log(f"Eight Sleep history backfill: request failed, will retry "
+                              f"({st.get('last_error')})")
+                return
+            if st.get("phase") == "done" and not getattr(self, "_eight_backfill_logged", False):
+                self._eight_backfill_logged = True
+                self._log(f"Eight Sleep history backfill finished: {st.get('windows')} window(s), "
+                          f"{st.get('nights_kept')} night(s) kept, {st.get('segments_added')} "
+                          f"stage segment(s), {st.get('intervals_kept')} interval(s); oldest "
+                          f"night {st.get('oldest_night')}")
+            elif st.get("windows") and st["windows"] % 10 == 0 and st.get("phase") == "trends":
+                self._log(f"Eight Sleep history backfill: {st['windows']} window(s) back to "
+                          f"{st.get('cursor')}, {st.get('nights_kept')} night(s) kept so far")
         except Exception as exc:
-            self._eight_backfill_done = False          # try again next tick
             self._skip("eight history backfill", exc)
 
     def _log_sensor_inventory(self) -> None:
@@ -3372,6 +3944,12 @@ class LiveDashboardDaemon:
                                "usual_f": ((self.precomp.get("room") or {}).get("model")
                                            or {}).get("usual_room_f"),
                                "reason": (self.precomp.get("room") or {}).get("reason")},
+                      # Each signal's job tonight (learning.thermal_strategy) and what the
+                      # bed-surface loop would command, shadow only (controller.surface_loop).
+                      "thermal_strategy": getattr(self, "_strategy", None) or {},
+                      "surface_shadow": getattr(self, "_surface_shadow", None) or {},
+                      # your chosen level held steady on the measured surface (LIVE)
+                      "hold": self._hold_brief(),
                       "device": self._safe_device_status(),
                       "experiment": self.active_experiment,
                       "efficacy_arm": self.efficacy_arm,
@@ -3635,7 +4213,7 @@ class LiveDashboardDaemon:
         """Append a throttled (~60s) copy of ``snapshot`` to ``state_history`` (see
         ``Repository.record_state_snapshot``) so /diag/history has a real trend, not just the
         latest instant. Best-effort: a DB hiccup here must never affect the control loop."""
-        now = asyncio.get_event_loop().time()
+        now = time.monotonic()           # not a coroutine: see _refresh_precomp
         if now - self._last_history_ts < 60.0:
             return
         self._last_history_ts = now
@@ -3824,6 +4402,35 @@ class LiveDashboardDaemon:
                       "bed's own movement and breathing")
             self._eight_gap_logged = True
 
+    @contextlib.contextmanager
+    def _worker_repo(self):
+        """A Repository on its OWN connection to the same database, for a background thread.
+
+        ``self.repo`` belongs to the control loop. The folder import and the plug scan / relocate
+        threads used to write and commit through that same connection, and sqlite3 keeps one
+        transaction per connection: a worker's commit landed between the loop's statement and
+        the loop's own commit (and the reverse), so either side could raise "cannot commit - no
+        transaction is active" / "cannot start a transaction within a transaction", and the
+        loop's half-written work was committed by whichever thread got there first. On separate
+        connections that is ordinary write-lock waiting (busy_timeout), the same as against the
+        API process.
+
+        An in-memory database exists only on its one connection, so there the loop's own repo
+        is handed back (and left open)."""
+        path = str(getattr(self.repo, "path", "") or "")
+        if not path or path == ":memory:" or path.startswith("file::memory:"):
+            yield self.repo
+            return
+        from sleepctl.storage.repository import Repository
+        repo = Repository(path, check_same_thread=False, ensure_schema=False)
+        try:
+            yield repo
+        finally:
+            try:
+                repo.close()
+            except Exception:
+                pass
+
     #: How often the Health Auto Export cloud-folder mirror is checked for a new export.
     HEALTH_DROP_EVERY_S = 600.0
 
@@ -3841,7 +4448,8 @@ class LiveDashboardDaemon:
         def _run():
             try:
                 from app import apple_health
-                out = apple_health.import_drop_folders(self.repo.conn)
+                with self._worker_repo() as repo:
+                    out = apple_health.import_drop_folders(repo.conn)
                 if out.get("read") or out.get("errors"):
                     self._log(f"Apple Health folder import: {out['read']} file(s), "
                               f"{out['stored']} point(s)/segment(s), {out['errors']} error(s)")
@@ -3883,7 +4491,8 @@ class LiveDashboardDaemon:
             def _run_wiz():
                 try:
                     from app import services as _svc
-                    ip = _svc.wiz_relocate(self.repo)
+                    with self._worker_repo() as repo:
+                        ip = _svc.wiz_relocate(repo)
                     if ip:
                         self._log(f"wake plug (WiZ) found at a new address ({ip})")
                 except Exception as exc:
@@ -3902,14 +4511,15 @@ class LiveDashboardDaemon:
                 ip, ver = hit.get("ip"), hit.get("version")
                 if ip and (ip != old_ip or (ver and str(ver) != str(old_ver))):
                     from app import services as _svc
-                    cur = _svc._get_plug_config(self.repo)
-                    new_cfg = dict(cur.get("config") or {})
-                    if new_cfg.get("device_id") == device_id:
-                        new_cfg["ip"] = ip
-                        if ver:
-                            new_cfg["version"] = str(ver)
-                        _svc.plug_config_update(self.repo, {"config": new_cfg})
-                        self._log(f"wake plug found at a new address ({ip})")
+                    with self._worker_repo() as repo:
+                        cur = _svc._get_plug_config(repo)
+                        new_cfg = dict(cur.get("config") or {})
+                        if new_cfg.get("device_id") == device_id:
+                            new_cfg["ip"] = ip
+                            if ver:
+                                new_cfg["version"] = str(ver)
+                            _svc.plug_config_update(repo, {"config": new_cfg})
+                            self._log(f"wake plug found at a new address ({ip})")
             except Exception as exc:
                 self._log(f"wake plug relocate skipped: {exc!r}")
             finally:
@@ -3939,7 +4549,8 @@ class LiveDashboardDaemon:
         def _run():
             try:
                 from app import services as _svc
-                out = _svc.plug_scan(self.repo)
+                with self._worker_repo() as repo:
+                    out = _svc.plug_scan(repo)
                 devs = out.get("devices") or []
                 n_wiz = sum(1 for x in devs if x.get("kind") == "wiz")
                 if out.get("configured"):
@@ -4110,6 +4721,7 @@ class LiveDashboardDaemon:
                     self._skip("manual adopt", exc)
             return
         level = self.cycle.controller.thermal.to_level(self.manual_target_f)
+        level = self._hold_desired(level)          # + the steady hold's correction, if any
         last = getattr(self, "_manual_written", None)
         if last and last[0] == level and mono - last[1] < self.MANUAL_KEEPALIVE_S:
             return
@@ -5079,6 +5691,8 @@ class LiveDashboardDaemon:
 
         * breathing from wrist motion (else the phone's sonar) becomes the frame's breathing rate
           when nothing else gives one -- the onset and stage logic read it;
+        * body movement from the phone's sonar echo goes to the stager (never to the frame)
+          while no worn wrist band is sending movement counts (``_sonar_movement_tick``);
         * every 5 min in a session, breathing pauses (wrist / sonar / the snore->silence->gasp
           sound) and position changes go to the night-event log, where a pause before an
           awakening marks it "breathing" (not the bed) for the controller and the learners;
@@ -5100,6 +5714,7 @@ class LiveDashboardDaemon:
             self.cycle.controller.note_breathing(self._breath_cache[1])
         except Exception as exc:
             self._skip("wrist breathing", exc)
+        self._sonar_movement_tick(mono)
         try:
             if self._session_running() and mono - getattr(self, "_derived_ev_mono", 0.0) >= 300:
                 self._derived_ev_mono = mono
@@ -5125,6 +5740,41 @@ class LiveDashboardDaemon:
         except Exception as exc:
             self._skip("stand test", exc)
 
+    #: Seconds between looks at the phone's sonar movement (the phone uploads once a minute).
+    _SONAR_MOVEMENT_EVERY_S = 30.0
+
+    def _sonar_movement_tick(self, mono: float) -> None:
+        """The nightstand phone's sonar as a MOVEMENT input for staging, on a night the wrist is
+        not measuring it (learning.biosignals.recent_sonar_movement, signals.sonar_motion).
+
+        Handed to the controller (``note_sonar_movement``) and the stage feature log only
+        while NO worn wrist band is sending movement counts (``bridge.wrist_movement_live``:
+        the Watch not streaming, or saying it is off the wrist); otherwise, and on any failure,
+        None -- the staging chain exactly as it runs without it. It is a labelled
+        ("phone_sonar"), low-confidence reading that can doubt or allow DEEP. It is never
+        written to ``frame.movement`` or the actigraphy history, so it cannot call anyone
+        awake, end or pause a night, or feed bed-exit."""
+        mv = None
+        try:
+            if not bridge.wrist_movement_live(self.repo.conn):
+                last = getattr(self, "_sonar_mv_cache", None)
+                if last is None or mono - last[0] >= self._SONAR_MOVEMENT_EVERY_S:
+                    from sleepctl.learning import biosignals
+                    cached = getattr(self, "_breath_cache", None)
+                    last = self._sonar_mv_cache = (mono, biosignals.recent_sonar_movement(
+                        self.repo.conn, breathing=cached[1] if cached else None))
+                mv = last[1]
+        except Exception as exc:
+            mv = None
+            self._skip("sonar movement", exc)
+        self._sonar_movement = mv
+        try:
+            note = getattr(self.cycle.controller, "note_sonar_movement", None)
+            if note is not None:
+                note(mv)
+        except Exception as exc:
+            self._skip("sonar movement", exc)
+
     def _epoch_logger(self):
         lg = getattr(self, "_stage_epoch_logger", None)
         if lg is None:
@@ -5144,7 +5794,8 @@ class LiveDashboardDaemon:
             self._epoch_logger().before_decide(
                 self.repo.conn, frame, now, client=self.client, context=self.context,
                 breathing=cached[1] if cached else None,
-                night_events=getattr(self.cycle.controller, "_night_events", None))
+                night_events=getattr(self.cycle.controller, "_night_events", None),
+                sonar_movement=getattr(self, "_sonar_movement", None))
         except Exception as exc:
             self._skip("stage feature context", exc)
 
@@ -5552,6 +6203,7 @@ class LiveDashboardDaemon:
             self.context.room_temp_est_f = round(float(frame.room_temp_est_f), 1)
         self._refresh_precomp(now)
         self._refresh_room(frame, now)
+        self._apply_thermal_strategy(frame, now)
         self._refresh_shift_plan()
         decision = None
         if self.power_on and not self.paused and not self.away:
@@ -5578,6 +6230,10 @@ class LiveDashboardDaemon:
             decision = self.cycle.decide(frame, self.context, now)
             if self._session_running():
                 self._last_session_seen_at = now
+            # the thermal strategy's offset rides on the command (the controller keeps its own)
+            decision = self._strategy_actuate(decision, now)
+            # shadow only: computes and logs what a bed-surface loop would command
+            self._surface_shadow_tick(frame, decision, now)
             self._log_new_awakenings(frame)
             self._maybe_replan_nap()
             self._maybe_log_onset()
@@ -5663,6 +6319,9 @@ class LiveDashboardDaemon:
                                          "+ light wake" if permanent else
                                          "retrying next tick; if this says 'no alarm slot', "
                                          "create one wake alarm in the Eight Sleep app once"))
+            # your chosen level, held steady on the measured surface (live: surface_hold_live)
+            if self.mode in ("manual", "auto"):
+                await self._steady_hold_tick(frame, now)
             self.cycle.log(frame, decision, now)
             self._stage_log_after(frame, now)
             self._capture_wake(decision, frame, now)
@@ -5876,6 +6535,14 @@ class LiveDashboardDaemon:
                 except Exception as exc:
                     self._skip("autopilot update", exc)
                 try:
+                    # the bed-surface shadow loop's summary of the night just ended
+                    if getattr(self, "_surface_loop", None) is not None:
+                        self._surface_loop.save(self.repo.conn)
+                    if getattr(self, "_steady", None) is not None:
+                        self._steady.save(self.repo.conn)
+                except Exception as exc:
+                    self._skip("surface shadow summary", exc)
+                try:
                     # Which measurement best explains your comfort (analysis only; nothing
                     # steers on it). Cached for /comfort/correlates' readers and the snapshot.
                     from sleepctl.learning import comfort_correlates
@@ -5887,6 +6554,19 @@ class LiveDashboardDaemon:
                               f"{(cc.get('nights') or {}).get('comfort_error')} rated nights)")
                 except Exception as exc:
                     self._skip("comfort correlates", exc)
+                try:
+                    # Personal biomarkers (sleepctl/biomarkers): last night + any unfinished
+                    # history backfill, on their own thread and DB connection; one log line
+                    # (counts only) when done.
+                    from sleepctl.biomarkers import engine as _biomarkers
+                    from sleepctl.storage import schema as _bm_schema
+                    _bm_path = getattr(self.repo, "path", None)
+                    if _bm_path and _bm_path != ":memory:":
+                        _biomarkers.refresh_in_background(
+                            lambda: _bm_schema.connect(_bm_path, check_same_thread=False),
+                            log=self._log, force=True)
+                except Exception as exc:
+                    self._skip("biomarkers", exc)
                 self._emit_event("nightly", "info", "nightly_close_out",
                                  f"nightly close-out ran for {night_date}",
                                  {"night_date": night_date})

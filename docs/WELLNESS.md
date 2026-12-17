@@ -97,6 +97,12 @@ nudges above; each switchable, `GET/PUT /day/nudges/config`; never during a slee
   (`/sleep/audit` `in_bed_by`; Haghayegh 2019 meta-analysis). Shown in Today; pushed once ~100 min
   before bed. The bedtime routine has no evening pre-warm (the bed's warm opener starts when you go
   to bed), so the bed is not started with it (`bed_warmup.supported: false`).
+- **Evening drink estimate** (`learning/alcohol_impact.py` `evening_nudge`). On an evening a
+  drink is logged (Apple Health `alcoholic_beverages`, stamped 17:00 or later), ONE push between
+  17:00 and 23:00 with your own number: "a drink usually costs you about X min of deep sleep
+  (from n of your nights)" -- the 2-drink line when the day's total is 2 or more. Silent until
+  the fit has at least 5 nights with that many drinks and 5 without AND a clear cost; never
+  during a sleep session; switch `alcohol` in `GET/PUT /day/nudges/config` (default on).
 - **Air where you work** (`learning/work_air.py`, `GET /day/air`). Pick the work room in Settings
   ("Where you work"); `ios/App/WorkRoomAir.swift` reads it from HomeKit with the bedroom and sends
   `POST /room/climate` with `room: "work"` -- stored in `room_air`, never the bed's room reading.

@@ -103,6 +103,47 @@ def _seed(repo) -> None:
             wake_events=2 + k % 4, waso_min=20.0, sleep_efficiency=0.88,
             avg_hr=56.0, avg_hrv=48.0 + k % 9, avg_respiratory_rate=14.0,
             outcome_score=0.6))
+    try:
+        _seed_timeline(repo, today - timedelta(days=1))
+    except Exception as exc:          # the night's rollup above is enough for every other test
+        print(f"fake box: no minute-by-minute night seeded ({exc!r})", flush=True)
+
+
+def _seed_timeline(repo, d) -> None:
+    """Last night minute by minute (the Data tab's aligned timeline, GET
+    /datacenter/night-timeline): stages in 90-min cycles, a 3-min awakening the controller
+    logged as cold with the bed's warm step after it, a meal two hours before bed."""
+    nd = d.isoformat()
+    t0 = datetime.combine(d, datetime.min.time()) - timedelta(hours=1)        # as the rollup
+    rows = []
+    for m in range(8 * 60):
+        t = (t0 + timedelta(minutes=m)).isoformat()
+        if m < 12 or 180 <= m < 183:
+            st = "awake"
+        else:
+            cyc = (m - 12) % 90
+            st = "light" if cyc < 40 else "deep" if cyc < 65 else "rem"
+        hr = 62.0 - 8.0 * min(1.0, m / 200.0) + (m * 7 % 5) * 0.4 + (6.0 if st == "awake" else 0.0)
+        rows.append((t, nd, st, 0.8, hr, 45.0 + (m * 3 % 9) + (8.0 if st == "deep" else 0.0),
+                     14.0 + (m % 4) * 0.1, 0.6 if st == "awake" else 0.05 + (m % 7) * 0.01, 1,
+                     80.0 + (m % 6) * 0.1, 68.0, -10 if m < 183 else 0, "maintenance",
+                     1 if st == "awake" and m >= 12 else 0, t))
+    repo.conn.executemany(
+        "INSERT INTO raw_samples (ts, night_date, stage, stage_confidence, heart_rate, hrv, "
+        "respiratory_rate, movement, presence, bed_temp_f, room_temp_f, commanded_level, "
+        "controller_state, wake_event, sample_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    at = (t0 + timedelta(minutes=180)).isoformat()
+    repo.conn.execute("INSERT INTO events (ts, category, severity, code, message, data) VALUES "
+                      "(?,?,?,?,?,?)", (at, "sleep", "info", "awakening", "awakening (too_cold)",
+                                        json.dumps({"at": at, "cause": "too_cold", "bed_f": 78.0})))
+    repo.conn.execute("INSERT INTO events (ts, category, severity, code, message, data) VALUES "
+                      "(?,?,?,?,?,?)", ((t0 - timedelta(hours=2)).isoformat(), "wellness", "info",
+                                        "meal", "meal logged", json.dumps({"kind": "meal"})))
+    repo.conn.execute("INSERT INTO interventions (ts, night_date, controller_state, action, "
+                      "magnitude_f, reason, held, reverted) VALUES (?,?,?,?,?,?,?,?)",
+                      ((t0 + timedelta(minutes=183)).isoformat(), nd, "wake_recovery", "warmer",
+                       1.0, "cold wake", 0, 0))
+    repo.conn.commit()
 
 
 def build_app(dirpath: str):
@@ -123,6 +164,43 @@ def build_app(dirpath: str):
     # states the daemon can't be put in quickly, answered here instead of by the API
     force = {"checkin": False, "alert": False}
 
+    # The Bed tab's hero and insight feed (GET /insights/now, GET /insights/feed, POST
+    # /insights/feed/{id}/dismiss). Answered here ONLY while the API itself has no such route
+    # (404): the app's rows and buttons are then pressed against this stand-in, in the shape of
+    # the contract; once the box has the endpoints, its own answers are used and this is idle.
+    insight_feed = [
+        {"id": "ui-winddown", "kind": "action", "title": "Start winding down by 21:45",
+         "body": "Your last three nights began late. Dim the lights and put the screens away.",
+         "why": "Nights that began before 23:00 had 18 min more deep sleep.",
+         "priority": 0.9, "confidence": 0.8, "source": "uitest",
+         "action": {"type": "open", "label": "Wind down", "target": "wind_down"},
+         "evidence": {"n": 14, "sentence": "14 nights compared."}},
+        {"id": "ui-hrv", "kind": "finding", "title": "Your HRV is above your usual range",
+         "body": "Three nights in a row above your own baseline.",
+         "why": "HRV is compared with your last 28 nights.",
+         "priority": 0.6, "confidence": "high", "source": "uitest", "metric_key": "hrv",
+         "action": {"type": "open", "label": "See the trend", "target": "data/trends"}},
+        {"id": "ui-info", "kind": "info", "title": "The simulated bed is running",
+         "body": "This row has no button: it only says something.", "priority": 0.1},
+    ]
+    insight_dismissed: set = set()
+
+    def insight_standin(method: str, path: str, body: bytes):
+        if method == "GET" and path == "/insights/now":
+            return JSONResponse({"phase": "day", "headline": "The simulated bed is on track",
+                                 "detail": "A stand-in for the box's \"now\" (UI tests).",
+                                 "primary_action": {"type": "none", "label": "", "target": None}})
+        if method == "GET" and path == "/insights/feed":
+            items = [i for i in insight_feed if i["id"] not in insight_dismissed]
+            return JSONResponse({"generated": datetime.now().isoformat(timespec="seconds"),
+                                 "items": items[:3], "more": False})
+        parts = path.strip("/").split("/")
+        if method == "POST" and len(parts) == 4 and parts[:2] == ["insights", "feed"] \
+                and parts[3] == "dismiss":
+            insight_dismissed.add(parts[2])
+            return JSONResponse({"ok": True, "id": parts[2]})
+        return None
+
     @app.middleware("http")
     async def record(request: Request, call_next):
         body = await request.body()
@@ -139,6 +217,10 @@ def build_app(dirpath: str):
                                              "severity": "warn"}]})
         else:
             resp = await call_next(request)
+            if resp.status_code == 404 and path.startswith("/insights/"):
+                stand = insight_standin(request.method, path, body)
+                if stand is not None:
+                    resp = stand
         if path == "/checkin" and request.method == "POST" and 200 <= resp.status_code < 300:
             force["checkin"] = False
         if not request.url.path.startswith("/__test__"):
@@ -233,6 +315,7 @@ def build_app(dirpath: str):
                 force["alert"] = True
             elif name == "clear":
                 force["checkin"] = force["alert"] = False
+                insight_dismissed.clear()
             else:
                 return JSONResponse({"ok": False, "error": f"unknown scenario {name}"}, 400)
             c.commit()

@@ -118,9 +118,17 @@ def _arm(d, wake: datetime) -> None:
     d.context.required_wake_time = wake
 
 
+def _run(coro):
+    loop = asyncio.new_event_loop()      # closed here, not whenever the collector gets to it
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
 def _cmd(d, repo, t):
     bridge.enqueue_command(repo.conn, t, {})
-    asyncio.new_event_loop().run_until_complete(d._apply_commands())
+    _run(d._apply_commands())
 
 
 def _wait(pred, timeout=5.0):
@@ -299,13 +307,11 @@ def test_bed_exit_stops_it_but_a_nap_ending_at_its_deadline_does_not(shared, htt
     d._phone_alarm_hold_idle = d._phone_alarm
     d._prev_state = ControllerState.WAKE_WINDOW
     d._saw_sleep = False
-    asyncio.new_event_loop().run_until_complete(
-        d._maybe_close_out(SimpleNamespace(state=ControllerState.IDLE), now))
+    _run(d._maybe_close_out(SimpleNamespace(state=ControllerState.IDLE), now))
     assert d._phone_alarm.active
     # a real bed exit stops it
     d._prev_state = ControllerState.WAKE_WINDOW
-    asyncio.new_event_loop().run_until_complete(
-        d._maybe_close_out(SimpleNamespace(state=ControllerState.IDLE), now))
+    _run(d._maybe_close_out(SimpleNamespace(state=ControllerState.IDLE), now))
     assert not d._phone_alarm.active and d._phone_alarm.stop_reason == "bed exit"
 
 

@@ -92,6 +92,9 @@ def day_movement(repo=Depends(_repo), user: str = AuthDep):
         out["meal_walks"] = mb.meal_walks(meals, steps, now)
     else:
         out["meal_walks"] = []
+    # may the phone show its own movement reminder (the evidence gate), and why
+    g = services.nudge_gate(repo, "movement", record=False)
+    out["nudge"] = {k: g.get(k) for k in ("allowed", "status", "why", "gentle", "next_gentle")}
     return out
 
 

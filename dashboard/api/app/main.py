@@ -627,6 +627,18 @@ def sleep_audit(repo=Depends(repo_dep), user: str = AuthDep):
                                latency_fallback_min=_plan_onset_latency(repo))
     if cal:
         out["calendar"] = cal
+    # Advice fields from sleep regularity + body-clock phase (sleepctl.insight.wiring; additive
+    # and advisory: in_bed_by / wake above stay the plan the daemon uses).
+    if out.get("tonight"):
+        try:
+            from app import insights_api
+            adv = insights_api.tonight_advice(repo, out)
+            out["tonight"].update({k: adv.get(k) for k in ("suggested_bed",
+                                                           "suggested_wake_window",
+                                                           "regularity_note")})
+            out["tonight_advice"] = adv
+        except Exception:
+            pass
     return out
 
 
@@ -860,6 +872,21 @@ def comfort_correlates(repo=Depends(repo_dep), user: str = AuthDep):
     (sleepctl/learning/comfort_correlates.py)."""
     from sleepctl.learning import comfort_correlates as cc
     return cc.analyse(repo.conn)
+
+
+@app.get("/thermal/strategy")
+def thermal_strategy_report(repo=Depends(repo_dep), user: str = AuthDep):
+    """Each temperature signal's job (wrist -> tonight's starting offset, room trend -> warmth
+    ahead, cold room -> earlier/stronger warm-ups, fever -> wider warm side and no comfort
+    learning) and the bed-surface loop's SHADOW record: per night, what it would have commanded
+    beside what the bed got, and the criteria for switching it live
+    (sleepctl/learning/thermal_strategy.py, sleepctl/controller/surface_loop.py)."""
+    from sleepctl.learning import thermal_strategy as ts
+    rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+    out = ts.report(repo.conn)
+    out["tonight"] = (rt.get("extra") or {}).get("thermal_strategy")
+    out["surface_shadow_now"] = (rt.get("extra") or {}).get("surface_shadow")
+    return out
 
 
 @app.get("/autopilot")
@@ -2309,6 +2336,18 @@ def _health_watchdog_loop() -> None:
                     day_features.illness_tick(repo)
                 except Exception:
                     pass
+                try:    # what quiet hours held, and the morning / evening summary
+                    from app import notification_prefs
+                    notification_prefs.flush(repo)
+                except Exception:
+                    pass
+                try:
+                    # the closed loop: bind / conclude / publish experiments (cheap when idle)
+                    if tick % 10 == 0:
+                        from sleepctl.insight import loop as _insight_loop
+                        _insight_loop.tick(repo)
+                except Exception:
+                    pass
                 tick += 1
                 if tick % _ML_REC_REFRESH_EVERY_N_TICKS == 0:
                     services.refresh_ml_recommendation_cache(repo)
@@ -3221,6 +3260,18 @@ def diag_comfort_correlates(token: str = "", repo=Depends(repo_dep)):
     return out
 
 
+@app.get("/diag/thermal-strategy")
+def diag_thermal_strategy(token: str = "", repo=Depends(repo_dep)):
+    """The thermal strategy and the bed-surface shadow loop, aggregated (what the health snapshot
+    carries), for an operator with DIAG_TOKEN. Per-night values stay behind the dashboard login
+    (GET /thermal/strategy)."""
+    _diag_gate(token)
+    from sleepctl.learning import thermal_strategy as ts
+    out = ts.snapshot(repo.conn)
+    out["switch_live_criteria"] = list(ts.SWITCH_CRITERIA)
+    return out
+
+
 @app.get("/diag/playbook")
 def diag_playbook(token: str = "", repo=Depends(repo_dep)):
     """The known-issue playbook (id, symptom, likely_cause, fix, auto_fixable) -- the full
@@ -4017,6 +4068,17 @@ def _tonight_bed_wake(repo, user) -> tuple[str | None, str | None]:
     return t.get("in_bed_by"), t.get("wake")
 
 
+def _with_nudge_gate(repo, kind: str, out: dict) -> dict:
+    """Add ``nudge`` to a /day/* reply: may the phone show its own reminder about this factor
+    (the evidence gate, sleepctl.insight.evidence), and why. ``{"allowed", "status", "why",
+    "gentle", "next_gentle"}``. Asking is not counted as a decision."""
+    if isinstance(out, dict):
+        g = services.nudge_gate(repo, kind, record=False)
+        out["nudge"] = {k: g.get(k) for k in ("allowed", "status", "why", "gentle",
+                                              "next_gentle")}
+    return out
+
+
 @app.get("/day/caffeine")
 def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
     """Caffeine on board now, the day's curve, projected mg at bedtime, a personal "last coffee
@@ -4024,7 +4086,7 @@ def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
     sleepctl/learning/caffeine_model.py."""
     from sleepctl.learning import caffeine_model
     bed, _ = _tonight_bed_wake(repo, user)
-    return caffeine_model.summary(repo.conn, in_bed_by=bed)
+    return _with_nudge_gate(repo, "caffeine", caffeine_model.summary(repo.conn, in_bed_by=bed))
 
 
 @app.get("/day/light")
@@ -4033,7 +4095,8 @@ def day_light(repo=Depends(repo_dep), user: str = AuthDep):
     whether the body clock is drifting from the schedule. sleepctl/learning/daylight_score.py."""
     from sleepctl.learning import daylight_score
     bed, wake = _tonight_bed_wake(repo, user)
-    return daylight_score.score(repo.conn, in_bed_by=bed, scheduled_wake=wake)
+    return _with_nudge_gate(repo, "daylight",
+                            daylight_score.score(repo.conn, in_bed_by=bed, scheduled_wake=wake))
 
 
 @app.get("/day/meals")
@@ -4042,7 +4105,7 @@ def day_meals(repo=Depends(repo_dep), user: str = AuthDep):
     to your onset / deep sleep / HRV. sleepctl/learning/meal_timing.py."""
     from sleepctl.learning import meal_timing
     bed, _ = _tonight_bed_wake(repo, user)
-    return meal_timing.today(repo.conn, in_bed_by=bed)
+    return _with_nudge_gate(repo, "meal", meal_timing.today(repo.conn, in_bed_by=bed))
 
 
 @app.get("/insights/alcohol")
@@ -4066,3 +4129,29 @@ def insights_mood(repo=Depends(repo_dep), user: str = AuthDep):
 from app import movement_api  # noqa: E402
 
 app.include_router(movement_api.router)
+
+# The app's night-and-day data center: /datacenter/* and the Eight Sleep history backfill's
+# token-gated controls (app/datacenter.py, docs/DATA_CENTER.md)
+from app import datacenter  # noqa: E402
+
+app.include_router(datacenter.router)
+
+# Personal biomarkers: /biomarkers, /biomarkers/{key} (app/biomarkers_api.py, docs/BIOMARKERS.md)
+from app import biomarkers_api  # noqa: E402
+
+app.include_router(biomarkers_api.router)
+
+# The notification centre, one-tap logging + check-ins from a notification, and the data-coverage
+# meter (app/notification_prefs.py, app/quick_log.py, app/coverage.py; docs/FEATURES.md)
+from app import coverage as _coverage, notification_prefs as _notification_prefs  # noqa: E402
+from app import quick_log as _quick_log  # noqa: E402
+
+app.include_router(_notification_prefs.router)
+app.include_router(_quick_log.router)
+app.include_router(_coverage.router)
+
+# The insight spine: /insights/feed, /insights/now, /tonight/context, ... (app/insights_api.py,
+# docs/INSIGHT_SPINE.md)
+from app import insights_api  # noqa: E402
+
+app.include_router(insights_api.router)

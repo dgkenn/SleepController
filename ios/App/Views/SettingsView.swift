@@ -1,80 +1,84 @@
 import SwiftUI
 import WatchConnectivity
 
+/// Settings, plain things first: what your bed learns from (Your data), what it may send you
+/// (Notifications), where you sleep and work, then the connection details.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var local = Store.shared.localURL
     @State private var remote = Store.shared.remoteURL
     @State private var dashboard = Store.shared.defaults.string(forKey: "dashboardURL") ?? ""
-    @State private var notifications: String?
     @State private var sonar = NightstandMonitor.sonarAllowed
-    @State private var nudges: NudgeSettings?
+    @State private var showAddresses = false
 
     var body: some View {
         let _ = PerfProbe.render("SettingsView")
         NavigationStack {
             Form {
                 Section {
-                    TextField("Home address", text: $local)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("Away address (optional)", text: $remote)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("Dashboard page (optional)", text: $dashboard)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    Button("Save addresses") {
-                        Store.shared.localURL = local
-                        Store.shared.remoteURL = remote
-                        Store.shared.defaults.set(dashboard, forKey: "dashboardURL")
-                        WatchBridge.shared.pushConfig()
-                        Task { await model.refresh() }
+                    NavigationLink {
+                        YourDataView()
+                    } label: {
+                        SetupSummaryLabel(always: true)
+                    }
+                    .accessibilityIdentifier("settings.yourData")
+                    NavigationLink {
+                        NotificationCentreView()
+                    } label: {
+                        Label("Notifications", systemImage: "bell.badge")
+                    }
+                    .accessibilityIdentifier("settings.notifications")
+                    NavigationLink {
+                        HomeAndRoomsView()
+                    } label: {
+                        Label("Home and rooms", systemImage: "house")
+                    }
+                    .accessibilityIdentifier("settings.rooms")
+                } footer: {
+                    Text("What your bed learns from, what it may send you, and where you sleep and work.")
+                }
+                Section {
+                    Label(connectionLine, systemImage: model.boxUnreachable ? "wifi.slash" : "checkmark.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(model.boxUnreachable ? Color.orange : Color.primary)
+                    DisclosureGroup("Change addresses", isExpanded: $showAddresses) {
+                        TextField("Home address", text: $local)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("Away address (optional)", text: $remote)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("Dashboard page (optional)", text: $dashboard)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        Button("Save addresses") {
+                            Store.shared.localURL = local
+                            Store.shared.remoteURL = remote
+                            Store.shared.defaults.set(dashboard, forKey: "dashboardURL")
+                            WatchBridge.shared.pushConfig()
+                            Task { await model.refresh() }
+                        }
+                        Text("Home: \(Store.defaultLocalURL). Away: your Tailscale address ending in /sleep. The app tries the one that worked last first.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("The bed's computer")
-                } footer: {
-                    Text("Home: \(Store.defaultLocalURL). Away: your Tailscale address ending in /sleep. The app tries the one that worked last first.")
+                    Text("Your bed's computer")
                 }
                 EightSleepSection()
-                Section("Alarm on this phone") {
-                    Button("Allow notifications") {
-                        Task {
-                            let ok = await AlarmNotifications.shared.requestPermission()
-                            notifications = ok ? "Allowed." : "Not allowed: turn them on in Settings > Notifications > SleepCtl."
-                            if let s = model.status { AlarmNotifications.shared.sync(with: s) }
-                        }
-                    }
-                    if let n = notifications { Text(n).font(.footnote) }
-                    Text("The phone shows its own alarm at your wake time, with Snooze and I'm awake buttons that work from the lock screen.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Apple Watch") {
+                Section {
                     LabeledContent("Watch app", value: watchState)
                     Button("Send settings to the Watch") { WatchBridge.shared.pushConfig() }
+                } header: { Text("Apple Watch") } footer: {
+                    Text("The Watch gets the bed's address from this phone. Tap if the Watch says it isn't set up.")
                 }
                 Section {
                     Toggle("Sonar breathing on nights without the Watch", isOn: $sonar)
                         .onChange(of: sonar) { _, v in NightstandMonitor.sonarAllowed = v }
                 } header: { Text("Nightstand phone") } footer: {
-                    Text("The phone's speaker plays a 19 kHz tone most adults can't hear, and its echo follows your breathing. Only when the box sees no Watch data. Turn off if you or a pet can hear it. Keep the volume up and the phone within an arm's length.")
+                    Text("On nights without the Watch, the phone follows your breathing with a tone most adults can't hear. Turn it off if you or a pet can hear it. Keep the volume up and the phone within an arm's length.")
                 }
-                if let n = nudges {
-                    Section {
-                        Toggle("Stale bedroom air (evening)", isOn: nudgeBinding(n, \.air))
-                        Toggle("No daylight by late morning", isOn: nudgeBinding(n, \.daylight))
-                        Toggle("Sunday: your week of sleep", isOn: nudgeBinding(n, \.weekly))
-                    } header: { Text("Nudges") } footer: {
-                        Text("Air needs a HomeKit CO2 sensor in the bedroom you picked. Never sent while you're asleep.")
-                    }
-                }
-                HomeAndBedroomSection()
-                WorkRoomSection()
                 Section {
                     NavigationLink("Full dashboard (web)") { DashboardView() }
-                    Button("Show the setup checklist again") {
-                        UserDefaults.standard.set(false, forKey: "setup.hidden")
-                    }
                 }
                 AboutSection()
                 if Store.shared.token != nil {
@@ -86,18 +90,17 @@ struct SettingsView: View {
             }
             .nightBackground()
             .navigationTitle("Settings")
-            .task { nudges = try? await APIClient.shared.nudges() }
+            .onAppear { if model.boxUnreachable { showAddresses = true } }
         }
     }
 
-    private func nudgeBinding(_ n: NudgeSettings, _ key: WritableKeyPath<NudgeSettings, Bool>) -> Binding<Bool> {
-        Binding(get: { nudges?[keyPath: key] ?? n[keyPath: key] },
-                set: { v in
-                    var c = nudges ?? n
-                    c[keyPath: key] = v
-                    nudges = c
-                    Task { try? await APIClient.shared.setNudges(c) }
-                })
+    private var connectionLine: String {
+        if model.boxUnreachable { return "Can't reach your bed's computer. Check the addresses." }
+        switch model.place {
+        case .home: return "Connected, at home."
+        case .away: return "Connected, away from home."
+        case .unknown: return "Connected."
+        }
     }
 
     private var watchState: String {

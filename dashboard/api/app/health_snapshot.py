@@ -313,6 +313,39 @@ def _learning_block(repo) -> dict:
         out["comfort_correlates"] = comfort_correlates.snapshot(repo.conn)
     except Exception as exc:
         out["comfort_correlates"] = {"error": type(exc).__name__}
+    try:
+        # each temperature signal's job + the bed-surface loop's shadow: counts, gates, bounds
+        # and control differences only (no night, no temperature, no wrist or fever per date)
+        from sleepctl.learning import thermal_strategy
+        out["thermal_strategy"] = thermal_strategy.snapshot(repo.conn)
+    except Exception as exc:
+        out["thermal_strategy"] = {"error": type(exc).__name__}
+    return out
+
+
+def _data_center_block(repo) -> dict:
+    """The app's data center (docs/DATA_CENTER.md): how many nights each store holds, the Eight
+    Sleep history backfill's progress, and the drivers analysis' counts. Counts only -- never a
+    night's value, a date's physiology or which way a factor moves anything (public branch)."""
+    out: dict = {"nights": {}}
+    for key, sql in (("ours", "SELECT COUNT(*) FROM nightly_summaries"),
+                     ("apple_reference", "SELECT COUNT(*) FROM night_reference"),
+                     ("eightsleep", "SELECT COUNT(*) FROM eight_nights"),
+                     ("eight_intervals", "SELECT COUNT(*) FROM eight_intervals")):
+        try:
+            out["nights"][key] = int(repo.conn.execute(sql).fetchone()[0])
+        except Exception:
+            out["nights"][key] = None
+    try:
+        from sleepctl.learning import eight_backfill
+        out["eight_backfill"] = eight_backfill.snapshot(repo.conn)
+    except Exception as exc:
+        out["eight_backfill"] = {"error": type(exc).__name__}
+    try:
+        from sleepctl.learning import drivers
+        out["drivers"] = drivers.snapshot(repo.conn)
+    except Exception as exc:
+        out["drivers"] = {"error": type(exc).__name__}
     return out
 
 
@@ -321,6 +354,26 @@ def _consensus_block(repo) -> dict:
     try:
         from sleepctl.learning import wearable_consensus
         return wearable_consensus.snapshot(repo.conn)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+
+
+def _biomarkers_block(repo) -> dict:
+    """Personal biomarkers: marker keys, status counts and coverage only -- never a value."""
+    try:
+        from sleepctl.biomarkers import engine as biomarkers
+        return biomarkers.snapshot(repo.conn)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+
+
+def _insight_block(repo) -> dict:
+    """The insight spine (docs/INSIGHT_SPINE.md): feed items by kind, evidence-gate decisions,
+    which reward Autopilot's nights used, experiment verdicts. Counts only -- never a value, a
+    factor, a direction or a date (public branch)."""
+    try:
+        from app import insights_api
+        return insights_api.snapshot(repo)
     except Exception as exc:
         return {"error": type(exc).__name__}
 
@@ -445,6 +498,9 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "sleep_automation": _automation_block(repo),
         "staging_consensus": _consensus_block(repo),
         "learning_program": _learning_block(repo),
+        "data_center": _data_center_block(repo),
+        "biomarkers": _biomarkers_block(repo),
+        "insight": _insight_block(repo),
         "dreamt": _dreamt_block(_resolve_run_dir(run_dir)),
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }

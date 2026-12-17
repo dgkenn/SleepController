@@ -30,7 +30,11 @@ def _daemon(dry_run: bool = False):
 
 
 def _run(coro):
-    asyncio.new_event_loop().run_until_complete(coro)
+    loop = asyncio.new_event_loop()      # closed here, not whenever the collector gets to it
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
 
 
 def test_startup_loads_learned_profiles_not_silently_skipped():
@@ -782,6 +786,38 @@ def test_a_plug_set_up_from_the_phone_takes_effect_without_a_restart(monkeypatch
     assert d.plug_driver is not None
     repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('wake_plug_config', 'wake_plug_scan')")
     repo.conn.commit()
+
+
+def test_background_work_never_writes_through_the_control_loops_connection(monkeypatch):
+    """The folder import and the plug scan run on worker threads. They used to be handed the
+    loop's own connection, and one connection is one transaction: a worker's commit between the
+    loop's write and the loop's commit raised "cannot commit - no transaction is active" in the
+    loop (the test above failed that way about one run in three)."""
+    import threading
+    from app import apple_health, services
+    d, client, repo = _daemon()
+    repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('wake_plug_config', 'wake_plug_scan')")
+    repo.conn.commit()
+    seen, done = {}, {"drop": threading.Event(), "scan": threading.Event()}
+
+    def _drop(conn, *a, **k):
+        seen["drop"] = (conn, conn.execute("PRAGMA database_list").fetchone()[2])
+        done["drop"].set()
+        return {"folders": 0, "files": 0, "read": 0, "stored": 0, "errors": 0}
+
+    def _scan(r):
+        seen["scan"] = (r.conn, r.conn.execute("PRAGMA database_list").fetchone()[2])
+        done["scan"].set()
+        return {"devices": []}
+
+    monkeypatch.setattr(apple_health, "import_drop_folders", _drop)
+    monkeypatch.setattr(services, "plug_scan", _scan)
+    d._refresh_hue()
+    assert done["drop"].wait(5) and done["scan"].wait(5)
+    mine = repo.conn.execute("PRAGMA database_list").fetchone()[2]
+    for conn, path in seen.values():
+        assert conn is not repo.conn                    # its own connection...
+        assert os.path.samefile(path, mine)             # ...to the same database
 
 
 # ------------------------------------------------------------ 2026-09-25 audit regressions

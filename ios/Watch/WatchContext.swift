@@ -14,7 +14,7 @@ struct WatchContextView: View {
     @Environment(HeartStreamer.self) private var heart
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tl in
+        WatchTicking { tl in
             let phase = DayContext.phase(now: tl.date,
                                          sessionRunning: model.status?.isSessionRunning ?? false,
                                          today: model.today)
@@ -40,6 +40,7 @@ struct WatchContextView: View {
                         WatchDial()
                     case .morning:
                         WatchCheckin()
+                        WatchComfortCheck()
                         LastNightCard()
                         WatchDayPlanCard()
                         DaylightCard(morning: true)
@@ -53,8 +54,9 @@ struct WatchContextView: View {
                         WatchDial()
                     case .evening:
                         EveningCard(now: tl.date)
+                        WatchEveningCheckin()
                         NavigationLink("Breathe") { WatchBreatheView() }
-                        DrinksCard()
+                        WatchQuickLogRow()
                         WatchDial()
                         WatchSleepControls()
                     }
@@ -146,59 +148,27 @@ private struct DaylightCard: View {
     }
 }
 
+/// The day's caffeine in words (the cutoff, what's in you), over the one-tap logging row.
 private struct CaffeineCard: View {
     @Environment(WatchModel.self) private var model
     let now: Date
-    @State private var note: String?
     var body: some View {
         let cutoff = model.today?.cutoffToday ?? "14:00"
         let left = DayContext.minutesUntil(cutoff, now: now) ?? 0
         VStack(spacing: 4) {
             if left > 0 {
-                Text("Caffeine until \(cutoff) · \(DayContext.span(left))").font(.caption2)
-                HStack {
-                    Button("☕︎") { log(95, "Coffee") }.accessibilityIdentifier("watch.caffeine.coffee")
-                    Button("Esp") { log(63, "Espresso") }.accessibilityIdentifier("watch.caffeine.espresso")
-                    Button("Tea") { log(47, "Tea") }.accessibilityIdentifier("watch.caffeine.tea")
-                }
-                .font(.footnote)
+                Text("Coffee is fine until \(cutoff)").font(.caption2)
             } else {
                 Text("No more caffeine today (past \(cutoff))").font(.caption2).foregroundStyle(.orange)
             }
-            if let mg = model.today?.caffeineMg, mg > 0 {
-                Text("\(Int(mg)) mg so far").font(.caption2).foregroundStyle(.secondary)
-            }
+            WatchQuickLogRow()
             if let board = model.today?.caffeineOnBoardMg {
                 let atBed = (model.today?.caffeineBedtimeMg).map { " · ~\(Int($0)) at bed" } ?? ""
-                Text("\(Int(board)) mg on board\(atBed)")
+                Text("\(Int(board)) mg in you\(atBed)")
                     .font(.caption2).foregroundStyle(.secondary)
+            } else if let mg = model.today?.caffeineMg, mg > 0 {
+                Text("\(Int(mg)) mg so far").font(.caption2).foregroundStyle(.secondary)
             }
-            if let n = note { Text(n).font(.caption2) }
-        }
-    }
-
-    private func log(_ mg: Double, _ what: String) {
-        Task {
-            note = await WatchLog.caffeine(mg: mg) ? "\(what) logged" : "Couldn't save to Health"
-            model.invalidateToday()
-        }
-    }
-}
-
-private struct DrinksCard: View {
-    @Environment(WatchModel.self) private var model
-    @State private var note: String?
-    var body: some View {
-        VStack(spacing: 4) {
-            Button("Log a drink") {
-                Task {
-                    note = await WatchLog.drink() ? "Drink logged" : "Couldn't save to Health"
-                    model.invalidateToday()
-                }
-            }
-            .font(.footnote)
-            .accessibilityIdentifier("watch.drink")
-            if let n = note { Text(n).font(.caption2) }
         }
     }
 }
@@ -278,27 +248,38 @@ private struct TrackSleepButton: View {
     }
 }
 
-/// Health entries from the Watch.
+/// Health entries from the Watch (the phone's Health sync passes them on to the bed's computer).
 enum WatchLog {
     private static let store = HKHealthStore()
 
-    static func caffeine(mg: Double) async -> Bool {
-        guard let t = HKQuantityType.quantityType(forIdentifier: .dietaryCaffeine) else { return false }
-        return await save(HKQuantitySample(type: t, quantity: HKQuantity(unit: .gramUnit(with: .milli),
-                                                                          doubleValue: mg),
-                                           start: Date(), end: Date()), t)
+    private static func sampleType(for target: QuickLogItem.Target) -> HKSampleType? {
+        switch target {
+        case .caffeine: return HKQuantityType.quantityType(forIdentifier: .dietaryCaffeine)
+        case .alcohol: return HKQuantityType.quantityType(forIdentifier: .numberOfAlcoholicBeverages)
+        case .mood, .meal: return nil
+        }
     }
 
-    static func drink() async -> Bool {
-        guard let t = HKQuantityType.quantityType(forIdentifier: .numberOfAlcoholicBeverages) else { return false }
-        return await save(HKQuantitySample(type: t, quantity: HKQuantity(unit: .count(), doubleValue: 1),
-                                           start: Date(), end: Date()), t)
-    }
-
-    private static func save(_ s: HKSample, _ t: HKSampleType) async -> Bool {
+    /// Save one tap's sample; its UUID (for Undo), nil if Health refused.
+    static func log(_ item: QuickLogItem, at date: Date) async -> UUID? {
+        guard let t = sampleType(for: item.target), let q = t as? HKQuantityType else { return nil }
+        let unit: HKUnit = item.target == .caffeine ? .gramUnit(with: .milli) : .count()
+        let sample = HKQuantitySample(type: q, quantity: HKQuantity(unit: unit, doubleValue: item.amount),
+                                      start: date, end: date)
         do {
-            try await store.requestAuthorization(toShare: [t], read: [])
-            try await store.save(s)
+            try await store.ask(toShare: [t], read: [])
+            try await store.save(sample)
+            return sample.uuid
+        } catch {
+            return nil
+        }
+    }
+
+    /// Undo: delete the sample this Watch saved.
+    static func remove(uuid: UUID, target: QuickLogItem.Target) async -> Bool {
+        guard let t = sampleType(for: target) else { return false }
+        do {
+            _ = try await store.deleteObjects(of: t, predicate: HKQuery.predicateForObject(with: uuid))
             return true
         } catch {
             return false

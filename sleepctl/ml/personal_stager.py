@@ -137,6 +137,11 @@ FEATURES: List[Tuple[str, str]] = [
     ("st_p_deep", "stack_bundled"), ("st_p_rem", "stack_bundled"), ("st_hrv_variant", "stack_bundled"),
     ("heur_awake", "stack_heuristic"), ("heur_light", "stack_heuristic"),
     ("heur_deep", "stack_heuristic"), ("heur_conf", "stack_heuristic"),
+    # APPENDED 2026-12-16 (still version 1: rows logged before simply end sooner and read as
+    # absent). Body movement from the phone's sonar echo, present only on ticks without live
+    # wrist counts (signals.sonar_motion); ``sonar_move_missing`` is 1 when there is none.
+    ("sonar_move", "sonar_movement"), ("sonar_moving_frac", "sonar_movement"),
+    ("sonar_still_min", "sonar_movement"), ("sonar_move_missing", "sonar_movement"),
 ]
 FEATURE_NAMES: List[str] = [n for n, _ in FEATURES]
 FEATURE_GROUP: Dict[str, str] = dict(FEATURES)
@@ -157,7 +162,7 @@ SIGNAL_INVENTORY: List[dict] = [
     {"signal": "Bed live breathing rate / regularity", "lands": "client.bed_breathing, frame.respiratory_rate", "groups": ["breathing"]},
     {"signal": "Phone sounds (snore, cough, speech), noise spikes/level, pickups, breath pauses, turns", "lands": "night_events", "groups": ["phone", "evidence"]},
     {"signal": "Phone 1 Hz loudness", "lands": "signal_chunks audio_level", "groups": ["phone"]},
-    {"signal": "Phone sonar movement", "lands": "signal_chunks sonar", "groups": [], "note": "no live movement extractor exists yet; sonar is used for breathing only"},
+    {"signal": "Phone sonar movement", "lands": "signal_chunks sonar -> recent_sonar_movement", "groups": ["sonar_movement"], "note": "low confidence; only on ticks without live wrist counts"},
     {"signal": "Pod HR / HRV / breathing (trends, lagged)", "lands": "client._physiology", "groups": ["pod"]},
     {"signal": "Pod toss-and-turn, short awakes, snoring", "lands": "client._physiology", "groups": ["pod"]},
     {"signal": "Pod presence, session gap", "lands": "frame.presence, sensor_inventory", "groups": ["pod"]},
@@ -444,6 +449,25 @@ def _acti_feats(frame, now, ctx) -> dict:
     return out
 
 
+def _sonar_feats(now, ctx) -> dict:
+    """The phone's sonar movement reading (``ctx["sonar_movement"]``: handed over by the daemon
+    only while no worn wrist band sends counts). Stale or absent -> the missing flag alone."""
+    out: dict = {"sonar_move_missing": 1.0}
+    mv = (ctx or {}).get("sonar_movement") or {}
+    t = _num(mv.get("t")) if isinstance(mv, dict) else None
+    if t is None or now is None or abs(now - t) > 180.0 or mv.get("source") != "phone_sonar":
+        return out
+    idx = _num(mv.get("index"))
+    if idx is None:
+        return out
+    out["sonar_move"] = idx
+    out["sonar_moving_frac"] = _num(mv.get("moving_frac"))
+    ss = _num(mv.get("still_s"))
+    out["sonar_still_min"] = None if ss is None else min(ss, 1800.0) / 60.0
+    out["sonar_move_missing"] = 0.0
+    return out
+
+
 def _breath_feats(frame, now, ctx) -> dict:
     out: dict = {}
     br = (ctx or {}).get("breathing") or {}
@@ -660,6 +684,7 @@ def compute_epoch(frame, sleep_hr_base=None, recent=None, cfg=None, *, minutes_s
                lambda: _hrv_feats(frame, now),
                lambda: _acti_feats(frame, now, ctx),
                lambda: _breath_feats(frame, now, ctx),
+               lambda: _sonar_feats(now, ctx),
                lambda: _event_feats(now, ctx),
                lambda: _evidence_breath(now, ctx),
                lambda: _pod_feats(frame, now, ctx),
@@ -952,10 +977,11 @@ class EpochLogger:
 
     # --- context gathering (before the controller decides) ---------------------------------
     def before_decide(self, conn, frame, now, *, client=None, context=None, breathing=None,
-                      night_events=None) -> dict:
+                      night_events=None, sonar_movement=None) -> dict:
         now_unix = now.timestamp() if isinstance(now, datetime) else float(now)
         self._cached("model", self.MODEL_REFRESH_S, lambda: refresh_live_model(conn) or True)
         ctx: dict = {"now_unix": now_unix, "breathing": breathing,
+                     "sonar_movement": sonar_movement,
                      "events": list(night_events) if night_events is not None else None}
         for key, fn in (("pod", lambda: self._pod(client, now_unix)),
                         ("acti", lambda: self._cached("acti", 20.0, lambda: _acti_rows(conn, now_unix))),

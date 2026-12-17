@@ -646,10 +646,18 @@ class SleepController:
             except Exception:
                 cv = None
             from sleepctl.controller.deep_signature import _resp_sd
+            sonar_restless = False
+            try:
+                from sleepctl.signals import sonar_motion
+                sonar_restless = sonar_motion.restless(
+                    getattr(self, "_sonar_movement", None), now.timestamp()) is True
+            except Exception:
+                sonar_restless = False
             p = sp.weak_evidence(p, movement=frame.movement, breath_cv=cv,
                                  resp_sd=_resp_sd(frame, getattr(self, "_recent_frames", None)),
                                  tnt=getattr(frame, "pod_tnt", None),
-                                 awake_movement=float(cfg.tunables.est_stage_awake_movement))
+                                 awake_movement=float(cfg.tunables.est_stage_awake_movement),
+                                 sonar_restless=sonar_restless)
             key = "awake" if (src == "nowcast" and p.get("awake", 0.0) >= 0.5) \
                 else sp.argmax(p, sp.SLEEP_CLASSES)
             stage = sp.key_stage(key)
@@ -1449,7 +1457,8 @@ class SleepController:
                 try:
                     from sleepctl.controller.stage_evidence import adjust as _evidence
                     est = _evidence(est, getattr(self, "_night_events", None),
-                                    getattr(self, "_breathing", None), now)
+                                    getattr(self, "_breathing", None), now,
+                                    sonar_movement=getattr(self, "_sonar_movement", None))
                 except Exception:
                     pass
                 # Structural constraints FIRST, then hysteresis -- so the damping operates on
@@ -1460,7 +1469,8 @@ class SleepController:
                     try:
                         sig = self.deep_sig.assess(frame, recent, cfg, sleep_hr_base,
                                                    sleep_hrv_base, getattr(self, "_breathing", None),
-                                                   now_unix=now.timestamp())
+                                                   now_unix=now.timestamp(),
+                                                   sonar=getattr(self, "_sonar_movement", None))
                         est = self.deep_sig.apply(est, sig)
                     except Exception:
                         pass
@@ -2057,6 +2067,9 @@ class SleepController:
                 neutral_f = getattr(self.thermal, "measured_neutral_f", None)
                 if allow > 0 and neutral_f is not None:
                     hi = max(hi, float(neutral_f) + allow)
+                # A fever night (learning.thermal_strategy) widens the WARM side only: fever
+                # chills want warmth. 0 on every other night.
+                hi += max(0.0, float(getattr(self, "comfort_warm_widen_f", 0.0) or 0.0))
                 bounded = max(lo, min(hi, target_f))
                 if abs(bounded - target_f) > 1e-9:
                     clamped_from, target_f = target_f, bounded
@@ -2383,6 +2396,37 @@ class SleepController:
         (``biosignals.recent_breathing``: rate_bpm, cv, t), set by the daemon every tick."""
         self._breathing = dict(breathing) if breathing else None
 
+    def _sonar_movement_payload(self, now) -> Optional[dict]:
+        mv = getattr(self, "_sonar_movement", None)
+        if not mv:
+            return None
+        try:
+            from sleepctl.signals import sonar_motion
+            t = now.timestamp()
+            if not sonar_motion.fresh(mv, t):
+                return None
+            return {"source": mv.get("source"), "confidence": mv.get("confidence"),
+                    "index": mv.get("index"), "still_s": mv.get("still_s"),
+                    "body_seen": mv.get("body_seen"),
+                    "restless": sonar_motion.restless(mv, t),
+                    "still": sonar_motion.still(mv, t)}
+        except Exception:
+            return None
+
+    def note_sonar_movement(self, movement) -> None:
+        """Body movement from the nightstand phone's sonar echo
+        (``biosignals.recent_sonar_movement``), set by the daemon every tick -- to a reading
+        ONLY while no worn wrist band is sending movement counts, else to None. A
+        low-confidence staging input: it can doubt or allow DEEP (``stage_evidence``,
+        ``deep_signature``, the weak-stage prior) and is logged for the personal stager. It is
+        never written to the frame, so wake detection, bed-exit and every actuation rule that
+        reads ``frame.movement`` / the actigraphy history see exactly what they saw before."""
+        try:
+            ok = isinstance(movement, dict) and movement.get("source") == "phone_sonar"
+            self._sonar_movement = dict(movement) if ok else None
+        except Exception:
+            self._sonar_movement = None
+
     def note_night_events(self, events) -> None:
         """The nightstand phone's recent events (``night_events.recent``: dicts with a naive
         local ``ts`` and a ``kind``), set by the daemon every tick."""
@@ -2628,7 +2672,8 @@ class SleepController:
             hi_e = self.comfort_profile.get("warm_edge_f")
             if lo_e is not None and hi_e is not None and float(hi_e) >= float(lo_e):
                 m = float(getattr(t, "comfort_clamp_margin_f", 0.5) or 0.0)
-                b = max(float(lo_e) - m, min(float(hi_e) + m, target_f))
+                widen = max(0.0, float(getattr(self, "comfort_warm_widen_f", 0.0) or 0.0))
+                b = max(float(lo_e) - m, min(float(hi_e) + m + widen, target_f))
                 if abs(b - target_f) > 1e-9:
                     target_f, level = b, self.thermal.to_level(b)
                     self.thermal.note_override(target_f, now=now)
@@ -2653,7 +2698,7 @@ class SleepController:
             pass
         return out
 
-    def _bedtime_curve_target(self, state, now, cfg):
+    def _bedtime_curve_target(self, state, now, cfg, warm_offset_f=None, ramp_speedup=None):
         """Your bedtime curve while falling asleep (INDUCTION), or None (off, another state, a
         nap, simple mode). Minutes from getting into bed (or a "help me fall asleep" press):
         hold ``bedtime_get_in_dial`` for ``bedtime_cool_hold_min``, rise linearly over
@@ -2680,6 +2725,18 @@ class SleepController:
             return None
         hold = max(0.0, float(getattr(t, "bedtime_cool_hold_min", 3.0) or 0.0))
         ramp = max(0.0, float(getattr(t, "bedtime_ramp_min", 12.0) or 0.0))
+        # The thermal strategy's version of the curve (learning.thermal_strategy; only the
+        # daemon asks for it, on the way to the bed -- the controller's own call leaves both 0,
+        # exactly as before): a warm-only offset on the whole curve (last night's cold wrist),
+        # and in a cold room the warm-up toward the sleep dial runs sooner. The curve rises, so
+        # a shorter hold and ramp are warmer at every minute; never applied to a falling curve.
+        warm = max(0.0, float(warm_offset_f or 0.0))
+        speed = min(0.5, max(0.0, float(ramp_speedup or 0.0)))
+        if speed > 0 and hi_f >= lo_f:
+            hold *= (1.0 - speed)
+            ramp *= (1.0 - speed)
+        lo_f += warm
+        hi_f += warm
         if mins < hold:
             return lo_f, f"getting in at {lo_d:+.0f}"
         if ramp > 0 and mins < hold + ramp:
@@ -3646,6 +3703,9 @@ class SleepController:
                 "rr_history_n": (len(frame.rr_history or [])
                                  if getattr(frame, "rr_history", None) else 0),
             },
+            # The phone's sonar standing in for wrist movement (None while the wrist measures
+            # it, or no sonar): a labelled, low-confidence staging input, never frame.movement.
+            "sonar_movement": self._sonar_movement_payload(now),
             # How many estimated-stage flips the hysteresis has absorbed so far this session --
             # the churn stays measurable instead of being silently smoothed away.
             "stage_flips_suppressed": self._stage_hold_suppressed,

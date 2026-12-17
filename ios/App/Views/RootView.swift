@@ -1,18 +1,28 @@
 import SwiftUI
 
+/// The sign-in gate and the tabs: Bed (the bed now, and tonight), Data, Today, Settings.
+/// The selection lives in the model so an insight's button can open another tab.
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let _ = PerfProbe.render("RootView")
         if model.loggedIn {
-            // Five tabs: a sixth hides Settings under "More". The web dashboard is in Sleep.
-            TabView {
-                HomeView().tabItem { Label("Home", systemImage: "bed.double.fill") }
-                TonightView().tabItem { Label("Tonight", systemImage: "moon.stars.fill") }
-                ReportsView().tabItem { Label("Sleep", systemImage: "chart.bar.fill") }
-                TodayView().tabItem { Label("Today", systemImage: "sun.horizon.fill") }
-                SettingsView().tabItem { Label("Settings", systemImage: "gearshape.fill") }
+            let selection = Binding<BedTab>(get: { model.tab }, set: { (t: BedTab) in model.tab = t })
+            // Four tabs. The web dashboard is in Data; the old Tonight tab's controls are on Bed.
+            TabView(selection: selection) {
+                BedView()
+                    .tabItem { Label(BedTab.bed.title, systemImage: "bed.double.fill") }
+                    .tag(BedTab.bed)
+                DataCenterView()
+                    .tabItem { Label(BedTab.data.title, systemImage: "chart.xyaxis.line") }
+                    .tag(BedTab.data)
+                TodayView()
+                    .tabItem { Label(BedTab.today.title, systemImage: "sun.horizon.fill") }
+                    .tag(BedTab.today)
+                SettingsView()
+                    .tabItem { Label(BedTab.settings.title, systemImage: "gearshape.fill") }
+                    .tag(BedTab.settings)
             }
             .tint(Theme.moon)
             .task { await model.refresh() }

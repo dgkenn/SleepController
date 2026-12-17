@@ -7,6 +7,9 @@ import XCTest
 /// into the pass/fail list.
 class CrawlTestCase: XCTestCase {
     let box = FakeBox.shared
+    /// Tests that need more than the default 540 s (by test method name).
+    static let longTests: [String: TimeInterval] = ["testHomeAlarmRinging": 900]
+
     var app: XCUIApplication!
     var rows: [[String: Any]] = []
     var platform: String { "iPhone" }
@@ -15,7 +18,9 @@ class CrawlTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = true
-        executionTimeAllowance = 540
+        // XCTest reads the allowance before the test body runs: a longer one set inside a test
+        // never applies (testHomeAlarmRinging was stopped at 610 s, 2026-12-16). Set it here.
+        executionTimeAllowance = Self.longTests.first { name.contains($0.key) }?.value ?? 540
         try XCTSkipUnless(box.reachable, "the simulated box isn't running (ios/scripts/fake_box.py)")
         app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "permissions") { alert in
@@ -84,9 +89,20 @@ class CrawlTestCase: XCTestCase {
         return off > 0 ? "Etc/GMT-\(off)" : "Etc/GMT+\(-off)"   // the Etc/ sign is reversed
     }
 
+    /// The tab the test is on: `backTo` returns to it when a button switched tabs (an insight's
+    /// "see the trend" opens Data).
+    private(set) var crawlTab: String?
+
+    /// Goes to a tab: Bed, Data, Today, Settings. The app opens on Bed, and during a night Bed
+    /// is the black night screen with no tab bar: then there is nothing to tap.
     func tab(_ name: String) {
+        crawlTab = name
         let b = app.tabBars.buttons[name]
-        if b.waitForExistence(timeout: 15) { b.tap() }
+        let night = app.buttons["night.plus"]
+        _ = waitUntil(15) { b.exists || (name == "Bed" && night.exists) }
+        // already there (a tap on a tab bar that the night screen is about to hide is lost)
+        if name == "Bed" && (night.exists || !b.exists || b.isSelected) { return }
+        if b.exists { b.tap() }
     }
 
     func waitUntil(_ seconds: TimeInterval, _ cond: () -> Bool) -> Bool {
@@ -147,8 +163,10 @@ class CrawlTestCase: XCTestCase {
                     key = String(s.label[..<r.lowerBound])     // "Smart window, 30 min"
                 }
                 let f = s.frame
+                // clear of the tab bar by a margin: iOS 26's floating tab bar (and its edge
+                // effect) covers more than its frame, so a tap just above it can land on it
                 let visible = f.width > 1 && f.height > 1 && f.midY > screen.minY + 1
-                    && f.midY < tabTop - 1 && f.midX > 0 && f.midX < screen.maxX
+                    && f.midY < tabTop - 24 && f.midX > 0 && f.midX < screen.maxX
                 if visible && !key.isEmpty && !seen.contains(key) {
                     seen.insert(key)
                     out.append(Found(key: key, label: s.label, type: t, frame: f, enabled: s.isEnabled,
@@ -209,18 +227,74 @@ class CrawlTestCase: XCTestCase {
         return nil
     }
 
+    /// Scrolls the page up by about half a screen. Not `app.swipeUp()`: that starts mid-screen,
+    /// which on the Bed tab is the temperature control and on Data a night's timeline, both
+    /// with a drag gesture of their own, so the page never moved and nothing below them could
+    /// be reached (2026-12-16). This drags along the right margin, outside every card.
+    func scrollUp() {
+        #if os(iOS)
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.78))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.30))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        #else
+        app.swipeUp()
+        #endif
+    }
+
     func scrollTo(_ key: String, swipes: Int = 8) -> Found? {
         for n in 0...swipes {
             if let f = found().first(where: { $0.key == key }) { return f }
-            if n < swipes { app.swipeUp(); Thread.sleep(forTimeInterval: 0.4) }
+            if n < swipes { scrollUp(); Thread.sleep(forTimeInterval: 0.4) }
         }
         return nil
     }
 
+    /// A chip in a horizontal bar (the Data tab's sections): swipes the bar sideways until the
+    /// chip is on screen. `tapScrolling` scrolls the page up and down, which never reaches it.
+    @discardableResult
+    func tapChip(_ key: String, bar: String) -> Bool {
+        let chip = app.buttons[key]
+        guard chip.waitForExistence(timeout: 15) else { return false }
+        let strip = app.scrollViews[bar]
+        for _ in 0..<5 where !chip.isHittable {
+            if strip.exists { strip.swipeLeft() } else { break }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        guard chip.isHittable else { return false }
+        chip.tap()
+        return true
+    }
+
+    /// Waits until the screen stops changing (the same buttons at the same places for `quiet`
+    /// seconds), at most `timeout`. Right after a launch the hero, the morning-light row and the
+    /// insight feed arrive in turn and push the rows under them down.
+    func waitQuiet(_ quiet: TimeInterval = 1.0, timeout: TimeInterval = 10) {
+        #if os(iOS)
+        func look() -> String { found().map { "\($0.key)@\(Int($0.frame.midY))" }.joined(separator: "|") }
+        var last = look()
+        var since = Date()
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = look()
+            if now != last {
+                last = now
+                since = Date()
+            } else if Date().timeIntervalSince(since) >= quiet {
+                return
+            }
+        }
+        #endif
+    }
+
+    /// Scrolls to a button and taps it once it has stopped moving. Used to open a screen right
+    /// after a launch: tapping a place taken from a snapshot while the screen is still filling
+    /// in hit a neighbour (15 tests "didn't open" their screen, 2026-12-16).
     @discardableResult
     func tapScrolling(_ key: String) -> Bool {
+        waitQuiet()
         guard let f = scrollTo(key) else { return false }
-        tap(f)
+        tap(settled(f))
         return true
     }
 
@@ -229,7 +303,7 @@ class CrawlTestCase: XCTestCase {
     func record(_ screen: String, _ key: String, _ intent: Intent?, _ result: String, _ detail: String,
                 requests: [FakeBox.Request] = []) {
         let sent = requests.filter { !($0.method == "GET" && $0.path == "/status") }
-            .map(\.line)
+            .map(\.detail)
         rows.append(["platform": platform, "screen": screen, "button": key,
                      "does": intent?.does ?? "(not in the catalog)", "result": result,
                      "detail": detail, "requests": Array(sent.prefix(6)),
@@ -256,7 +330,9 @@ class CrawlTestCase: XCTestCase {
     /// nil when the call arrived, was accepted and (if it queues one) its command was applied.
     func waitCall(_ c: Call, since: Int, cmdSince: Int) -> String? {
         var hit: FakeBox.Request?
-        _ = waitUntil(8) {
+        // The watchOS simulator's first requests are slow (its network comes up late): the
+        // same Watch taps failed at 8 s on the code from before 2026-12-15 as after it.
+        _ = waitUntil(platform == "Apple Watch" ? 20 : 8) {
             hit = box.requests(since: since).first { matches($0, c) }
             return hit != nil
         }
@@ -295,7 +371,11 @@ class CrawlTestCase: XCTestCase {
         } else if let i = intent {
             if i.leavesApp { _ = waitUntil(2.5) { app.state != .runningForeground } }
             for c in i.calls {
-                if let miss = waitCall(c, since: req0, cmdSince: cmd0) { ok = false; notes.append(miss) }
+                if let miss = waitCall(c, since: req0, cmdSince: cmd0) {
+                    ok = false
+                    notes.append(miss)
+                    if miss.hasPrefix("no ") { notes.append(describeScreen()) }
+                }
             }
             if let o = i.opens, !waitUntil(6, { exists(o) }) { ok = false; notes.append("did not open \(o)") }
             if i.leavesApp && app.state == .runningForeground { notes.append("stayed in the app") }
@@ -308,9 +388,31 @@ class CrawlTestCase: XCTestCase {
         return true
     }
 
+    /// The element where it is NOW, once it has stopped moving. The iPhone crawler taps a
+    /// point, and a card arriving above (the day's plan, an alert, a check-in) moves everything
+    /// under it: the tap then lands on a neighbour or on nothing ("no POST ... arrived", with
+    /// only the screen's own GETs sent). Waits for two looks 0.25 s apart to agree.
+    func settled(_ f: Found) -> Found {
+        #if os(iOS)
+        var last = f
+        for _ in 0..<6 {
+            Thread.sleep(forTimeInterval: 0.25)
+            guard let now = found().first(where: { $0.key == f.key && $0.type == f.type }) else { return last }
+            if abs(now.frame.midY - last.frame.midY) < 2 && abs(now.frame.midX - last.frame.midX) < 2 {
+                return now
+            }
+            last = now
+        }
+        return last
+        #else
+        return f
+        #endif
+    }
+
     /// Taps a button and checks it; a confirmation it raises has its buttons pressed too.
     @discardableResult
-    func press(_ f: Found, screen: String) -> Bool {
+    func press(_ seen: Found, screen: String) -> Bool {
+        let f = settled(seen)
         let intent = Catalog.intent(f.key, in: table)
         let req0 = box.requestMark, cmd0 = box.commandMark
         tap(f)
@@ -405,6 +507,15 @@ class CrawlTestCase: XCTestCase {
             Thread.sleep(forTimeInterval: 0.8)
         }
         if here() { return }
+        // a button that opened another tab: back to the test's own
+        if let name = crawlTab {
+            let t = app.tabBars.buttons[name]
+            if t.exists && !t.isSelected {
+                t.tap()
+                Thread.sleep(forTimeInterval: 0.8)
+                if here() { return }
+            }
+        }
         if app.alerts.firstMatch.exists { app.alerts.firstMatch.buttons.firstMatch.tap() }
         for b in ["Close", "Done", "Cancel", "Don’t Allow", "Don't Allow"] {
             let e = app.buttons[b].firstMatch
@@ -504,7 +615,7 @@ class CrawlTestCase: XCTestCase {
                 let keys = all.map(\.key)
                 if keys == prevKeys { break }          // scrolled to the bottom
                 prevKeys = keys
-                app.swipeUp()
+                scrollUp()
                 Thread.sleep(forTimeInterval: 0.5)
                 continue
             }

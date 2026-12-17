@@ -271,7 +271,10 @@ def build(readiness: Optional[dict], *, tonight: Optional[dict] = None,
            "score": r.get("score"), "why": d["why"], "training": tr,
            "training_line": f"{tr['intensity'].capitalize()} · {tr['zones']} · volume {tr['volume']}",
            "caffeine": caf, "caffeine_cutoff": caf["cutoff"], "bedtime": bed,
-           "actions": acts, "illness": ill, "focus_window": focus_window, "note": NOTE}
+           "actions": acts, "illness": ill, "focus_window": focus_window, "note": NOTE,
+           # which biomarkers moved the call (learning.morning.readiness, insight.wiring)
+           "drivers": [d for d in r.get("drivers") or [] if d.get("moved")],
+           "markers": list(r.get("drivers") or [])}
     if ill:
         out["tonight_comfort"] = comfort
     return out

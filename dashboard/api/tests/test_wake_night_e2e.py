@@ -168,7 +168,11 @@ def _daemon(client=None, hue=False):
 
 
 def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    loop = asyncio.new_event_loop()      # closed here, not whenever the collector gets to it
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
 
 
 def _cmd(d, t, p=None):

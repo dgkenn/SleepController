@@ -41,6 +41,8 @@ def assess(readiness: Optional[dict]) -> Dict:
     n = len(signals)
     level = LIKELY if (r.get("illness_watch") or n >= 2) else WATCH if n == 1 else CLEAR
     return {"level": level, "signals": signals, "count": n,
+            # supporting signals (insight.wiring.illness_support): shown, never sole triggers
+            "supporting": [{"text": t} for t in r.get("illness_supporting") or []],
             "z": r.get("z") or {}, "values": r.get("values") or {},
             "baseline_nights": r.get("baseline_nights") or {}}
 

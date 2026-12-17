@@ -294,7 +294,21 @@ def test_old_cold_refusal_does_not_alert(pushes):
     assert not [p for p in pushes if "external_cold" in p["tag"]]
 
 
-def test_remote_access_down_after_grace_once_a_day(pushes, monkeypatch, tmp_path):
+@pytest.fixture()
+def no_morning_pushes(monkeypatch):
+    """check_daytime_alerts also sends last night's report and the illness watch, decided from
+    the nights in the shared test database. Those are seeded back from the real today, so on
+    the days around a test's own (fixed) clock the newest one counts as "last night" and a
+    "report_ready" joined the codes these tests compare against. A test about one alert keeps
+    the other two out of it."""
+    from sleepctl.learning import morning
+    monkeypatch.setattr(services, "maybe_send_morning_report",
+                        lambda repo, force=False: {"sent": False})
+    monkeypatch.setattr(morning, "readiness", lambda *a, **k: {})
+
+
+def test_remote_access_down_after_grace_once_a_day(pushes, no_morning_pushes, monkeypatch,
+                                                   tmp_path):
     (tmp_path / "tailscale.state").write_text("NoState (backend not running)")
     monkeypatch.setattr(services.bridge, "run_dir", lambda: str(tmp_path))
     _runtime(state="IDLE", bed_presence=False)
@@ -314,7 +328,7 @@ def test_remote_access_down_after_grace_once_a_day(pushes, monkeypatch, tmp_path
     assert pushes[0]["title"] == "Remote access is down"
 
 
-def test_remote_access_waits_for_daytime(pushes, monkeypatch, tmp_path):
+def test_remote_access_waits_for_daytime(pushes, no_morning_pushes, monkeypatch, tmp_path):
     (tmp_path / "tailscale.state").write_text("Stopped")
     monkeypatch.setattr(services.bridge, "run_dir", lambda: str(tmp_path))
     _runtime(state="IDLE", bed_presence=False)
@@ -328,7 +342,7 @@ def test_remote_access_waits_for_daytime(pushes, monkeypatch, tmp_path):
     assert not pushes
 
 
-def test_report_ready_after_the_night_closes(pushes, monkeypatch, tmp_path):
+def test_report_ready_after_the_night_closes(pushes, no_morning_pushes, monkeypatch, tmp_path):
     (tmp_path / "tailscale.state").write_text("Running")
     monkeypatch.setattr(services.bridge, "run_dir", lambda: str(tmp_path))
     sent = []

@@ -8,41 +8,59 @@ on:
       - "ios/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "iPhone UI lane: only these tests (Class/test, comma-separated); empty = all"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 # A job GitHub's Macs never pick up is re-run by .github/workflows/ci-retry.yml (up to 8 attempts).
-# Attempts 1-2 ask for macos-15, 3-4 for macos-26 (the same Xcode 26, another image), 5+ for the
-# Intel Macs (another pool altogether): `runs-on` below.
+# `build` asks for macos-15 (arm, ~8 min) on attempt 1 and the Intel Macs (another pool, ~15 min,
+# picked up at once on 2026-12-16 while arm macos-15 and macos-26 were dropped 3 times running)
+# from attempt 2. `ui` stays on arm, alternating macos-15 / macos-26 per attempt: on Intel the
+# 50-min simulator lanes lost the runner ("lost communication with the server", 2026-12-16).
+# (2026-12-14..16: ~40% of macos-15 jobs were never picked up.) Build and unit tests share ONE
+# job, so a push needs one Mac, not two. GitHub retires the Intel Macs in 2027.
 
 concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Seconds on Linux before any Mac is asked for: two top-level types with one name in a target
+  # (a merge of parallel branches broke the build this way on 2026-12-16). ios/scripts/dup_types.py
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Duplicate Swift type names
+        run: python3 ios/scripts/dup_types.py
+
   build:
+    needs: names
     if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
-    timeout-minutes: 45
+    runs-on: ${{ github.run_attempt >= 2 && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Build unsigned app
+        id: build
         run: bash ios/scripts/ci_build.sh build
       - name: Upload SleepCtl.ipa
+        if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: SleepCtl-ipa
           path: ios/dist/SleepCtl.ipa
           retention-days: 30
-
-  test:
-    if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
-    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
+      # on the same Mac: the test target compiles on its own, so run it even if the app build failed
       - name: Unit tests (simulator)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: bash ios/scripts/ci_build.sh test
 
   # Presses every button of the iPhone and Watch apps against a simulated bed computer (the real
@@ -50,8 +68,10 @@ jobs:
   # Runs on a commit with [ui] in its message, or by hand. In shards, each with its own time
   # limit, so every shard's results (check-run annotations) come back even if one hangs.
   ui:
+    needs: names
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
-    runs-on: ${{ github.run_attempt >= 5 && 'macos-15-intel' || (github.run_attempt >= 3 && 'macos-26' || 'macos-15') }}
+    # arm only, alternating images: the Intel Macs lost the runner mid-lane (2026-12-16)
+    runs-on: ${{ (github.run_attempt == 2 || github.run_attempt == 4 || github.run_attempt == 6 || github.run_attempt == 8) && 'macos-26' || 'macos-15' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -89,10 +109,21 @@ jobs:
       - name: Press every button
         timeout-minutes: ${{ matrix.limit }}
         env:
-          ONLY: ${{ matrix.only }}
+          ONLY: ${{ matrix.shard == 'iphone' && inputs.only != '' && inputs.only || matrix.only }}
           SKIP: ${{ matrix.skip }}
           KIT: ${{ matrix.kit }}
         run: bash ios/scripts/ci_build.sh ${{ matrix.mode }}
       - name: Results
         if: always()
         run: bash ios/scripts/fake_box_results.sh
+      # every tap XCTest made and what it found (simulator + simulated box only: nothing private)
+      - name: Upload the UI test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uitest-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            ios/uitest.log
+            ios/kittest.log
+          if-no-files-found: ignore
+          retention-days: 7

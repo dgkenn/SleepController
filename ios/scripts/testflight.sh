@@ -48,7 +48,7 @@ python3 scripts/asc_check.py "$KEY" || fail "App Store Connect API key check fai
 AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY"
       -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 
-command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
+. scripts/install_xcodegen.sh   # official pinned release, Homebrew as the fallback
 for t in App Watch; do
   # the app's logo (ios/Branding/make_icon.py draws it: 1024 px, RGB, no alpha)
   cp Branding/AppIcon.png "$t/Assets.xcassets/AppIcon.appiconset/icon-1024.png"

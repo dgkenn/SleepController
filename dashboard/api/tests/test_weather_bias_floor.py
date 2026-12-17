@@ -17,8 +17,6 @@ from live_daemon import LiveDashboardDaemon  # noqa: E402
 
 
 def test_bias_holds_through_the_night_and_resets_after(monkeypatch):
-    import asyncio
-    asyncio.set_event_loop(asyncio.new_event_loop())   # _refresh_precomp reads the loop clock
     d = LiveDashboardDaemon(AppConfig.default(), SimulatedLiveClient(scenario="normal", seed=7),
                             get_repo(), dry_run=True, verbose=False)
     d.weather = type("W", (), {"overnight_forecast": lambda self, from_dt=None: []})()
@@ -42,8 +40,6 @@ def test_bias_holds_through_the_night_and_resets_after(monkeypatch):
 
 
 def test_the_hold_survives_a_restart_mid_night(monkeypatch):
-    import asyncio
-    asyncio.set_event_loop(asyncio.new_event_loop())
     repo = get_repo()
     repo.conn.execute("DELETE FROM settings_kv WHERE key = 'night_bias_floor'")
     repo.conn.commit()

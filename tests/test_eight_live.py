@@ -292,21 +292,25 @@ def test_eight_sleep_history_is_backfilled_in_chunks_and_kept_whole(tmp_path):
     c = _client()
     c._user_id = "u"
     windows = []
-    night = {"day": "2026-12-01", "sessions": [{"ts": "2026-12-01T04:01:00.000Z",
+    # A night inside the 90 days asked for, counted back from today (a fixed 2026-12-01 was
+    # only inside them until March).
+    from datetime import date, timedelta
+    day = (date.today() - timedelta(days=14)).isoformat()
+    night = {"day": day, "sessions": [{"ts": f"{day}T04:01:00.000Z",
               "stages": [{"stage": "light", "duration": 600}],
-              "timeseries": {"heartRate": [["2026-12-01T04:30:00.000Z", 70]]}}]}
+              "timeseries": {"heartRate": [[f"{day}T04:30:00.000Z", 70]]}}]}
 
     async def fake(method, url, params=None, **kw):
         windows.append((params["from"], params["to"]))
-        return {"days": [night] if params["from"] <= "2026-12-01" < params["to"] else
+        return {"days": [night] if params["from"] <= day < params["to"] else
                 [{"day": params["from"], "sessions": []}]}
 
     c._request = fake
     days = asyncio.run(c.backfill_history(days_back=90, chunk_days=30))
-    assert len(windows) == 3 and [d["day"] for d in days] == ["2026-12-01"]
+    assert len(windows) == 3 and [d["day"] for d in days] == [day]
     assert c.pod_hypnogram and c.pod_hypnogram[0]["stage"]
     conn = sqlite3.connect(str(tmp_path / "e.db"))
     assert store_eight_nights(conn, days) == 1 and store_eight_nights(conn, days) == 0
-    night["sessions"][0]["timeseries"]["heartRate"].append(["2026-12-01T04:35:00.000Z", 71])
+    night["sessions"][0]["timeseries"]["heartRate"].append([f"{day}T04:35:00.000Z", 71])
     assert store_eight_nights(conn, days) == 1                  # the night grew: replaced
     assert conn.execute("SELECT n_sessions FROM eight_nights").fetchone()[0] == 1

@@ -803,6 +803,9 @@ class EightSleepDirectClient:
             # its own timestamp: the room changes slowly, so a reading too old for the
             # physiology gate is still a good bedroom temperature (room_reading)
             "room_time": _last_ts("tempRoomC"),
+            # ...and the bed SURFACE's own (the shadow surface loop pairs each late sample with
+            # the command at its own time: controller.surface_loop)
+            "bed_time": _last_ts("tempBedC"),
             "tnt": _last("tnt"),
             "stage": stage,
             # The session's whole hypnogram so far ([{start, end, stage}], UTC ISO). Eight Sleep
@@ -896,6 +899,26 @@ class EightSleepDirectClient:
             self.pod_hypnogram = session_segments(out)
         return out
 
+    # -- the paced history backfill's two READ-ONLY calls (sleepctl.learning.eight_backfill) --
+    async def fetch_trends_window(self, start, end) -> list:
+        """GET the trends days in ``[start, end)`` (dates): sessions with their stages and
+        heart rate / HRV / breathing / temperature series. Raises on a failed request (the
+        backfill keeps its cursor and retries later). Never writes anything."""
+        data = await self._request(
+            "GET", f"{CLIENT_API_URL}/users/{self._user_id}/trends",
+            params={"tz": self.timezone, "from": start.isoformat(), "to": end.isoformat(),
+                    "include-all-sessions": "true", "model-version": "v2"})
+        return [d for d in (data or {}).get("days") or [] if isinstance(d, dict)]
+
+    async def fetch_intervals_page(self, next_token=None) -> tuple:
+        """GET one page of the intervals feed: ``(intervals, next_token)``; ``next_token`` is
+        None on the last page. Raises on a failed request. Never writes anything."""
+        data = await self._request(
+            "GET", f"{CLIENT_API_URL}/users/{self._user_id}/intervals",
+            params={"next": next_token} if next_token else None)
+        ivs = [x for x in (data or {}).get("intervals") or [] if isinstance(x, dict)]
+        return ivs, (data or {}).get("next") or None
+
     async def update_physiology(self, force: bool = False) -> None:
         """Throttled trends GET (~60s cadence by default; batch/processed, lags minutes).
         A no-op if the interval hasn't elapsed unless ``force=True``. On failure, logs and
@@ -979,6 +1002,27 @@ class EightSleepDirectClient:
         if d.tzinfo is None:
             d = d.replace(tzinfo=timezone.utc)
         return (round(f, 1), d)
+
+    def bed_surface_reading(self) -> Optional[tuple]:
+        """The bed SURFACE temperature from the Pod's cover sensor: ``(°F, utc datetime)`` of the
+        newest ``tempBedC`` sample, however old. Like the room it arrives 35-70 min late, so
+        ``read_frame.bed_temp_f`` (gated on physiology freshness, 20 min) is almost always None
+        on this feed; this is the populated source, for the SHADOW surface loop only
+        (controller.surface_loop) -- it is never the control law's feedback."""
+        phys = getattr(self, "_physiology", None) or {}
+        c, ts = phys.get("bed_temp_c"), phys.get("bed_time")
+        if c is None or ts is None:
+            return None
+        try:
+            f = float(c) * 9.0 / 5.0 + 32.0
+            d = _parse_iso(ts) if not isinstance(ts, datetime) else ts
+        except Exception:
+            return None
+        if d is None or not math.isfinite(f) or not (50.0 <= f <= 115.0):
+            return None
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return (round(f, 2), d)
 
     def bed_breathing(self) -> Optional[dict]:
         """Breathing rate/regularity from the live feed (``eight_live.LiveState.breathing``)."""

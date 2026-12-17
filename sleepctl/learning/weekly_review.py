@@ -132,6 +132,23 @@ def build(conn, today: Optional[date] = None, active_experiment: Optional[str] =
                "template": None}
     out["suggestion"] = sug
 
+    # The same week through the data center's ONE definition of a good night
+    # (sleepctl.insight.outcomes): the night score this week vs the 4 weeks before, the best
+    # and the worst night. Additive; the figures above are unchanged.
+    out["night_score"] = None
+    try:
+        from sleepctl.insight import outcomes, tunables
+        if tunables.get(conn, "outcomes_for_reports"):
+            out["night_score"] = outcomes.period_compare(conn, today, 7, 28)
+    except Exception:
+        out["night_score"] = None
+    if sug.get("factor"):
+        d0 = next((d for d in out["disruptors"] if d["factor"] == sug["factor"]), None)
+        if d0:
+            sug["why"] = d0.get("effect") or (f"{d0['label']} goes with worse nights in your "
+                                              f"own data (p={d0['p']}).")
+    sug.setdefault("why", "The last 7 nights against the 4 weeks before.")
+
     tst = out["week"].get("tst")
     parts = []
     if tst is not None:

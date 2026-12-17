@@ -21,6 +21,15 @@ import WatchKit
 ///                 box finds beat-to-beat intervals the Watch otherwise never gives out. How often
 ///                 comes from the box (`capture.bcg_every_s` in the /watch/ingest reply): every few
 ///                 minutes before the alarm and after an awakening, rarely otherwise.
+///   wrist_bcg_run CONTINUOUS 5-min heartbeat runs at the same rate, one every 30 min while
+///                 asleep (`capture.bcg_run_every_s`; `BeatRunPlan` in Shared/SyncPlans.swift),
+///                 started only while you lie still: an unbroken beat-to-beat series for the
+///                 beat-pattern biomarkers (deceleration capacity, fragmentation, DFA a1,
+///                 cardiopulmonary coupling). Sent as 60-s parts sharing `meta.run_t0`; the box
+///                 stitches them (`rr_runs`, docs/BIOSIGNALS.md). Switch: "5-min heart runs".
+///                 Cost: the fast accelerometer 1/6 of the time asleep, ~2.5 MB uploaded a night;
+///                 estimated 2-4 % of an Ultra's battery a night on top of the session (unmeasured:
+///                 compare `battery_pct` in /watch/ingest across nights).
 ///
 /// On the wrist? watchOS has no wrist-detection API for apps, so `WristCheck` decides it from the
 /// session itself (no heart rate for 10 min and nothing moving) and every window carries it as
@@ -51,6 +60,10 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     /// Seconds between wrist heartbeat windows (0 = none), set by the box.
     var bcgEverySeconds: Double = 600
     var bcgWindows = 0
+    /// Seconds between continuous 5-min runs (0 = none), set by the box.
+    var beatRunEverySeconds: Double = BeatRunPlan.defaultEverySeconds
+    var beatRuns = 0
+    var beatRunActive = false
 
     static let sampleHz = 50.0
     static let lfHz = 5.0
@@ -82,10 +95,21 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     private let bcgBuffer = BCGBuffer()
     private var stopTask: Task<Void, Never>?
     private var wrist = WristCheck()
+    // continuous runs
+    private var boxSetRunEvery = false
+    private var streamStart: Date?
+    private var lastRun: Date?
+    private var runManager: CMBatchedSensorManager?
+    private let runBuffer = RunBuffer(decimate: HeartStreamer.bcgDecimate,
+                                      cap: Int(800.0 / Double(HeartStreamer.bcgDecimate)
+                                               * (BeatRunPlan.runSeconds + 30)))
+    private var runPIMs: [Double] = []
+    private var runHint: Double?
+    private var runTask: Task<Void, Never>?
 
     func authorize() async throws {
         let hr = HKQuantityType(.heartRate)
-        try await store.requestAuthorization(toShare: [HKQuantityType.workoutType()], read: [hr])
+        try await store.ask(toShare: [HKQuantityType.workoutType()], read: [hr])
     }
 
     /// Set while start() awaits Health: a second start in that moment (the phone's launch and a
@@ -116,6 +140,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             error = nil
             wrist = WristCheck(now: now)
             worn = true
+            streamStart = now               // (lastRun kept: a restarted session keeps the spacing)
             startMotion()
         } catch {
             self.error = error.localizedDescription
@@ -128,6 +153,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         defer { stopping = false }
         stopTask?.cancel(); stopTask = nil; endingAt = nil
         stopBCG()
+        stopRun(keep: true)
         stopMotion()
         await upload()
         guard let s = session else { running = false; return }
@@ -157,6 +183,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         guard !stopping, endingAt == nil else { return }
         error = "stream ended (\(why)); restarting"
         stopBCG()
+        stopRun(keep: true)
         stopMotion()
         session = nil
         builder = nil
@@ -173,7 +200,9 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     }
 
     func startIfNightNeedsIt(_ st: BedStatus) {
-        guard st.needsWatchStream, !running, endingAt == nil,
+        // Not under the UI tests (a simulated box): the Health permission sheet the workout asks
+        // for covers the night screen and every tap lands on it (2026-12-15 Watch lane).
+        guard Store.testBox == nil, st.needsWatchStream, !running, endingAt == nil,
               Date().timeIntervalSince(lastAutoStart) > 60 else { return }
         if let u = userStoppedAt, Date().timeIntervalSince(u) < 12 * 3600 { return }
         lastAutoStart = Date()
@@ -238,7 +267,10 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     private func closeWindow() {
         let xyz = buffer.drain()
         let mags = xyz.map { ($0.0 * $0.0 + $0.1 * $0.1 + $0.2 * $0.2).squareRoot() }
-        defer { maybeStartBCG() }
+        defer {
+            maybeStartRun()
+            maybeStartBCG()
+        }
         var sample: [String: Any] = [:]
         var pim: Double?
         if mags.count >= 10 {
@@ -248,6 +280,10 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             sample["acc"] = c.json(fs: Self.sampleHz)
         }
         if running { worn = wrist.window(pim: pim, at: Date()) }
+        if beatRunActive {
+            runPIMs.append(((pim ?? -1) * 100).rounded() / 100)   // the run's movement, 2-s steps
+            if !worn { finishRun() }                              // off the wrist: send what there is
+        }
         // off the wrist the 5 Hz motion is a table's, not breathing: not sent
         if worn { appendLowRate(xyz) } else { dropLowRate() }
         // ...and the last heart rate is stale: not sent either
@@ -274,6 +310,11 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
                 if let cap = reply["capture"] as? [String: Any],
                    let every = (cap["bcg_every_s"] as? NSNumber)?.doubleValue {
                     bcgEverySeconds = every
+                }
+                if let cap = reply["capture"] as? [String: Any],
+                   let every = (cap["bcg_run_every_s"] as? NSNumber)?.doubleValue {
+                    beatRunEverySeconds = every
+                    boxSetRunEvery = true
                 }
                 // the bed's alarm: the wrist buzzes with it (runs with the screen off, thanks
                 // to this workout session)
@@ -347,7 +388,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     // MARK: wrist heartbeats (ballistocardiography)
 
     private func maybeStartBCG() {
-        guard running, worn, !bcgRunning, endingAt == nil, bcgEverySeconds > 0,
+        guard running, worn, !bcgRunning, !beatRunActive, endingAt == nil, bcgEverySeconds > 0,
               CMBatchedSensorManager.isAccelerometerSupported,
               let pim = lastPIM, pim <= Self.stillPIM else { return }
         if let last = lastBCG, Date().timeIntervalSince(last) < bcgEverySeconds { return }
@@ -404,6 +445,80 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         bcgWindows += 1
     }
 
+    // MARK: continuous heartbeat runs (5 min, for the beat-pattern biomarkers)
+
+    private func maybeStartRun() {
+        let still = (lastPIM ?? .infinity) <= Self.stillPIM
+        guard running, !beatRunActive, !bcgRunning,
+              CMBatchedSensorManager.isAccelerometerSupported,
+              BeatRunPlan.due(now: Date(), lastRun: lastRun, streamStart: streamStart,
+                              everySeconds: beatRunEverySeconds, boxDecided: boxSetRunEvery,
+                              enabled: BeatRunPlan.enabled(), worn: worn, still: still,
+                              ending: endingAt != nil) else { return }
+        beatRunActive = true
+        lastRun = Date()
+        lastBCG = Date()               // the run stands in for the next 30-s window
+        runPIMs = []
+        runHint = lastBPM
+        runBuffer.reset()
+        let mgr = CMBatchedSensorManager()
+        runManager = mgr
+        let buf = runBuffer
+        mgr.startAccelerometerUpdates { batch, _ in
+            guard let batch else { return }
+            for d in batch {
+                buf.append(d.timestamp, d.acceleration.x, d.acceleration.y, d.acceleration.z)
+            }
+        }
+        runTask?.cancel()
+        runTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(BeatRunPlan.runSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.finishRun()
+        }
+    }
+
+    /// Ends a run early (the stream stopping); `keep`: send what was captured if long enough.
+    private func stopRun(keep: Bool) {
+        guard beatRunActive else { return }
+        if keep { finishRun() } else {
+            runTask?.cancel(); runTask = nil
+            runManager?.stopAccelerometerUpdates()
+            runManager = nil
+            beatRunActive = false
+        }
+    }
+
+    private func finishRun() {
+        guard beatRunActive else { return }
+        runTask?.cancel(); runTask = nil
+        runManager?.stopAccelerometerUpdates()
+        runManager = nil
+        beatRunActive = false
+        let s = runBuffer.drain()
+        guard s.count >= 2, let first = s.first, let last = s.last, last.0 > first.0 else { return }
+        let rate = Double(s.count - 1) / (last.0 - first.0)          // ~100 Hz after averaging
+        guard rate >= 50, rate <= 200,
+              Double(s.count) / rate >= BeatRunPlan.minSeconds else { return }
+        // CoreMotion timestamps count from boot
+        let boot = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+        let runT0 = boot + first.0
+        let parts = BeatRunPlan.parts(count: s.count, rate: rate)
+        for (i, r) in parts.enumerated() {
+            var values: [Double] = []
+            values.reserveCapacity(r.count * 3)
+            for j in r { values.append(contentsOf: [Self.r5(s[j].1), Self.r5(s[j].2), Self.r5(s[j].3)]) }
+            var meta: [String: Any] = ["run_t0": runT0, "part": i, "parts": parts.count,
+                                       "duration_s": (Double(s.count) / rate * 10).rounded() / 10]
+            if let h = runHint { meta["hr_bpm"] = (h * 10).rounded() / 10 }
+            if i == 0 { meta["pim_2s"] = runPIMs }
+            enqueue(["kind": "wrist_bcg_run", "t0": runT0 + Double(r.lowerBound) / rate,
+                     "rate_hz": rate, "channels": 3, "values": values, "source": "watch",
+                     "meta": meta])
+        }
+        beatRuns += 1
+    }
+
     // MARK: delegates
 
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession,
@@ -455,6 +570,55 @@ final class MotionBuffer: @unchecked Sendable {
         let out = xyz
         xyz.removeAll(keepingCapacity: true)
         return out
+    }
+}
+
+/// One continuous run's fast accelerometer, averaged `decimate` samples at a time as it arrives
+/// (800 Hz -> 100 Hz), so 5 minutes stay ~1 MB. A hole in the stream (> 0.1 s) ends the run there:
+/// the box needs evenly spaced samples.
+final class RunBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let decimate: Int
+    private let cap: Int
+    private var out: [(Double, Double, Double, Double)] = []
+    private var sx = 0.0, sy = 0.0, sz = 0.0, st = 0.0
+    private var k = 0
+    private var lastT: Double?
+    private var broken = false
+
+    init(decimate: Int, cap: Int) {
+        self.decimate = max(1, decimate)
+        self.cap = cap
+    }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        out.removeAll(keepingCapacity: true)
+        sx = 0; sy = 0; sz = 0; st = 0; k = 0
+        lastT = nil
+        broken = false
+    }
+
+    func append(_ t: Double, _ x: Double, _ y: Double, _ z: Double) {
+        lock.lock(); defer { lock.unlock() }
+        if broken || out.count >= cap { return }
+        if let l = lastT, t - l > 0.1 { broken = true; return }
+        lastT = t
+        if k == 0 { st = t }
+        sx += x; sy += y; sz += z
+        k += 1
+        if k == decimate {
+            let n = Double(k)
+            out.append((st, sx / n, sy / n, sz / n))
+            sx = 0; sy = 0; sz = 0; k = 0
+        }
+    }
+
+    func drain() -> [(Double, Double, Double, Double)] {
+        lock.lock(); defer { lock.unlock() }
+        let o = out
+        out.removeAll()
+        return o
     }
 }
 

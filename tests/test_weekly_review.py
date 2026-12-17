@@ -74,17 +74,21 @@ def test_co2_is_stored_and_stale_nights_are_a_factor():
         assert False
     except ValueError:
         pass
-    # nights: stale air goes with more time awake
+    # nights: stale air goes with more time awake. Recent ones, counted back from today: the
+    # disruptor table reads the room's last 60 days, so fixed dates (2026-11-01..12) would have
+    # stopped being in it at the turn of the year.
+    first = date.today() - timedelta(days=20)
     for i in range(12):
-        night = date(2026, 11, 1) + timedelta(days=i)
+        night = first + timedelta(days=i)
         stale = i % 2 == 0
         t = datetime(night.year, night.month, night.day, 23, 30).astimezone()
         rc.record(c, 68.0, 45.0, co2_ppm=1400 if stale else 650, now=t.astimezone(timezone.utc))
         _night(c, night.isoformat(), 45 if stale else 15)
-    nm = rc.night_means(c, days=400)
-    assert nm["2026-11-01"]["co2_ppm"] == 1400 and nm["2026-11-02"]["co2_max"] == 650
+    d0, d1 = first.isoformat(), (first + timedelta(days=1)).isoformat()
+    nm = rc.night_means(c)
+    assert nm[d0]["co2_ppm"] == 1400 and nm[d1]["co2_max"] == 650
     rows = {r["date"]: r for r in disruptors._rows(c)}
-    assert rows["2026-11-01"]["stuffy_room"] == 1 and rows["2026-11-02"]["stuffy_room"] == 0
+    assert rows[d0]["stuffy_room"] == 1 and rows[d1]["stuffy_room"] == 0
     f = next(x for x in disruptors.analyse(c)["factors"] if x["factor"] == "stuffy_room")
     assert any(e["worse"] for e in f["effects"])
 
@@ -93,6 +97,9 @@ def test_old_room_tables_gain_the_co2_column():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE room_climate (ts TEXT NOT NULL, temp_f REAL, humidity REAL, "
               "source TEXT NOT NULL, PRIMARY KEY (ts, source))")
-    c.execute("INSERT INTO room_climate VALUES ('2026-12-01T03:00:00+00:00', 67, 40, 'homekit')")
+    # a reading from the small hours two nights ago (local), not a date that ages out
+    at = (datetime.now() - timedelta(days=2)).replace(hour=3, minute=0, second=0, microsecond=0)
+    c.execute("INSERT INTO room_climate VALUES (?, 67, 40, 'homekit')",
+              (at.astimezone(timezone.utc).isoformat(timespec="seconds"),))
     rc.ensure_schema(c)
-    assert rc.night_means(c, days=400)
+    assert rc.night_means(c)

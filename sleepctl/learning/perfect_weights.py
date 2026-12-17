@@ -25,8 +25,13 @@ _CONTINUITY = {"waso", "awakenings"}
 
 
 def learn_perfect_weights(repo, mode: NightMode = NightMode.NORMAL, min_nights: int = 14,
-                          max_shift: float = 0.5) -> dict:
-    """Return personalized (or, if data is thin, the prior) scoring weights for ``mode``."""
+                          max_shift: float = 0.5, outcome_scores: Optional[dict] = None) -> dict:
+    """Return personalized (or, if data is thin, the prior) scoring weights for ``mode``.
+
+    ``outcome_scores`` (opt-in; ``{night date: night-outcome score 0-100}`` from
+    ``sleepctl.insight.outcomes.scores``): a night WITHOUT a check-in is then fitted against
+    its night score (scaled to the 0-10 of the felt ratings) instead of being skipped. Left
+    out (the default) the weights follow felt ratings only, as before."""
     prior = dict(targets_for(mode).weights)
     rows = []  # (components dict, subjective y)
     for night in repo.recent_nights(60):
@@ -36,6 +41,9 @@ def learn_perfect_weights(repo, mode: NightMode = NightMode.NORMAL, min_nights: 
             y = getattr(ctx, "subjective_quality", None)
             if y is None:
                 y = getattr(ctx, "daytime_performance", None)
+        if y is None and outcome_scores:
+            v = outcome_scores.get(str(getattr(night, "date", ""))[:10])
+            y = None if v is None else float(v) / 10.0
         if y is None:
             continue
         try:

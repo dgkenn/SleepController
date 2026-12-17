@@ -23,8 +23,17 @@ final class AppModel {
     var shownMode: String { pendingMode ?? status?.mode ?? "auto" }
     var shownPower: Bool { pendingPower ?? status?.powerOn ?? true }
     /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
-    /// the Home screen then shows the offline card with direct Eight Sleep control.
+    /// the Bed tab then shows the offline card with direct Eight Sleep control.
     var boxUnreachable = false
+    /// Several polls in a row failed although the bed's computer answers (an error reply): the
+    /// Bed tab says so in one calm line. A single dropped poll changes nothing on screen.
+    var pollTrouble = false
+
+    /// The tab showing (Bed, Data, Today, Settings): an insight's button can switch it.
+    var tab: BedTab = .bed
+    /// When "Full app" was tapped during a night. The black night screen is back 5 minutes
+    /// later, when the app comes to the front again, or when a night starts (NightMode).
+    var nightFullSince: Date?
 
     // +/- taps: batched (TapBatcher), shown at once, confirmed against the box.
     var batch = TapBatcher()
@@ -34,8 +43,37 @@ final class AppModel {
     var dialNote: String?
     /// Bumped on a refused or failed tap (drives the error haptic).
     var dialRefusals = 0
+    /// A dial change is on its way to the bed's computer right now.
     var sending = false
+    private var sendsInFlight = 0
     private var sendTask: Task<Void, Never>?
+    /// The bed's status showed the last change ("Bed applied ✓" for a few seconds).
+    var dialAppliedAt: Date?
+    /// Bumped each time the bed confirms a dial change (the success haptic).
+    var dialApplies = 0
+    /// Why the last dial change failed (SendLine); `failedSteps` go again on Retry.
+    var dialFailure: String?
+    private var failedSteps = 0
+
+    /// The dial's state line: "+2 · Sending…" → "Sending…" → "Sent" → "Bed applied ✓".
+    var dialPhase: SendPhase {
+        SendLine.dial(pending: batch.pending, sending: sending, awaitingBed: optimisticLevel != nil,
+                      applied: dialAppliedAt != nil, failure: dialFailure)
+    }
+
+    // Every other action (snooze, I'm awake, going to sleep, mode, power, ...), by name.
+    struct Mark: Equatable {
+        var phase: SendPhase
+        var at: Date
+    }
+    /// Each action's way to the bed: sending, sent, applied (the status shows it), or failed.
+    var marks: [String: Mark] = [:]
+    /// How the bed's status shows that an action took (by action name).
+    private var confirms: [String: (BedStatus) -> Bool] = [:]
+    /// Bumped as an action starts, is confirmed by the bed, or fails: the haptics.
+    var actionTaps = 0
+    var actionConfirms = 0
+    var actionFailures = 0
     /// Until when the last app change holds before Autopilot takes over (Auto mode only).
     var holdUntil: Date? = Store.shared.defaults.object(forKey: "hold.until") as? Date
 
@@ -52,11 +90,76 @@ final class AppModel {
     var loggedIn: Bool = true
     var lastUpdated: Date? = Store.shared.lastStatusAt
 
-    /// The day at a glance (GET /watch/today) and where you are: the Home card follows them.
-    var today: WatchToday?
+    /// The day at a glance (GET /watch/today) and where you are: the Bed tab's hero follows them.
+    /// Cached (under a day old) so Bed opens as it was last time: without it the day's cards
+    /// arrived a moment after launch and pushed the dial down under a finger.
+    var today: WatchToday? = AppModel.cachedToday()
     var place: Place = .unknown
     private var todayAt: Date?
     private var roomAt: Date?
+
+    // The Bed tab's hero ("the one thing now") and insight feed, from the box. Both are kept
+    // for the next launch like `today`, so the screen opens as it was and nothing jumps.
+    enum FeedState: Equatable {
+        /// Not answered yet and nothing kept: rows are held open with placeholders.
+        case loading
+        case ready
+        /// The box has no feed (404): the section is not shown.
+        case missing
+        /// Never loaded and the box did not answer.
+        case failed
+    }
+    var insightNow: InsightNow? = AppModel.cachedNow()
+    /// The box has no /insights/now: the hero is the day's own card.
+    var nowMissing: Bool = AppModel.cachedFlag("phone.insights.now.missing")
+    /// The first /insights/now of this launch is back (or 2.5 s have passed).
+    var nowTried = false
+    var feed: [InsightItem] = AppModel.cachedFeed()
+    var feedMore = false
+    var feedState: FeedState = AppModel.cachedFeedState()
+    /// A dismissal that did not reach the box, said in the feed itself.
+    var feedNote: String?
+    private var insightsAt: Date?
+    private var insightTask: Task<Void, Never>?
+    private var dismissed: Set<String> = []
+
+    /// The hero waits (as a placeholder of the same size) for the first /insights/now.
+    var heroPending: Bool { !nowTried && !nowMissing && insightNow == nil }
+
+    private static func cachedFlag(_ key: String) -> Bool {
+        Store.testBox == nil && Store.shared.defaults.bool(forKey: key)
+    }
+
+    private static func cachedData(_ key: String, maxAgeS: Double) -> Data? {
+        guard Store.testBox == nil,
+              let at = Store.shared.defaults.object(forKey: key + ".at") as? Date,
+              Date().timeIntervalSince(at) < maxAgeS else { return nil }
+        return Store.shared.defaults.data(forKey: key)
+    }
+
+    /// "Now" is about this part of the day: kept for half an hour.
+    private static func cachedNow() -> InsightNow? {
+        guard let d = cachedData("phone.insights.now", maxAgeS: 1800) else { return nil }
+        return InsightNow.decode(d)
+    }
+
+    private static func cachedFeed() -> [InsightItem] {
+        guard let d = cachedData("phone.insights.feed", maxAgeS: 24 * 3600) else { return [] }
+        return InsightFeed.decode(d)?.items ?? []
+    }
+
+    private static func cachedFeedState() -> FeedState {
+        if cachedData("phone.insights.feed", maxAgeS: 24 * 3600) != nil { return .ready }
+        return cachedFlag("phone.insights.feed.missing") ? .missing : .loading
+    }
+
+    private static func cachedToday() -> WatchToday? {
+        guard Store.testBox == nil,             // each UI test starts from its own scenario
+              let at = Store.shared.defaults.object(forKey: "phone.today.at") as? Date,
+              Date().timeIntervalSince(at) < 18 * 3600,
+              let d = Store.shared.defaults.data(forKey: "phone.today") else { return nil }
+        return try? JSON.decoder.decode(WatchToday.self, from: d)
+    }
 
     private let api = APIClient.shared
     private var pollTask: Task<Void, Never>?
@@ -74,6 +177,18 @@ final class AppModel {
             while !Task.isCancelled {
                 await self?.refresh()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+        // Picked up during a night: the Bed tab's black night screen, whatever was showing.
+        if status?.isSessionRunning ?? false {
+            tab = .bed
+            nightFullSince = nil
+        }
+        if !nowTried {
+            // the hero's placeholder never waits longer than this for the box
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                self?.nowTried = true
             }
         }
         clock = Date()
@@ -116,7 +231,7 @@ final class AppModel {
 
     /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min).
     static func kickWatchIfNeeded(_ s: BedStatus) {
-        guard s.needsWatchStream else { return }
+        guard Store.testBox == nil, s.needsWatchStream else { return }
         let key = "watch.kick.at"
         let last = Store.shared.defaults.object(forKey: key) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 600 else { return }
@@ -133,7 +248,9 @@ final class AppModel {
         let mon = NightstandMonitor.shared
         let key = "nightstand.auto.at"
         let last = Store.shared.defaults.object(forKey: key) as? Date
-        guard UIApplication.shared.applicationState == .active,
+        // Not under the UI tests (a simulated box): the microphone permission sheet would
+        // cover the night screen and swallow every tap (2026-12-15 full iPhone lane).
+        guard Store.testBox == nil, UIApplication.shared.applicationState == .active,
               PhoneFallback.shouldListen(sessionRunning: s.isSessionRunning, watch: s.watchStream,
                                          listening: mon.running, lastAttempt: last,
                                          stoppedAt: NightstandMonitor.stoppedAt) else { return }
@@ -143,6 +260,13 @@ final class AppModel {
 
     func refresh() async {
         guard loggedIn else { return }
+        // the hero and the feed: on their own, never in the way of the status poll
+        if insightTask == nil {
+            insightTask = Task { [weak self] in
+                await self?.refreshInsights()
+                self?.insightTask = nil
+            }
+        }
         refreshGen &+= 1
         let gen = refreshGen
         do {
@@ -155,12 +279,14 @@ final class AppModel {
             status = s
             lastUpdated = Date()
             pollFailures = 0
+            pollTrouble = false
             let pendingOld = Date().timeIntervalSince(pendingAt ?? .distantPast) > 15
             if let m = pendingMode, s.mode == m || pendingOld { pendingMode = nil }
             if let p = pendingPower, s.powerOn == p || pendingOld { pendingPower = nil }
             if error != nil && busy == nil { error = nil }
             boxUnreachable = false
             confirmOptimistic(s)
+            confirmMarks(s)
             Self.kickWatchIfNeeded(s)
             Self.coverNightIfNeeded(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
@@ -187,7 +313,11 @@ final class AppModel {
             pollFailures += 1
             // a dropped poll keeps the last good status; say so only when it persists
             if pollFailures >= 3 || status == nil {
-                if case APIError.unreachable = error { boxUnreachable = true }
+                if case APIError.unreachable = error {
+                    boxUnreachable = true
+                } else {
+                    pollTrouble = true
+                }
                 self.error = error.localizedDescription
             }
         }
@@ -203,7 +333,13 @@ final class AppModel {
                 try? await api.presence(atHome: true, source: "phone-wifi")
             }
             place = p
-            today = try? await api.watchToday()
+            if let t = try? await api.watchToday() {
+                today = t
+                if let d = try? JSON.encoder.encode(t) {
+                    Store.shared.defaults.set(d, forKey: "phone.today")
+                    Store.shared.defaults.set(Date(), forKey: "phone.today.at")
+                }
+            }
         }
         if alertsAt == nil || Date().timeIntervalSince(alertsAt!) > 300 {
             alertsAt = Date()
@@ -246,25 +382,117 @@ final class AppModel {
     }
 
     /// Run an action, show its error, then refresh.
-    func run(_ name: String, _ action: @escaping () async throws -> Void) async {
-        guard !inFlight.contains(name) else { return }
+    /// The newest action asked for while one of the same name was still on its way
+    /// (`latestWins`): sent when the first is back.
+    private var queued: [String: () async throws -> Void] = [:]
+
+    /// One action to the box. A second tap on the same button while the first is in flight is
+    /// dropped (a double-tapped Snooze snoozed twice) -- unless `latestWins`: for a control with
+    /// several positions (Auto / Manual / View, power) the second tap is a DIFFERENT choice, and
+    /// dropping it left the control showing a choice the bed never got.
+    /// The action's mark goes Sending… → Sent, then "Bed applied ✓" once a status passes
+    /// `confirm`; a failure stays on the mark ("Didn't reach the bed") for the screen's Retry.
+    func run(_ name: String, latestWins: Bool = false, confirm: ((BedStatus) -> Bool)? = nil,
+             _ action: @escaping () async throws -> Void) async {
+        guard !inFlight.contains(name) else {
+            if latestWins {
+                queued[name] = action
+                confirms[name] = confirm
+            }
+            return
+        }
         inFlight.insert(name)
         busy = name
-        defer {
-            inFlight.remove(name)
-            busy = inFlight.first
-        }
-        do {
-            try await action()
-            error = nil
-            // the daemon applies within ~1 s; the refresh after it must not hold every button
-            // disabled (it did, for ~2 s after any tap)
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                await self?.refresh()
+        actionTaps += 1
+        confirms[name] = confirm
+        mark(name, .sending)
+        var failure: String?
+        var next: (() async throws -> Void)? = action
+        while let act = next {
+            do {
+                try await act()
+                error = nil
+                failure = nil
+            } catch {
+                self.error = error.localizedDescription
+                failure = SendLine.reason(error)
             }
-        } catch {
-            self.error = error.localizedDescription
+            next = queued.removeValue(forKey: name)
+        }
+        inFlight.remove(name)
+        busy = inFlight.first
+        if let why = failure {
+            confirms[name] = nil
+            mark(name, .failed(why))
+            return
+        }
+        mark(name, .sent)
+        // the daemon applies within ~1 s; the refresh after it must not hold every button
+        // disabled (it did, for ~2 s after any tap)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await self?.refresh()
+        }
+    }
+
+    // MARK: each action's state line
+
+    func phase(_ name: String) -> SendPhase { marks[name]?.phase ?? .idle }
+
+    /// The most recent of these actions that has something to say (a card with several buttons
+    /// has one state line).
+    func latest(_ names: [String]) -> (name: String, phase: SendPhase)? {
+        var best: String?
+        var bestAt = Date.distantPast
+        for n in names {
+            guard let m = marks[n], m.at >= bestAt else { continue }
+            best = n
+            bestAt = m.at
+        }
+        guard let b = best, let m = marks[b] else { return nil }
+        return (b, m.phase)
+    }
+
+    private func mark(_ name: String, _ phase: SendPhase) {
+        let at = Date()
+        marks[name] = Mark(phase: phase, at: at)
+        switch phase {
+        case .applied:
+            actionConfirms += 1
+            clearMark(name, at: at, after: 4)
+        case .failed:
+            actionFailures += 1
+            clearMark(name, at: at, after: 45)
+        case .sent:
+            // nothing in the status to watch for: "Sent" is the last word
+            if confirms[name] == nil { clearMark(name, at: at, after: 4) }
+        default:
+            break
+        }
+    }
+
+    /// The line goes quiet again, unless something newer was written on it meanwhile.
+    private func clearMark(_ name: String, at: Date, after seconds: Double) {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, self.marks[name]?.at == at else { return }
+            self.marks[name] = nil
+        }
+    }
+
+    /// "Sent" becomes "Bed applied ✓" when the bed's status shows the change.
+    private func confirmMarks(_ s: BedStatus) {
+        let now = Date()
+        for (name, m) in marks {
+            guard m.phase == .sent, let check = confirms[name] else { continue }
+            if check(s) {
+                confirms[name] = nil
+                mark(name, .applied)
+            } else if now.timeIntervalSince(m.at) > 20 {
+                // never seen: the line goes quiet; the screen shows what the bed is doing
+                confirms[name] = nil
+                marks[name] = nil
+            }
         }
     }
 
@@ -286,11 +514,17 @@ final class AppModel {
         let base = optimisticLevel ?? status?.headingLevel ?? -40
         if batch.add(step, fromLevel: base, now: Date()) {
             dialNote = nil
+            dialFailure = nil
+            dialAppliedAt = nil
+            failedSteps = 0
+            // Only the 0.7 s wait is cancelled by the next tap, never a request already on its
+            // way: cancelling that one made the dial snap back with "can't reach the bed" while
+            // the bed had in fact taken the change (a tap a second after the last one).
             sendTask?.cancel()
             sendTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 guard !Task.isCancelled else { return }
-                await self?.sendBatch()
+                self?.flushDial()
             }
         } else {
             let w = batch.waitS(now: Date())
@@ -300,30 +534,55 @@ final class AppModel {
         }
     }
 
+    /// Sends the waiting steps in a task of its own (see tapDial).
+    private func flushDial() {
+        Task { [weak self] in await self?.sendBatch() }
+    }
+
     private func sendBatch() async {
         let base = optimisticLevel ?? status?.headingLevel ?? -40
         let (steps, deltaF) = batch.take(fromLevel: base, now: Date())
         guard steps != 0, abs(deltaF) > 0.01 else { return }
         optimisticLevel = max(-100, min(100, base + Double(steps) * 10))
         optimisticAt = Date()
+        sendsInFlight += 1
         sending = true
-        defer { sending = false }
+        var failure: Error?
         do {
             try await api.nudge(deltaF: max(-60, min(60, deltaF)))
-            error = nil
-            if (status?.mode ?? "auto") == "auto" {
-                let until = SleepWindow.holdUntil(changedAt: Date())
-                holdUntil = until
-                Store.shared.defaults.set(until, forKey: "hold.until")
-            }
-            try? await Task.sleep(nanoseconds: 1_500_000_000)   // the daemon applies within ~1 s
-            await refresh()
         } catch {
+            failure = error
+        }
+        sendsInFlight -= 1
+        sending = sendsInFlight > 0
+        if let e = failure {
+            // the dial goes back to what the bed has; the line offers the same steps again
             optimisticLevel = nil
             optimisticAt = nil
+            failedSteps += steps
+            dialFailure = SendLine.reason(e)
             dialRefusals += 1
-            self.error = error.localizedDescription
+            self.error = e.localizedDescription
+            return
         }
+        error = nil
+        if (status?.mode ?? "auto") == "auto" {
+            let until = SleepWindow.holdUntil(changedAt: Date())
+            holdUntil = until
+            Store.shared.defaults.set(until, forKey: "hold.until")
+        }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)   // the daemon applies within ~1 s
+        await refresh()
+    }
+
+    /// "Didn't reach the bed · Retry": the same steps again.
+    func retryDial() {
+        let n = failedSteps
+        failedSteps = 0
+        dialFailure = nil
+        guard n != 0 else { return }
+        let step = n > 0 ? 1 : -1
+        for _ in 0..<abs(n) { tapDial(step) }
     }
 
     /// Clear the expected level once the box reports it, or say so if it never does.
@@ -333,10 +592,20 @@ final class AppModel {
             optimisticLevel = nil
             optimisticAt = nil
             dialNote = nil
+            let now = Date()
+            dialAppliedAt = now
+            dialApplies += 1
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, self.dialAppliedAt == now else { return }
+                self.dialAppliedAt = nil
+            }
         } else if Date().timeIntervalSince(at) > 12 {
+            let have = s.headingLevel ?? want
+            failedSteps = Int(((want - have) / 10).rounded())
             optimisticLevel = nil
             optimisticAt = nil
-            dialNote = "The bed didn't take that change. Try again, or use the Eight Sleep app."
+            dialFailure = SendLine.notTaken
             dialRefusals += 1
         }
     }
@@ -351,29 +620,55 @@ final class AppModel {
         if error == nil { checkinDue = false }
     }
 
+    /// The choice shows at once (`pendingMode`); a failure puts the control back and keeps the
+    /// choice for Retry.
+    var failedMode: String?
+    var failedPower: Bool?
+
     func setMode(_ mode: String) async {
         pendingMode = mode
         pendingAt = Date()
-        await run("mode") { try await self.api.setMode(mode) }
-        if error != nil { pendingMode = nil }
+        failedMode = nil
+        await run("mode", latestWins: true, confirm: { (s: BedStatus) -> Bool in s.mode == mode }) {
+            try await self.api.setMode(mode)
+        }
+        if phase("mode").isFailed, !inFlight.contains("mode") {
+            failedMode = pendingMode ?? mode
+            pendingMode = nil
+        }
     }
 
     func setPower(_ on: Bool) async {
         pendingPower = on
         pendingAt = Date()
-        await run("power") { try await self.api.power(on) }
-        if error != nil { pendingPower = nil }
+        failedPower = nil
+        await run("power", latestWins: true, confirm: { (s: BedStatus) -> Bool in s.powerOn == on }) {
+            try await self.api.power(on)
+        }
+        if phase("power").isFailed, !inFlight.contains("power") {
+            failedPower = pendingPower ?? on
+            pendingPower = nil
+        }
+    }
+
+    /// A Manual temperature (°F of water): applied by the daemon within a second.
+    func setManualTemp(_ f: Double) async {
+        await run("temp", latestWins: true) { try await self.api.setTemp(f) }
     }
 
     func snooze(minutes: Int? = nil) async {
-        await run("snooze") { try await self.api.snooze(minutes: minutes) }
+        await run("snooze", confirm: { (s: BedStatus) -> Bool in s.wakeAlert?.snoozedUntil != nil }) {
+            try await self.api.snooze(minutes: minutes)
+        }
         AlarmNotifications.shared.snoozed(minutes: minutes ?? status?.wakeAlert?.snoozeMin ?? 9)
     }
 
     func wakeUp() async {
-        await run("wake") { try await self.api.wakeUp() }
-        if error == nil {
-            // "I'm awake" starts the morning light dose: Home offers "Lights off" for a while
+        await run("wake", confirm: { (s: BedStatus) -> Bool in !s.isSessionRunning }) {
+            try await self.api.wakeUp()
+        }
+        if !phase("wake").isFailed {
+            // "I'm awake" starts the morning light dose: Bed offers "Lights off" for a while
             wokeAt = Date()
             Store.shared.defaults.set(wokeAt, forKey: "woke.at")
             lightsOffAt = nil
@@ -390,18 +685,22 @@ final class AppModel {
     /// Wake lights and the light-therapy lamp off now, and kept off for this wake-up.
     func lightsOff() async {
         await run("lights") { try await self.api.lightsOff() }
-        if error == nil { lightsOffAt = Date() }
+        if !phase("lights").isFailed { lightsOffAt = Date() }
     }
 
     /// The alarm stops and the lights go off and stay off; the night is not ended (stay in bed).
     func alarmOff() async {
-        await run("alarm-off") { try await self.api.alarmOff() }
-        if error == nil { lightsOffAt = Date() }
+        await run("alarm-off", confirm: { (s: BedStatus) -> Bool in
+            s.wakeAlert?.ringing != true && s.wakeAlert?.snoozedUntil == nil
+        }) {
+            try await self.api.alarmOff()
+        }
+        if !phase("alarm-off").isFailed { lightsOffAt = Date() }
         AlarmNotifications.shared.cancelAll()
     }
 
     /// From the smart window's start (lights rising) to an hour after the alarm, while a night
-    /// runs or the alarm rings: Home shows Snooze / Lights off / Alarm off / I'm awake.
+    /// runs or the alarm rings: Bed shows Snooze / Lights off / Alarm off / I'm awake.
     func alarmNear(now: Date = Date()) -> Bool {
         let s = status
         let ringing = s?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
@@ -410,24 +709,110 @@ final class AppModel {
         return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
     }
 
-    func induce() async { await run("induce") { try await self.api.induce() } }
+    func induce() async {
+        await run("induce", confirm: { (s: BedStatus) -> Bool in s.isSessionRunning }) {
+            try await self.api.induce()
+        }
+    }
 
     /// Going to sleep: nightstand sensors, the Watch's overnight stream, the bed's program.
     func bedtime() async {
         let running = status?.isSessionRunning ?? false
-        await run("bedtime") { try await Bedtime.start(sessionRunning: running) }
+        await run("bedtime", confirm: { (s: BedStatus) -> Bool in s.isSessionRunning }) {
+            try await Bedtime.start(sessionRunning: running)
+        }
     }
-    func endSession() async { await run("end") { try await self.api.endSession() } }
+
+    func endSession() async {
+        await run("end", confirm: { (s: BedStatus) -> Bool in !s.isSessionRunning }) {
+            try await self.api.endSession()
+        }
+    }
 
     func setWake(time: String, windowMin: Int?, vibrationPower: Int?) async {
-        await run("setWake") {
+        await run("setWake", confirm: { (s: BedStatus) -> Bool in (s.wake?.wakeTime ?? "-").hasPrefix(time) }) {
             try await self.api.setWake(time: time, windowMin: windowMin,
                                        vibrationPower: vibrationPower)
         }
     }
 
     func clearWake() async {
-        await run("clearWake") { try await self.api.clearWake() }
+        await run("setWake", confirm: { (s: BedStatus) -> Bool in s.wake?.wakeTime == nil }) {
+            try await self.api.clearWake()
+        }
         AlarmNotifications.shared.cancelAll()
+    }
+
+    // MARK: the hero and the insight feed
+
+    /// GET /insights/now and /insights/feed, every 5 minutes while open (every 30 once the box
+    /// has said it has neither). A 404 hides the feature; any other failure keeps what showed.
+    func refreshInsights(force: Bool = false) async {
+        let none = nowMissing && feedState == .missing
+        let every: TimeInterval = none ? 1800 : 300
+        if !force, let at = insightsAt, Date().timeIntervalSince(at) < every { return }
+        insightsAt = Date()
+        let d = Store.shared.defaults
+        do {
+            let r = try await api.insightNow()
+            insightNow = r.now
+            nowMissing = false
+            d.set(r.raw, forKey: "phone.insights.now")
+            d.set(Date(), forKey: "phone.insights.now.at")
+            d.set(false, forKey: "phone.insights.now.missing")
+        } catch {
+            if let e = error as? APIError, e.endpointMissing {
+                insightNow = nil
+                nowMissing = true
+                d.set(true, forKey: "phone.insights.now.missing")
+            }
+        }
+        nowTried = true
+        do {
+            let r = try await api.insightFeed(limit: 3)
+            let gone: Set<String> = dismissed
+            feed = r.feed.items.filter { (i: InsightItem) -> Bool in !gone.contains(i.id) }
+            feedMore = r.feed.more
+            feedState = .ready
+            d.set(r.raw, forKey: "phone.insights.feed")
+            d.set(Date(), forKey: "phone.insights.feed.at")
+            d.set(false, forKey: "phone.insights.feed.missing")
+        } catch {
+            if let e = error as? APIError, e.endpointMissing {
+                feed = []
+                feedState = .missing
+                d.set(true, forKey: "phone.insights.feed.missing")
+                d.removeObject(forKey: "phone.insights.feed")
+            } else if feedState == .loading {
+                feedState = .failed
+            }
+        }
+    }
+
+    /// The row goes at once; the box is told (gone for good, or back after `snoozeDays`), and
+    /// the next insight moves up. If the box could not be told, the row comes back with a note.
+    func dismissInsight(_ item: InsightItem, snoozeDays: Int?) async {
+        guard let i = feed.firstIndex(where: { (x: InsightItem) -> Bool in x.id == item.id }) else { return }
+        feed.remove(at: i)
+        dismissed.insert(item.id)
+        feedNote = nil
+        actionTaps += 1
+        do {
+            try await api.dismissInsight(id: item.id, snoozeDays: snoozeDays)
+            await refreshInsights(force: true)
+        } catch {
+            dismissed.remove(item.id)
+            if !feed.contains(where: { (x: InsightItem) -> Bool in x.id == item.id }) {
+                feed.insert(item, at: min(i, feed.count))
+            }
+            feedNote = SendLine.reason(error) + ". It is back in the list."
+            actionFailures += 1
+        }
+    }
+
+    /// An insight's "start this experiment" button; `mark` names its state line.
+    func startExperiment(_ key: String, mark name: String) async {
+        await run(name) { try await self.api.startExperiment(key: key) }
+        if !phase(name).isFailed { await refreshInsights(force: true) }
     }
 }

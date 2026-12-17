@@ -9,6 +9,8 @@ below ``smalln.MIN_N`` nights in a bucket.
 
 :func:`drink_estimate` gives the evening pre-commitment line ("2 drinks usually costs you ~X min
 deep") from the fitted effects, for the app to show when a drink is logged.
+:func:`evening_nudge` is that line as ONE push on the evening a drink is logged (sent by
+``dashboard/api/app/day_coach.py``), and nothing at all while the estimate has too few nights.
 
 Drinks logged after midnight count toward the evening before. Private; nothing published.
 """
@@ -29,6 +31,8 @@ OUTCOMES = (
     ("recovery_score", "next-morning readiness", "", +1),
 )
 BUCKETS = (("one", 1.0, 1.0), ("two_plus", 2.0, 1e9))
+#: The evening nudge is sent between these local hours, for a drink stamped from the first on.
+EVENING_NUDGE_HOURS = (17, 23)
 
 
 def _parse(ts: str) -> Optional[datetime]:
@@ -138,4 +142,60 @@ def drink_estimate(conn, drinks: float = 1.0) -> Optional[dict]:
                     f"(from {e['n']} of your nights)."}
 
 
-__all__ = ["analyse", "drink_estimate", "drinks_by_night"]
+def drinks_tonight(conn, now: datetime) -> dict:
+    """Drinks logged for tonight as of local naive ``now``: ``{"drinks": standard drinks since
+    noon (the evening :func:`drinks_by_night` files them under), "evening": those stamped from
+    17:00 on, "last": the newest one's local time or None}``. Never raises."""
+    out = {"drinks": 0.0, "evening": 0.0, "last": None}
+    try:
+        noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+        evening = now.replace(hour=EVENING_NUDGE_HOURS[0], minute=0, second=0, microsecond=0)
+        rows = conn.execute(
+            "SELECT ts, value FROM apple_health WHERE metric='alcoholic_beverages' AND ts >= ?",
+            ((noon - timedelta(days=1)).date().isoformat(),)).fetchall()
+    except Exception:
+        return out
+    for ts, v in rows:
+        d = _parse(ts)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            continue
+        if d is None or not (v > 0) or d < noon or d > now + timedelta(minutes=10):
+            continue
+        out["drinks"] += v
+        if d >= evening:
+            out["evening"] += v
+        if out["last"] is None or d > out["last"]:
+            out["last"] = d
+    return out
+
+
+def evening_nudge(conn, now: datetime, asked: Optional[str] = None) -> Optional[dict]:
+    """The push for a drink logged this evening, or None: outside 17:00-23:00 local, or with no
+    drink stamped this evening. Otherwise ``{"bucket": "one"|"two_plus", "drinks", "title",
+    "body"}`` -- with ``body`` None when :func:`drink_estimate` has nothing honest to say for
+    that many drinks (fewer than ``smalln.MIN_N`` nights in the bucket or among the sober
+    nights, or no clear cost): then nothing is sent. ``asked`` = the bucket already looked up
+    tonight with no answer, so the fit is not repeated every minute (a second drink moves to
+    the next bucket and is looked up once more)."""
+    if not (EVENING_NUDGE_HOURS[0] <= now.hour < EVENING_NUDGE_HOURS[1]):
+        return None
+    d = drinks_tonight(conn, now)
+    if d["evening"] <= 0:
+        return None
+    dose = 2.0 if d["drinks"] >= 2 else 1.0
+    bucket = "two_plus" if dose >= 2 else "one"
+    if asked == bucket:
+        return None
+    try:
+        est = drink_estimate(conn, dose)
+    except Exception:
+        est = None
+    return {"bucket": bucket, "drinks": round(d["drinks"], 2),
+            "title": "Tonight's drinks and your sleep" if dose >= 2
+            else "Tonight's drink and your sleep",
+            "body": (est or {}).get("text") or None}
+
+
+__all__ = ["analyse", "drink_estimate", "drinks_by_night", "drinks_tonight", "evening_nudge"]

@@ -453,17 +453,24 @@ def fuse(live: Dict[str, float], other: Dict[str, float], weight: float,
 
 
 def weak_evidence(p: Dict[str, float], *, movement=None, breath_cv=None,
-                  resp_sd=None, tnt=None, awake_movement: float = 0.25) -> Dict[str, float]:
+                  resp_sd=None, tnt=None, awake_movement: float = 0.25,
+                  sonar_restless: bool = False) -> Dict[str, float]:
     """Whatever physiology exists without a heart rate, applied to a prior: body movement or a
     Pod toss-and-turn argues against deep (and REM); regular breathing (wrist / sonar cv, or a
-    steady Pod breathing rate) is NREM; irregular breathing argues against deep."""
+    steady Pod breathing rate) is NREM; irregular breathing argues against deep. A movement in
+    the phone's sonar echo (``sonar_restless``, a night without wrist counts) halves deep
+    like a toss-and-turn, only when neither of the other two spoke, and hands that share to
+    light and REM alone: the awake probability is exactly what it is without the sonar."""
     m = {"light": 1.0, "deep": 1.0, "rem": 1.0}
+    sonar = False
     try:
         if movement is not None and float(movement) >= awake_movement:
             m["deep"] *= 0.3
             m["rem"] *= 0.7
         elif tnt is not None and float(tnt) > 0:
             m["deep"] *= 0.5
+        elif sonar_restless:
+            sonar = True
     except (TypeError, ValueError):
         pass
     regular = irregular = False
@@ -482,7 +489,18 @@ def weak_evidence(p: Dict[str, float], *, movement=None, breath_cv=None,
     elif irregular:
         m["deep"] *= 0.4
         m["rem"] *= 1.3
-    return apply_multipliers(p, m)
+    out = apply_multipliers(p, m)
+    if sonar:
+        try:
+            deep = float(out.get("deep", 0.0))
+            rest = float(out.get("light", 0.0)) + float(out.get("rem", 0.0))
+            if deep > 0 and rest > 0:
+                k = 1.0 + 0.5 * deep / rest
+                out = dict(out, deep=0.5 * deep, light=out.get("light", 0.0) * k,
+                           rem=out.get("rem", 0.0) * k)
+        except (TypeError, ValueError):
+            pass
+    return out
 
 
 class ShareTracker:

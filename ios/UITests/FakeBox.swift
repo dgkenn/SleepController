@@ -19,6 +19,13 @@ final class FakeBox {
         let body: Any?
 
         var line: String { "\(method) \(path) → \(status)" }
+        /// With what was sent (a wrong body is the difference between "sent" and "did its job").
+        var detail: String {
+            guard method != "GET", let b = body, !(b is NSNull),
+                  let d = try? JSONSerialization.data(withJSONObject: b, options: [.sortedKeys, .fragmentsAllowed]),
+                  let t = String(data: d.prefix(120), encoding: .utf8) else { return line }
+            return "\(method) \(path) \(t) → \(status)"
+        }
     }
 
     // MARK: plumbing
@@ -44,7 +51,21 @@ final class FakeBox {
 
     private final class ResultBox: @unchecked Sendable { var value: Any? }
 
-    var reachable: Bool { send("GET", "/__test__/health", timeout: 3) != nil }
+    /// The simulated box answers. A slow runner can take a while to have it up for the first
+    /// test (2026-12-16: the first glitch test was skipped as "not running"): up to 60 s, once.
+    var reachable: Bool {
+        if FakeBox.seenUp { return send("GET", "/__test__/health", timeout: 3) != nil }
+        let end = Date().addingTimeInterval(60)
+        repeat {
+            if send("GET", "/__test__/health", timeout: 3) != nil {
+                FakeBox.seenUp = true
+                return true
+            }
+            Thread.sleep(forTimeInterval: 2)
+        } while Date() < end
+        return false
+    }
+    private static var seenUp = false
 
     // MARK: what arrived
 
