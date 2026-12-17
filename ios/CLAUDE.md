@@ -46,6 +46,28 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
   top-level type name declared in two files of a target fails it (a merge broke the build this
   way). Run it locally before pushing a merge; rename a private helper rather than share a name.
 - A dropped Mac job is re-run by `ci-retry.yml`; `build` moves to the Intel Macs on attempt 2.
+  UI lanes stay on arm (on Intel the simulator lost the runner): never re-run them by hand
+  during the retry's back-off.
+- **Release gate (2026-12-17): `build` (app + unit tests) and the `glitch` + `watch` UI lanes
+  green → merge to the deploy branch (no night in session) → TestFlight.** The full iPhone
+  crawl (~55 min) runs alongside and does not block a release; its failures are fixed next.
+- **Iterate fast, never on the full lane:** a manual run of `iOS app` with input `only`
+  (`Class/test,Class/test`) runs just those iPhone tests (~15 min, all lanes' builds too):
+  `gh api -X POST repos/dgkenn/SleepController/actions/workflows/ios.yml/dispatches -f ref=BRANCH -f 'inputs[only]=PhoneScreensTests/testBedControl'`.
+  Every UI lane uploads `uitest-<shard>-<attempt>` (the full `uitest.log`: each tap and what
+  XCTest found): download it via `gh api .../actions/artifacts/<id>/zip` before guessing.
+- UI test harness rules learned the hard way: scroll with `scrollUp()` (margin drag), never
+  `app.swipeUp()` (mid-screen lands on the dial / a timeline, whose drag gestures eat it); tap
+  a found button only after `settled()`; a longer `executionTimeAllowance` goes in
+  `CrawlTestCase.longTests` (XCTest reads it before the test body); tests share one simulated
+  bed, so a test must not assume the state the previous one left (dial ends, holds).
+- Known open issue: `PhoneFlowTests/testDialTaps` "the line ends on Bed applied ✓" fails in the
+  full iPhone lane (line stays "Sent", dial -0.8) but passes alone: state left by an earlier
+  flow test. Investigate with `only` + the uploaded log.
+- Merge parallel branches only after each had a build and a targeted UI run; run
+  `python3 ios/scripts/dup_types.py` locally on the merge before pushing.
+- Free Mac capacity beyond GitHub's (not set up): Xcode Cloud (25 h/month with the paid
+  program) or paid M4 runners (WarpBuild / Depot, ~$0.08/min, a `runs-on` label change).
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
 - "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
   pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
