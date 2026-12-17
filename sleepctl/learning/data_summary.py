@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional
 
 from sleepctl.biomarkers import sources as S
+from sleepctl.timing import timed
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +68,8 @@ class _Ctx:
     def get(self, name: str, fn: Callable):
         if name not in self._memo:
             try:
-                self._memo[name] = (True, fn())
+                with timed("load." + name):
+                    self._memo[name] = (True, fn())
             except Exception as exc:
                 self._memo[name] = (False, exc)
         ok, val = self._memo[name]
@@ -444,7 +446,8 @@ def _drivers_source(ctx: _Ctx) -> dict:
 
 def _part(fn: Callable, ctx: _Ctx):
     try:
-        return fn(ctx)
+        with timed("part." + getattr(fn, "__name__", "?").strip("<>_")):
+            return fn(ctx)
     except Exception as exc:
         log.debug("data summary part failed: %s", type(exc).__name__)
         return None
