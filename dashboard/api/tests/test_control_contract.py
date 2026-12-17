@@ -53,6 +53,13 @@ def test_temp_mode_wake_nap_enqueue_right_payload(auth_client):
     auth_client.post("/tonight/temp/nudge", json={"delta_f": -1.5})
     assert _latest_command(auth_client) == ("nudge_temp", {"delta_f": -1.5})
 
+    # the app says where its dial started; the box counts the change from there
+    auth_client.post("/tonight/temp/nudge", json={"delta_f": 4.33, "from_f": 72.0})
+    assert _latest_command(auth_client) == ("nudge_temp", {"delta_f": 4.33, "from_f": 72.0})
+    for bad in (54.0, 112.0):
+        assert auth_client.post("/tonight/temp/nudge",
+                                json={"delta_f": 1.0, "from_f": bad}).status_code == 422
+
     auth_client.post("/tonight/mode", json={"mode": "manual"})
     assert _latest_command(auth_client) == ("set_mode", {"mode": "manual"})
 
@@ -114,6 +121,9 @@ def test_daemon_maps_commands_to_device_state(daemon):
 
     _apply(daemon, "nudge_temp", {"delta_f": 2.0})
     assert daemon.manual_target_f == 66.0                         # relative to the manual target
+
+    _apply(daemon, "nudge_temp", {"delta_f": 2.0, "from_f": 72.0})
+    assert daemon.manual_target_f == 74.0                         # from where the app's dial was
 
     _apply(daemon, "set_mode", {"mode": "auto"})
     assert daemon.mode == "auto"

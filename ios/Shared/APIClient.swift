@@ -114,9 +114,15 @@ public final class APIClient: @unchecked Sendable {
         return s
     }
 
-    public func nudge(deltaF: Double) async throws {
-        try await request("POST", "/tonight/temp/nudge",
-                          json: ["delta_f": (deltaF * 100).rounded() / 100])
+    /// A +/- change of `deltaF` °F. `fromLevel`: the level the dial showed when the taps began
+    /// (where the bed is heading); the box counts the change from there, so the bed ends where
+    /// the dial says (without it the box used its own last target, which can differ).
+    public func nudge(deltaF: Double, fromLevel: Double? = nil) async throws {
+        var body: [String: Any] = ["delta_f": (deltaF * 100).rounded() / 100]
+        if let l = fromLevel, l.isFinite {
+            body["from_f"] = (Dial.fahrenheit(level: max(-100, min(100, l))) * 100).rounded() / 100
+        }
+        try await request("POST", "/tonight/temp/nudge", json: body)
     }
 
     public func setTemp(_ f: Double) async throws {
@@ -130,7 +136,7 @@ public final class APIClient: @unchecked Sendable {
     public func dialStep(_ steps: Int, fromLevel level: Double) async throws {
         let delta = Dial.stepDeltaF(fromLevel: level, steps: steps)
         guard abs(delta) > 0.01 else { return }
-        try await nudge(deltaF: max(-60, min(60, delta)))
+        try await nudge(deltaF: max(-60, min(60, delta)), fromLevel: level)
     }
 
     public func setMode(_ mode: String) async throws {

@@ -549,7 +549,7 @@ final class AppModel {
         sending = true
         var failure: Error?
         do {
-            try await api.nudge(deltaF: max(-60, min(60, deltaF)))
+            try await api.nudge(deltaF: max(-60, min(60, deltaF)), fromLevel: base)
         } catch {
             failure = error
         }

@@ -238,6 +238,9 @@ class NudgeBody(BaseModel):
     # +/- adjustment for quick realtime control: up to the whole dial in one batched request
     delta_f: float = Field(ge=-60.0, le=60.0, allow_inf_nan=False)
     source: str | None = Field(default=None, max_length=12)     # see TempBody.source
+    # the water °F the app's dial started from (where the bed is heading): the daemon counts the
+    # change from there, so the result is what the person saw plus their taps
+    from_f: float | None = Field(default=None, ge=55.0, le=111.0, allow_inf_nan=False)
 
 
 class ModeBody(BaseModel):
@@ -1692,6 +1695,8 @@ def nudge_temp(body: NudgeBody, repo=Depends(repo_dep), user: str = AuthDep):
     p = {"delta_f": body.delta_f}
     if body.source:
         p["source"] = body.source
+    if body.from_f is not None:
+        p["from_f"] = body.from_f
     return _enqueue(repo, "nudge_temp", p)
 
 

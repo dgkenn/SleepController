@@ -50,7 +50,7 @@ set +e
 "$WORK/contract" "http://127.0.0.1:$PORT" | tee "$WORK/result.txt"
 rc=${PIPESTATUS[0]}
 set -e
-grep "^FAIL " "$WORK/result.txt" | while IFS= read -r line; do
+{ grep "^FAIL " "$WORK/result.txt" || true; } | while IFS= read -r line; do
   echo "::error title=API contract::${line#FAIL }"
 done
 exit "$rc"

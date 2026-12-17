@@ -1450,7 +1450,11 @@ class LiveDashboardDaemon:
         now = self.client.now()
         ctl = self.cycle.controller
         uo = getattr(self, "_user_override", None)
-        if uo and self._user_override_active(now):
+        from_f = cs.nudge_from_f(p) if kind == "nudge_temp" else None
+        if from_f is not None:
+            # where the app's dial started (see command_spec.nudge_from_f)
+            base_f = from_f
+        elif uo and self._user_override_active(now):
             from sleepctl.controller.calibration import level_to_fahrenheit
             base_f = float(uo.get("target_f") or level_to_fahrenheit(int(uo["level"])))
         else:
