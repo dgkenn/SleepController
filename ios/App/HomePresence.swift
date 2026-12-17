@@ -22,11 +22,20 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
 
     /// Call at launch: re-attaches the delegate so region events reach us, and asks iOS
     /// whether we are inside home now (the app's address choice follows it: Store.atHome).
+    /// `monitoredRegions` is a synchronous trip to locationd: read off the main thread, or a
+    /// cold launch stalls (2026-12-17 CI: a 14 s main-thread stall, cold open 10 s -> 30 s).
     func activate() {
-        for r in manager.monitoredRegions where r.identifier == regionID {
-            manager.requestState(for: r)
+        _ = manager
+        DispatchQueue.global(qos: .utility).async {
+            let home = self.manager.monitoredRegions.first { $0.identifier == self.regionID }
+            DispatchQueue.main.async {
+                if let home {
+                    self.manager.requestState(for: home)
+                } else if Store.shared.atHome != nil {
+                    Store.shared.atHome = nil
+                }
+            }
         }
-        if !isSet { Store.shared.atHome = nil }
     }
 
     /// "This is home": ask for Always, then put a 150 m geofence here.

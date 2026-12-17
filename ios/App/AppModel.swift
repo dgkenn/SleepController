@@ -703,8 +703,7 @@ final class AppModel {
     /// runs or the alarm rings: Bed shows Snooze / Lights off / Alarm off / I'm awake.
     func alarmNear(now: Date = Date()) -> Bool {
         let s = status
-        let ringing = s?.wakeAlert.map { $0.ringing == true || $0.snoozedUntil != nil } ?? false
-        if ringing { return true }
+        if AlarmWindow.ringing(s?.wakeAlert, statusAt: lastUpdated, now: now) { return true }
         guard s?.isSessionRunning ?? false else { return false }
         return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
     }

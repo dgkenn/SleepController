@@ -185,6 +185,21 @@ final class SleepMathTests: XCTestCase {
         XCTAssertFalse(AlarmWindow.near(wake: nil, windowMin: 30, now: t0))
     }
 
+    func testASavedRingingStatusIsBelievedOnlyWhileFresh() throws {
+        let ring = try JSON.decoder.decode(WakeAlert.self, from: Data(#"{"ringing": true}"#.utf8))
+        let snoozed = try JSON.decoder.decode(WakeAlert.self,
+                                              from: Data(#"{"snoozed_until": "07:09"}"#.utf8))
+        let quiet = try JSON.decoder.decode(WakeAlert.self, from: Data(#"{"ringing": false}"#.utf8))
+        XCTAssertTrue(AlarmWindow.ringing(ring, statusAt: t0, now: t0.addingTimeInterval(30)))
+        XCTAssertTrue(AlarmWindow.ringing(snoozed, statusAt: t0, now: t0.addingTimeInterval(170)))
+        // the status saved while it rang, read again at the next launch hours later
+        XCTAssertFalse(AlarmWindow.ringing(ring, statusAt: t0, now: t0.addingTimeInterval(3 * 3600)))
+        XCTAssertFalse(AlarmWindow.ringing(snoozed, statusAt: t0, now: t0.addingTimeInterval(10 * 60)))
+        XCTAssertFalse(AlarmWindow.ringing(ring, statusAt: nil, now: t0))
+        XCTAssertFalse(AlarmWindow.ringing(quiet, statusAt: t0, now: t0))
+        XCTAssertFalse(AlarmWindow.ringing(nil, statusAt: t0, now: t0))
+    }
+
     func testMorningLightOfferLastsAfterImAwake() {
         XCTAssertTrue(AlarmWindow.morningLightOn(wokeAt: t0, now: t0.addingTimeInterval(20 * 60)))
         XCTAssertFalse(AlarmWindow.morningLightOn(wokeAt: t0, now: t0.addingTimeInterval(50 * 60)))
