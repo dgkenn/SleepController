@@ -307,15 +307,22 @@ class CrawlTestCase: XCTestCase {
     /// after a launch: tapping a place taken from a snapshot while the screen is still filling
     /// in hit a neighbour (15 tests "didn't open" their screen, 2026-12-16).
     @discardableResult
-    func tapScrolling(_ key: String) -> Bool {
+    func tapScrolling(_ key: String, opened: (() -> Bool)? = nil) -> Bool {
         waitQuiet()
         guard scrollTo(key) != nil else { return false }
         // The scroll brought new cards on screen and they fill in as their reads arrive: with
         // weeks of history the Today tab kept growing for seconds, and the row moved a row
         // down between the look and the tap ("Your experiments" opened Travel, 2026-12-17).
-        waitQuiet(1.5, timeout: 12)
-        guard let f = scrollTo(key) else { return false }
-        tapNow(settled(f))
+        // With `opened`, a tap that changed nothing is tried again from a fresh look: the
+        // Today tab's "Apple Health sync" row stayed unopened after two launches
+        // (2026-12-17), a tap taken by the list as the end of its scroll.
+        for attempt in 0..<3 {
+            waitQuiet(1.5, timeout: 12)
+            guard let f = scrollTo(key) else { return attempt > 0 }
+            tapNow(settled(f))
+            guard let opened else { return true }
+            if waitUntil(4, opened) { return true }
+        }
         return true
     }
 
@@ -654,7 +661,10 @@ class CrawlTestCase: XCTestCase {
             // value can be "Auto": the same name as the Control sheet's Auto mode. It was
             // pressed as the mode and failed ("no POST /tonight/mode", 2026-12-17). The picker
             // itself is pressed as "Smart window".
+            // Also by the sheet's title: the picker row can sit low in the sheet, outside
+            // `found()`'s visible area, while "Auto" is in it (the guard missed, 2026-12-17).
             let inAlarmEditor: Bool = all.contains { $0.key.hasPrefix("Smart window") }
+                || app.navigationBars["Alarm"].exists
             for f in all where !done.contains(f.key) {
                 if inAlarmEditor && f.key == "Auto" { continue }
                 let i = Catalog.intent(f.key, in: table)

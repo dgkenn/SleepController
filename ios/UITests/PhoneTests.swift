@@ -224,25 +224,29 @@ final class PhoneScreensTests: CrawlTestCase {
 
     func testTravel() {
         crawl("Travel", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Plan a trip or a schedule change")
+            launch(); tab("Today")
+            tapScrolling("Plan a trip or a schedule change", opened: { self.app.navigationBars["Travel"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Travel"].exists })
     }
 
     func testExperiments() {
         crawl("Experiments", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Your experiments")
+            launch(); tab("Today")
+            tapScrolling("Your experiments", opened: { self.app.navigationBars["Experiments"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Experiments"].exists })
     }
 
     func testPulseCheck() {
         crawl("Pulse check", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Pulse check (60 s, fingertip)")
+            launch(); tab("Today")
+            tapScrolling("Pulse check (60 s, fingertip)", opened: { self.app.navigationBars["Pulse check"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Pulse check"].exists })
     }
 
     func testHealth() {
         crawl("Health", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Apple Health sync")
+            launch(); tab("Today")
+            tapScrolling("Apple Health sync", opened: { self.app.navigationBars["Health"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Health"].exists })
     }
 
