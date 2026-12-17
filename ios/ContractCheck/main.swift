@@ -80,8 +80,17 @@ _ = await check("Evening check-in status") { try await api.eveningCheckinStatus(
 _ = await check("Alerts") { try await api.activeAlerts() }
 _ = await check("Nudges") { try await api.nudges() }
 _ = await check("Notification prefs") { try await api.notificationPrefs() }
-_ = await check("Experiments · templates") { try await api.experimentTemplates() }
-_ = await check("Experiments · list") { try await api.experiments() }
+let tpls = await check("Experiments · templates") { try await api.experimentTemplates() }
+// start one from the first template (a throwaway box), so the list and its analysis have one
+if let key = tpls?.first?.key {
+    _ = await check("Experiments · start (\(key))") { try await api.startExperiment(key: key) }
+}
+let exps = await check("Experiments · list") { try await api.experiments() }
+if let id = exps?.first?.id {
+    _ = await check("Experiments · analysis (\(id))") { try await api.analyzeExperiment(id: id) }
+}
+_ = await check("Bed · insight now") { try await api.insightNow().raw }
+_ = await check("Bed · insight feed") { try await api.insightFeed(limit: 20).feed }
 _ = await check("Watch · today") { try await api.watchToday() }
 
 print("")

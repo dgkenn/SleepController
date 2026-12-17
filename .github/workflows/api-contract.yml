@@ -1,14 +1,20 @@
 name: API contract
 
-# Linux only, minutes, no Mac: the app's own shared Swift code reads every screen's endpoint from
-# the real box API on 60 synthetic nights (ios/scripts/contract_check.sh). Catches a reply the app
-# cannot decode, or an endpoint that fails, before any Mac build or TestFlight.
+# Linux only, minutes, no Mac:
+# - contract: the app's own shared Swift code reads every screen's endpoint from the real box API
+#   on 60 synthetic nights (ios/scripts/contract_check.sh). Catches a reply the app cannot decode,
+#   or an endpoint that fails, before any Mac build or TestFlight.
+# - unit: the iOS unit tests (ios/Tests, all but BoxDataFlowTests) built with ios/Shared and run
+#   on Linux in seconds (ios/scripts/linux_unit_tests.sh).
 on:
   push:
     paths:
       - "ios/Shared/**"
+      - "ios/Tests/**"
       - "ios/ContractCheck/**"
       - "ios/scripts/contract_check.sh"
+      - "ios/scripts/linux_unit_tests.sh"
+      - "ios/scripts/swift_toolchain.sh"
       - "ios/scripts/fake_box.py"
       - "ios/scripts/seed_history.py"
       - "dashboard/api/**"
@@ -40,3 +46,11 @@ jobs:
         env:
           PYTHON: python
         run: bash ios/scripts/contract_check.sh
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: iOS unit tests on Linux
+        run: bash ios/scripts/linux_unit_tests.sh

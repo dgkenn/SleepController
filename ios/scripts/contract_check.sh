@@ -14,20 +14,8 @@ WORK="${RUNNER_TEMP:-/tmp}/contract"
 PORT="${CONTRACT_PORT:-8017}"
 mkdir -p "$WORK"
 
-if [ -n "${SWIFTC:-}" ]; then
-  SC="$SWIFTC"
-elif command -v swiftc >/dev/null; then
-  SC="$(command -v swiftc)"
-else
-  V=6.1.2
-  . /etc/os-release
-  OS="ubuntu${VERSION_ID}"; OSDIR="${OS//./}"
-  URL="https://download.swift.org/swift-$V-release/$OSDIR/swift-$V-RELEASE/swift-$V-RELEASE-$OS.tar.gz"
-  echo "downloading Swift $V for $OS"
-  curl -fsSL "$URL" | tar xz -C "$WORK"
-  SC="$WORK/swift-$V-RELEASE-$OS/usr/bin/swiftc"
-fi
-"$SC" --version | head -1
+. ios/scripts/swift_toolchain.sh
+SC="$SWIFT_BIN/swiftc"
 
 echo "building the check from ios/Shared"
 rm -f "$WORK/contract"
