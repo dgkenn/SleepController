@@ -21,8 +21,8 @@ public enum APIError: LocalizedError {
     }
 }
 
-/// The box's REST API (dashboard/api/app/main.py). Tries the address that worked last, then
-/// the home-network address, then the remote one. Auth: the dashboard login's bearer token.
+/// The box's REST API (dashboard/api/app/main.py). Which address it tries first follows home /
+/// away (`order`). Auth: the dashboard login's bearer token.
 public final class APIClient: @unchecked Sendable {
     public static let shared = APIClient()
     public let store: Store
@@ -41,11 +41,50 @@ public final class APIClient: @unchecked Sendable {
     }
 
     private func orderedBases() -> [URL] {
-        var bases = store.baseURLs
-        if let last = store.lastGoodURL, let i = bases.firstIndex(where: { $0.absoluteString == last }) {
+        APIClient.order(local: APIClient.url(store.localURL), remote: APIClient.url(store.remoteURL),
+                        atHome: store.atHome, lastGood: store.lastGoodURL)
+    }
+
+    static func url(_ s: String) -> URL? {
+        let t = s.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
+        return t.isEmpty ? nil : URL(string: t)
+    }
+
+    /// The addresses to try, in order. Away from home (the "This is home" geofence says so) the
+    /// home-network address cannot answer, and each read waited out its whole timeout on it
+    /// before trying the remote one (20 s on the Data tab, 2026-12-17): it is left out when
+    /// there is a remote address. At home the home network goes first. Not known: the one that
+    /// answered last first.
+    public static func order(local: URL?, remote: URL?, atHome: Bool?, lastGood: String?) -> [URL] {
+        if atHome == false, let remote { return [remote] }
+        var bases: [URL] = [local, remote].compactMap { $0 }
+        if atHome == true { return bases }
+        if let last = lastGood, let i = bases.firstIndex(where: { $0.absoluteString == last }) {
             bases.insert(bases.remove(at: i), at: 0)
         }
         return bases
+    }
+
+    private var learning = false
+    private var learnedAt: Date?
+
+    /// Asks the box for its remote address and keeps it when the app has none (typed by hand
+    /// before; left blank, the app could not reach the box once you left the house). Called
+    /// after a read over the home network answered; at most once an hour.
+    private func learnRemoteIfMissing(via base: URL) {
+        guard store.remoteURL.trimmingCharacters(in: .whitespaces).isEmpty,
+              base.absoluteString == APIClient.url(store.localURL)?.absoluteString,
+              !learning, learnedAt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true else { return }
+        learning = true
+        learnedAt = Date()
+        Task {
+            defer { self.learning = false }
+            guard let data = try? await self.request("GET", "/remote-address"),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let url = obj["remote_url"] as? String,
+                  url.hasPrefix("https://"), self.store.remoteURL.isEmpty else { return }
+            self.store.remoteURL = url
+        }
     }
 
     /// One request against each address in turn until one answers (any HTTP reply counts).
@@ -81,6 +120,7 @@ public final class APIClient: @unchecked Sendable {
                     let body = String(data: data.prefix(300), encoding: .utf8) ?? ""
                     throw APIError.http(code, body)
                 }
+                if path != "/remote-address" { learnRemoteIfMissing(via: base) }
                 return data
             } catch let e as APIError {
                 throw e

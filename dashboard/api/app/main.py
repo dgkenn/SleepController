@@ -14,7 +14,7 @@ import re
 import secrets
 import time
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -330,6 +330,31 @@ class SettingsBody(BaseModel):
 @app.get("/health")
 def health():
     return {"ok": True, "ts": datetime.now(timezone.utc).isoformat()}
+
+
+def remote_address(run_dir: Optional[str] = None) -> Optional[str]:
+    """The box's remote (Tailscale funnel) address for the app, "https://<name>.ts.net/api",
+    from the watchdog's ``funnel.url``; None when there is none. Never published (the health
+    snapshot leaves it out): only the app, signed in, gets it."""
+    try:
+        if run_dir is None:
+            from app import bridge as _b
+            run_dir = _b.run_dir()
+        with open(os.path.join(run_dir, "funnel.url"), "r", encoding="utf-8-sig") as fh:
+            url = fh.read().strip().rstrip("/")
+    except Exception:
+        return None
+    if not re.fullmatch(r"https://[A-Za-z0-9.\-]+\.ts\.net", url):
+        return None
+    return url + "/api"
+
+
+@app.get("/remote-address")
+def remote_address_get(user: str = AuthDep):
+    """Where the app reaches the box away from home. The app asks while it is on the home
+    network and keeps the answer: typed by hand before, and left blank it could not reach the
+    box at all once you left the house (2026-12-17)."""
+    return {"remote_url": remote_address()}
 
 
 def _issue_session(response: Response, username: str, remember: bool) -> str:
