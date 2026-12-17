@@ -90,7 +90,11 @@ class OneReadAtATime:
             parts = PARTS.get()
             PARTS.reset(parts_token)
             try:
+                hdrs = dict(scope.get("headers") or [])
+                # behind the web server's proxy the phone's road is in X-Forwarded-Host
+                host = hdrs.get(b"x-forwarded-host") or hdrs.get(b"host") or b""
+                came = slow_reads.via(host.decode("latin-1"), b"x-forwarded-for" in hdrs)
                 slow_reads.read_done(scope.get("path") or "", time.monotonic() - t0, waited,
-                                     status[0], parts)
+                                     status[0], parts, came)
             except Exception:
                 pass

@@ -59,3 +59,20 @@ def test_no_file_is_an_empty_block(tmp_path):
 def test_timed_outside_a_request_only_runs_the_block():
     with timed("x"):
         pass
+
+
+def test_every_data_tab_read_is_listed_with_how_it_came_in(monkeypatch, tmp_path):
+    _fresh(monkeypatch, tmp_path)
+    monkeypatch.setattr(slow_reads, "_recent", slow_reads.deque(maxlen=30))
+    slow_reads.read_done("/datacenter/summary", 0.3, 0.0, 200, None, "lan")
+    slow_reads.read_done("/status", 0.01, 0.0, 200, None, "lan")
+    d = slow_reads.load(str(tmp_path))
+    assert [(r["path"], r["via"]) for r in d["recent"]] == [("/datacenter/summary", "lan")]
+    assert d["reads"] == []
+
+
+def test_via_names_the_road_not_the_address():
+    assert slow_reads.via("192.168.1.50:8000", False) == "lan"
+    assert slow_reads.via("localhost:8000", True) == "local+proxy"
+    assert slow_reads.via("box.example.ts.net", True) == "remote+proxy"
+    assert slow_reads.via("10.0.0.2", False) == "lan"
