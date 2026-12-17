@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 import statistics
 import threading
 import time
@@ -578,9 +579,10 @@ def run(conn, now: Optional[datetime] = None, full: bool = False,
     now = now or datetime.now()
     today = now.date()
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    _, state = _load_state(conn)
+    prev_ts, state = _load_state(conn)
     if full:
         state = {}
+    state["started"] = now_iso
     earliest = S.earliest_data_date(conn)
     floor = today - timedelta(days=max_days)
     first = max(date.fromisoformat(earliest), floor) if earliest else today
@@ -601,6 +603,7 @@ def run(conn, now: Optional[datetime] = None, full: bool = False,
     processed: List[date] = []
     stopped = False
     newest_seen: Dict[str, str] = {}
+    failed: Optional[str] = None
     for d in todo:
         if budget_s is not None and time.monotonic() - t_start > budget_s:
             stopped = True
@@ -619,7 +622,18 @@ def run(conn, now: Optional[datetime] = None, full: bool = False,
             results.update(day_markers(conn, ds, cache, partial=(d == today)))
         except Exception as exc:
             results.update({k: X(f"error: {type(exc).__name__}") for k in DAY_KEYS})
-        w, why = _store(conn, ds, results, now_iso)
+        try:
+            w, why = _store(conn, ds, results, now_iso)
+        except sqlite3.Error as exc:
+            # e.g. "database is locked" by the daemon mid-night: stop here and keep what is done
+            # (the next run carries on from the saved progress) instead of losing the whole run
+            failed = f"store: {type(exc).__name__}"
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            stopped = True
+            break
         wrote += w
         for k, r in results.items():
             # the newest date attempted for each marker decides its "why insufficient"
@@ -631,6 +645,12 @@ def run(conn, now: Optional[datetime] = None, full: bool = False,
             else:
                 reasons.pop(k, None)
         processed.append(d)
+        if d < today - timedelta(days=recent_days):
+            state["oldest_done"] = ds      # the backfill walks back a day at a time
+        state["reasons"] = reasons
+        # progress is saved with every day, so the app shows values as soon as the recent days
+        # are done and a run cut short (a restart, a locked database) loses nothing
+        _save_state(conn, now_iso, state)
         conn.commit()
     # derived: HRV stability from the stored night HRV
     if processed:
@@ -658,9 +678,14 @@ def run(conn, now: Optional[datetime] = None, full: bool = False,
         date.fromisoformat(state["oldest_done"]) <= first)
     state["earliest"] = first.isoformat()
     state["reasons"] = reasons
-    _save_state(conn, now_iso, state)
+    if failed:
+        state["last_error"] = failed
+    else:
+        state.pop("last_error", None)
+    _save_state(conn, now_iso if processed else prev_ts, state)
     conn.commit()
     return {"dates": len(processed), "values_written": wrote, "stopped_on_budget": stopped,
+            "error": failed,
             "backfill_complete": state["complete"],
             "seconds": round(time.monotonic() - t_start, 1)}
 
@@ -781,6 +806,7 @@ def snapshot(conn, today: Optional[date] = None) -> dict:
     """PUBLIC: marker keys, status counts and coverage. Never a value, date or baseline."""
     try:
         s = summary(conn, today=today)
+        _, state = _load_state(conn)
     except Exception as exc:
         return {"error": type(exc).__name__}
     counts: Dict[str, int] = {}
@@ -798,7 +824,11 @@ def snapshot(conn, today: Optional[date] = None) -> dict:
                          "rows_stored": int(n_rows), "days_stored": int(n_days),
                          "backfill_complete": s["backfill_complete"]},
             "insufficient": sorted(m["key"] for m in s["markers"] if m["status"] == "insufficient"),
-            "last_run_utc": s["last_run"]}
+            "last_run_utc": s["last_run"],
+            # why the last run stopped early, by error type only (never a value), and when the
+            # last run began: a run that began and never saved is visible here
+            "last_error": state.get("last_error"),
+            "last_started_utc": state.get("started")}
 
 
 # ----------------------------------------------------------------------------- freshness
@@ -809,7 +839,8 @@ def is_stale(conn, max_age_h: float = STALE_H) -> bool:
     try:
         ensure_schema(conn)
     except Exception:
-        return False
+        # can't tell: run (the run itself reports what failed) rather than never run
+        return True
     ts, _ = _load_state(conn)
     if not ts:
         return True
@@ -818,6 +849,23 @@ def is_stale(conn, max_age_h: float = STALE_H) -> bool:
     except Exception:
         return True
     return age > timedelta(hours=max_age_h)
+
+
+def _note_error(open_conn: Callable, why: str) -> None:
+    """Keep why a background run failed in its state row (an error type, never a value), for
+    the snapshot. Best effort."""
+    try:
+        c = open_conn()
+        try:
+            ensure_schema(c)
+            ts, state = _load_state(c)
+            state["last_error"] = why
+            _save_state(c, ts, state)
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        pass
 
 
 def refresh_in_background(open_conn: Callable, log: Optional[Callable[[str], None]] = None,
@@ -849,12 +897,14 @@ def refresh_in_background(open_conn: Callable, log: Optional[Callable[[str], Non
                 if log:
                     log(f"biomarkers: {rep['dates']} dates, {rep['values_written']} values "
                         f"in {rep['seconds']} s"
-                        + ("" if rep["backfill_complete"] else " (history backfill continues)"))
+                        + ("" if rep["backfill_complete"] else " (history backfill continues)")
+                        + (f"; stopped early ({rep['error']})" if rep.get("error") else ""))
             finally:
                 c.close()
         except Exception as exc:
             if log:
                 log(f"biomarkers skipped: {type(exc).__name__}")
+            _note_error(open_conn, f"run: {type(exc).__name__}")
         finally:
             _running.release()
 

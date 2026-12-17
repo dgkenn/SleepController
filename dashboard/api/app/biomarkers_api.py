@@ -12,11 +12,15 @@ marker keys and status counts only). Own router so main.py gains one ``include_r
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.db import get_repo
 from app.request_safety import SafeJSONResponse, StrictJSONRoute
 from app.security import AuthDep
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(route_class=StrictJSONRoute, default_response_class=SafeJSONResponse)
 
@@ -48,7 +52,7 @@ def biomarkers(recompute: bool = False, repo=Depends(_repo), user: str = AuthDep
         engine.run(repo.conn, budget_s=SYNC_BUDGET_S)
         started = False
     else:
-        started = engine.refresh_in_background(_open_conn, max_age_h=REFRESH_AFTER_H)
+        started = engine.refresh_in_background(_open_conn, log=log.info, max_age_h=REFRESH_AFTER_H)
     out = engine.summary(repo.conn)
     out["refreshing"] = bool(started)
     return out
