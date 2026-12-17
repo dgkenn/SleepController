@@ -645,6 +645,11 @@ class Tunables:
     #: answer (under 20 min of night, no heart rate near now). "learned": the older stager only.
     #: Measured 2026-12-01 vs Apple: OpenVitals live 0.42 kappa, the learned stager 0.24.
     live_stager: str = "openvitals"
+    #: The Pod's stage is 30-40 min late. True: it stops overriding the live estimator once
+    #: that estimator has beaten it on this sleeper's own nights (learning.live_sources: five
+    #: nights head to head, +0.05 kappa, half the nights won). False: the Pod's label always
+    #: wins when its heart-rate sample is fresh, as before.
+    pod_label_learned_order: bool = True
     # SleepECG (sleepctl.ml.oss_sidecar): a second live vote from heart-rate VARIABILITY when
     # beat intervals are flowing (the Verity's PPI). Blended into OpenVitals' posterior with
     # this weight; alone (nrem -> light) when OpenVitals has nothing. Needs .run/venv-oss.

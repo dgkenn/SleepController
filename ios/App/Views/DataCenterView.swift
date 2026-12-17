@@ -1,10 +1,11 @@
 import SwiftUI
 
 /// The Data tab: a night-and-day data center. A control along the top picks the section:
-/// Last night · Today · Trends · Biomarkers · What moves you · Records. Each section loads its
+/// Summary · Last night · Rhythms · Trends · Biomarkers · What moves you. Each section loads its
 /// own endpoint the first time it shows (DataCenterStore keeps the replies in memory) and pulls
 /// to refresh. The old Sleep tab's reports live on inside the sections: recent nights and the
-/// sleep window in Last night; the week, the month, fitness and the nightly charts in Trends;
+/// sleep window in Last night; the week, the month, fitness, the nightly charts and the records
+/// in Trends;
 /// the disruptor analysis and mood & alcohol in What moves you. Top left: System (SystemView:
 /// health, the Pod, what has been learned, every night). Top right: the web dashboard, for what
 /// is still web-only ("Advanced").
@@ -110,14 +111,18 @@ struct DataSectionContent: View {
     var body: some View {
         let _ = PerfProbe.render("DataSectionContent")
         switch section {
+        case .summary:
+            DataSummarySection()
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("data.section.summary")
         case .lastNight:
             DataLastNightSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.lastNight")
-        case .today:
-            DataTodaySection()
+        case .rhythms:
+            DataRhythmsSection()
                 .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("data.section.today")
+                .accessibilityIdentifier("data.section.rhythms")
         case .trends:
             DataTrendsSection()
                 .accessibilityElement(children: .contain)
@@ -130,10 +135,6 @@ struct DataSectionContent: View {
             DataDriversSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.drivers")
-        case .records:
-            DataRecordsSection()
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("data.section.records")
         }
     }
 }

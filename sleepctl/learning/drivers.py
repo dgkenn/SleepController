@@ -38,6 +38,7 @@ from sleepctl.learning import smalln
 
 FDR_Q = 0.05
 MIN_D = 0.3
+MAX_NIGHTS = 120          # per-night values kept on a finding
 CI_ITERS = 500            # every judged cell (the matrix)
 FINDING_CI_ITERS = 2000   # the reported findings
 IRREGULAR_BEDTIME_MIN = 45.0
@@ -287,8 +288,10 @@ def _analyse(conn, today: date, days: Optional[int]) -> dict:
             continue
         entry["status"] = "ok"
         for okey, (olabel, unit, better) in OUTCOMES.items():
-            a = [float(r[okey]) for r in yes if nm.finite(r.get(okey)) is not None]
-            b = [float(r[okey]) for r in no if nm.finite(r.get(okey)) is not None]
+            na = [(r["date"], float(r[okey])) for r in yes if nm.finite(r.get(okey)) is not None]
+            nb = [(r["date"], float(r[okey])) for r in no if nm.finite(r.get(okey)) is not None]
+            a = [v for _, v in na]
+            b = [v for _, v in nb]
             cell = {"outcome": okey, "label": olabel, "unit": unit, "n_with": len(a),
                     "n_without": len(b), "with_mean": None, "without_mean": None,
                     "effect": None, "ci": None, "d": None, "p": None, "q": None,
@@ -303,6 +306,8 @@ def _analyse(conn, today: date, days: Optional[int]) -> dict:
                              "effect": round(ci[0], 2), "ci": [round(ci[1], 2), round(ci[2], 2)],
                              "d": None if d is None else round(d, 2),
                              "p": mann_whitney_p(a, b), "_a": a, "_b": b,
+                             "_nights": ([(d, True, v) for d, v in na]
+                                         + [(d, False, v) for d, v in nb]),
                              "_when": entry["when"], "_better": better})
                 cells.append(cell)
             entry["cells"].append(cell)
@@ -312,6 +317,10 @@ def _analyse(conn, today: date, days: Optional[int]) -> dict:
         c["q"] = round(q, 4)
         c["p"] = round(c["p"], 4)
         a, b = c.pop("_a"), c.pop("_b")
+        nights = c.pop("_nights", [])
+        # the per-night outcome values behind the cell, newest first (at most MAX_NIGHTS)
+        nights = sorted(nights, key=lambda t: t[0], reverse=True)[:MAX_NIGHTS]
+        c["_nights_out"] = [{"date": d, "with": w, "value": round(v, 2)} for d, w, v in nights]
         when, better = c.pop("_when"), c.pop("_better")
         sig = (q < FDR_Q and c["ci"] is not None and (c["ci"][0] > 0 or c["ci"][1] < 0)
                and c["d"] is not None and abs(c["d"]) >= MIN_D)
@@ -331,12 +340,14 @@ def _analyse(conn, today: date, days: Optional[int]) -> dict:
             c["sentence"] = f"No clear link yet (n={len(a)} vs {len(b)})."
     for entry in out["matrix"]:
         for c in entry["cells"]:
+            nights_out = c.pop("_nights_out", [])
             if c.get("significant"):
                 out["findings"].append({"factor": entry["factor"], "factor_label": entry["label"],
                                         **{k: c.get(k) for k in (
                                             "outcome", "label", "unit", "effect", "ci",
                                             "n_with", "n_without", "with_mean", "without_mean",
-                                            "d", "size", "p", "q", "worse", "sentence")}})
+                                            "d", "size", "p", "q", "worse", "sentence")},
+                                        "nights": nights_out})
     out["findings"].sort(key=lambda f: (f["q"], -abs(f["d"] or 0)))
     judged = len(cells)
     out["comparisons"] = judged

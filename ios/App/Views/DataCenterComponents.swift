@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 // Building blocks of the Data tab: a value against your own range (range bar, banded chart),
@@ -21,22 +20,33 @@ extension DCTone {
 }
 
 /// Loading / "collecting data" / error for one section's endpoint. Shows nothing once loaded.
+/// With `section`, the summary's reason for an empty section (what it waits for and when) is
+/// said instead of the generic text, and a failed status is an error banner.
 struct DCLoadNote: View {
     let load: DataCenterStore.Load
     let hasData: Bool
     let collecting: String
+    var section: String? = nil
 
     var body: some View {
         let _ = PerfProbe.render("DCLoadNote")
+        let status: SectionStatus? = (hasData || section == nil) ? nil
+            : DataCenterStore.shared.status(section ?? "")
+        let why: String? = status?.why?.trimmingCharacters(in: .whitespaces)
+        let reason: String? = (why ?? "").isEmpty ? nil : why
         switch load {
         case .loading where !hasData:
             ProgressView().frame(maxWidth: .infinity, minHeight: 80)
-        case .missing where !hasData:
-            DCCollectingCard(text: collecting)
-        case .failed(let why):
-            ErrorBanner(text: why)
+        case .failed(let failure):
+            ErrorBanner(text: failure)
         default:
-            EmptyView()
+            if let r = reason, status?.isFailed == true {
+                ErrorBanner(text: r)
+            } else if let r = reason, status?.isPending == true {
+                DCWaitingCard(why: r, when: status?.when)
+            } else if load == .missing && !hasData {
+                DCCollectingCard(text: collecting)
+            }
         }
     }
 }
@@ -52,6 +62,48 @@ struct DCCollectingCard: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
             Text(text).font(.footnote).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("data.collecting")
+    }
+}
+
+/// An empty section with its reason: why there is nothing yet, and when there will be.
+struct DCWaitingCard: View {
+    let why: String
+    let when: String?
+
+    var body: some View {
+        let _ = PerfProbe.render("DCWaitingCard")
+        let soon: String = (when ?? "").trimmingCharacters(in: .whitespaces)
+        Card {
+            Label("Not yet", systemImage: "hourglass")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(why).font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !soon.isEmpty {
+                Text(soon).font(.footnote.weight(.medium))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("data.collecting")
+    }
+}
+
+/// "Updated 07:42 · Watch + bed", under a section's picker. Nothing when the box did not say.
+struct DCFreshnessLine: View {
+    let section: String
+
+    var body: some View {
+        let _ = PerfProbe.render("DCFreshnessLine")
+        let line: String? = DataCenterStore.shared.status(section)?.freshnessLine()
+        if let text = line {
+            Text(text)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("data.freshness")
         }
     }
 }
@@ -102,55 +154,108 @@ struct DCStatusTag: View {
     }
 }
 
-/// A series with your usual range shaded behind it (and your median dashed).
+/// A series with your usual range shaded behind it (and your median dashed). Drawn with a
+/// Canvas (LaneDraw), not Swift Charts: see LaneCanvas.swift.
 struct DCBandChart: View {
     let points: [DayPoint]
     let baseline: DCBaseline?
     var height: CGFloat = 160
     var showAxes = true
 
-    private struct Band {
-        let from: Date
-        let to: Date
-        let low: Double
-        let high: Double
+    private struct Plot {
+        var line: [[LanePlotPoint]] = []
+        var last: LanePlotPoint? = nil
+        var band: (Double, Double)? = nil
+        var median: Double? = nil
+        var lo: Double = 0
+        var hi: Double = 1
     }
 
-    private var band: Band? {
-        guard let b = baseline, b.hasRange, let lo = b.low, let hi = b.high,
-              let a = points.first?.date, let z = points.last?.date, z > a else { return nil }
-        return Band(from: a, to: z, low: lo, high: hi)
+    private var plot: Plot {
+        var out = Plot()
+        let sorted: [DayPoint] = points.filter { $0.value.isFinite }.sorted { $0.date < $1.date }
+        guard let a = sorted.first?.date, let z = sorted.last?.date else { return out }
+        var low: Double? = nil
+        var high: Double? = nil
+        if let b = baseline, b.hasRange, let l = b.low, let h = b.high, z > a {
+            low = l
+            high = h
+        }
+        var values: [Double] = sorted.map(\.value)
+        if let m = baseline?.median, m.isFinite { values.append(m) }
+        let dom: (lo: Double, hi: Double) = LanePlot.domain(values, bandLow: low, bandHigh: high)
+        out.lo = dom.lo
+        out.hi = dom.hi
+        let end: Date = z > a ? z : a.addingTimeInterval(86_400)
+        out.line = LanePlot.lines(LanePlot.points(sorted), start: a, end: end, lo: dom.lo, hi: dom.hi)
+        out.last = out.line.last?.last
+        if let l = low, let h = high {
+            out.band = (LanePlot.y(l, lo: dom.lo, hi: dom.hi), LanePlot.y(h, lo: dom.lo, hi: dom.hi))
+        }
+        if let m = baseline?.median, m.isFinite {
+            out.median = LanePlot.y(m, lo: dom.lo, hi: dom.hi)
+        }
+        return out
     }
 
     var body: some View {
         let _ = PerfProbe.render("DCBandChart")
-        let shaded: Band? = band
-        let median: Double? = baseline?.median
-        Chart {
-            if let s = shaded {
-                RectangleMark(xStart: .value("From", s.from), xEnd: .value("To", s.to),
-                              yStart: .value("Low", s.low), yEnd: .value("High", s.high))
-                    .foregroundStyle(Theme.cool.opacity(0.16))
+        let p: Plot = plot
+        let first: Date? = points.map(\.date).min()
+        let last: Date? = points.map(\.date).max()
+        VStack(spacing: 3) {
+            HStack(alignment: .top, spacing: 4) {
+                Canvas { (ctx: inout GraphicsContext, size: CGSize) in
+                    if let b = p.band {
+                        LaneDraw.band(ctx, low: b.0, high: b.1, size: size, color: Theme.cool.opacity(0.16))
+                    }
+                    if let m = p.median {
+                        var rule = Path()
+                        let y: CGFloat = LaneDraw.yPos(m, in: size)
+                        rule.move(to: CGPoint(x: 0, y: y))
+                        rule.addLine(to: CGPoint(x: size.width, y: y))
+                        ctx.stroke(rule, with: .color(Theme.cool.opacity(0.6)),
+                                   style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    }
+                    LaneDraw.lines(ctx, runs: p.line, size: size, color: Theme.moon,
+                                   style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    if let dot = p.last {
+                        let c: CGPoint = LaneDraw.point(dot, in: size)
+                        let r: CGFloat = 3.5
+                        ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                                 with: .color(Theme.moon))
+                    }
+                }
+                if showAxes {
+                    VStack(alignment: .leading) {
+                        Text(DCBandChart.number(p.hi, span: p.hi - p.lo))
+                        Spacer(minLength: 0)
+                        Text(DCBandChart.number(p.lo, span: p.hi - p.lo))
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
             }
-            if let m = median {
-                RuleMark(y: .value("Usual", m))
-                    .foregroundStyle(Theme.cool.opacity(0.6))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            }
-            ForEach(points) { (p: DayPoint) in
-                LineMark(x: .value("Day", p.date), y: .value("Value", p.value))
-                    .foregroundStyle(Theme.moon)
-                    .interpolationMethod(.monotone)
-            }
-            if let last = points.last {
-                PointMark(x: .value("Day", last.date), y: .value("Value", last.value))
-                    .foregroundStyle(Theme.moon)
+            .frame(height: height)
+            if showAxes, let a = first, let z = last {
+                HStack {
+                    Text(a.formatted(.dateTime.month(.abbreviated).day()))
+                    Spacer(minLength: 4)
+                    Text(z.formatted(.dateTime.month(.abbreviated).day()))
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             }
         }
-        .chartYScale(domain: .automatic(includesZero: false))
-        .chartXAxis(showAxes ? .automatic : .hidden)
-        .chartYAxis(showAxes ? .automatic : .hidden)
-        .frame(height: height)
+    }
+
+    /// An axis number with as many decimals as the span needs.
+    static func number(_ v: Double, span: Double) -> String {
+        if span >= 20 { return String(format: "%.0f", v) }
+        if span >= 2 { return String(format: "%.1f", v) }
+        return String(format: "%.2f", v)
     }
 }
 

@@ -1,44 +1,135 @@
 import SwiftUI
 
-/// Data tab, Biomarkers (GET /biomarkers): your measures grouped as Heart, Heart & breathing,
-/// Rhythm and Daytime, each against your own usual range. Colour only outside that range;
-/// "not enough data" said plainly, with what it needs. Tap one for its 90 days and the evidence.
+/// Data tab, Biomarkers (GET /biomarkers): your measures in three buckets, each against your own
+/// usual range: outside it (full rows, the less favourable side first), in it (compact rows),
+/// and still waiting for data (folded, each with its reason). Colour only outside the range.
+/// Tap one for its 90 days and the evidence.
 struct DataBiomarkersSection: View {
     private var store: DataCenterStore { DataCenterStore.shared }
+    @State private var waitingOpen = false
 
     var body: some View {
         let _ = PerfProbe.render("DataBiomarkersSection")
         let markers: [Biomarker] = store.biomarkers?.markers ?? []
-        let groups: [(String, [Biomarker])] = DataCenterMath.grouped(markers)
+        let outside: [Biomarker] = store.markersOutside
+        let inRange: [Biomarker] = store.markersInRange
+        let waiting: [Biomarker] = store.markersWaiting
         VStack(alignment: .leading, spacing: 16) {
+            DCFreshnessLine(section: "biomarkers")
             DCLoadNote(load: store.state("biomarkers"), hasData: store.biomarkers != nil,
-                       collecting: "Biomarkers aren't on the bed's computer yet. Each one needs a few weeks of nights with the Watch before it has a personal range.")
+                       collecting: "Biomarkers aren't on the bed's computer yet. Each one needs a few weeks of nights with the Watch before it has a personal range.",
+                       section: "biomarkers")
             if store.biomarkers != nil && markers.isEmpty {
-                DCCollectingCard(text: "No biomarkers yet. Wear the Watch to bed: heart rate, HRV and breathing need about two weeks of nights for your own range.")
+                let w = store.waiting("biomarkers",
+                                      fallback: "No biomarkers yet. Wear the Watch to bed: heart rate, HRV and breathing need about two weeks of nights for your own range.")
+                DCWaitingCard(why: w.why, when: w.when)
             }
-            ForEach(groups.indices, id: \.self) { (g: Int) in
-                BiomarkerGroupCard(title: groups[g].0, markers: groups[g].1)
+            if !outside.isEmpty {
+                Card {
+                    SectionLabel(text: BiomarkerBuckets.outsideTitle(outside.count))
+                    ForEach(outside.indices, id: \.self) { (i: Int) in
+                        BiomarkerRow(marker: outside[i])
+                        if i < outside.count - 1 { Divider().opacity(0.3) }
+                    }
+                }
+            }
+            if !inRange.isEmpty {
+                Card {
+                    SectionLabel(text: BiomarkerBuckets.inRangeTitle(inRange.count))
+                    ForEach(inRange.indices, id: \.self) { (i: Int) in
+                        BiomarkerCompactRow(marker: inRange[i])
+                        if i < inRange.count - 1 { Divider().opacity(0.3) }
+                    }
+                }
+            }
+            if !waiting.isEmpty {
+                BiomarkerWaitingGroup(markers: waiting, summary: store.summary, open: $waitingOpen)
             }
             if let gen = store.biomarkers?.generated {
                 Text("Worked out " + (DCFormat.clock(.string(gen)) ?? gen))
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .task { await DataCenterStore.shared.loadBiomarkers() }
+        .task {
+            await DataCenterStore.shared.loadSummary()
+            await DataCenterStore.shared.loadBiomarkers()
+        }
     }
 }
 
-struct BiomarkerGroupCard: View {
-    let title: String
-    let markers: [Biomarker]
+/// An in-range biomarker on one line: name, value, a chevron. Opens the same detail.
+struct BiomarkerCompactRow: View {
+    let marker: Biomarker
 
     var body: some View {
-        let _ = PerfProbe.render("BiomarkerGroupCard")
+        let _ = PerfProbe.render("BiomarkerCompactRow")
+        let key: String = marker.key ?? marker.id
+        let display: MetricDisplay = BiomarkerRow.display(marker)
+        NavigationLink {
+            MetricDetailView(key: key, title: marker.title, unit: marker.unit, initialPoints: [],
+                             initialBaseline: marker.baseline, trend: marker.trend30d,
+                             marker: marker, fetchSeries: marker.key != nil)
+        } label: {
+            HStack(spacing: 8) {
+                Text(marker.title).font(.subheadline)
+                Spacer(minLength: 6)
+                Text(display.valueText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("data.biomarker." + key)
+    }
+}
+
+/// The biomarkers with no value yet, folded: each with the reason it waits.
+struct BiomarkerWaitingGroup: View {
+    let markers: [Biomarker]
+    let summary: DataSummary?
+    @Binding var open: Bool
+
+    var body: some View {
+        let _ = PerfProbe.render("BiomarkerWaitingGroup")
         Card {
-            SectionLabel(text: title)
-            ForEach(markers.indices, id: \.self) { (i: Int) in
-                BiomarkerRow(marker: markers[i])
-                if i < markers.count - 1 { Divider().opacity(0.3) }
+            Button {
+                open.toggle()
+            } label: {
+                HStack {
+                    SectionLabel(text: BiomarkerBuckets.waitingTitle(markers.count))
+                    Spacer()
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("data.biomarkers.waiting")
+            if open {
+                ForEach(markers.indices, id: \.self) { (i: Int) in
+                    let m: Biomarker = markers[i]
+                    let group: SummaryWaiting? = m.key.flatMap { (k: String) -> SummaryWaiting? in
+                        summary?.waitingGroup(forKey: k)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(m.title).font(.subheadline.weight(.medium))
+                        Text(BiomarkerBuckets.waitingReason(m, summary: summary))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let when = group?.when {
+                            Text(when).font(.caption.weight(.medium))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    if i < markers.count - 1 { Divider().opacity(0.3) }
+                }
             }
         }
     }

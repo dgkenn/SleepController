@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import statistics
 from datetime import date, datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from sleepctl.learning import night_metrics as nm
 
@@ -155,6 +155,46 @@ def biomarker_series(conn, days: int, today: date) -> Dict[str, dict]:
     return out
 
 
+# ------------------------------------------------------------------ event marks
+EVENT_KINDS = ("alcohol", "late_meal", "caffeine_late", "workout", "illness", "travel", "note")
+
+
+def events(conn, table: Dict[str, dict], lo: str, today: date, days: int) -> List[dict]:
+    """What happened on the days of the window (the app marks them under each chart): drinks,
+    a late meal, late caffeine, a workout, being ill, travelling. Oldest first, at most one per
+    kind per date. A source that is missing is simply absent; never raises. There is no free-text
+    note source on the box today, so ``note`` is never produced."""
+    out: List[dict] = []
+    try:
+        from sleepctl.learning import drivers
+        rows = {r["date"]: r for r in drivers.frame(conn, today=today, days=days)}
+    except Exception:
+        rows = {}
+    for d in sorted(set(rows) | set(table)):
+        if d < lo or d >= today.isoformat():
+            continue
+        r, t = rows.get(d) or {}, table.get(d) or {}
+        found: List[Tuple[str, str]] = []
+        drinks = nm.finite(t.get("alcohol_drinks"))
+        if drinks and drinks > 0:
+            found.append(("alcohol", f"{drinks:.0f} drink{'s' if round(drinks) != 1 else ''}"))
+        elif r.get("alcohol"):
+            found.append(("alcohol", "Alcohol"))
+        if r.get("late_meal"):
+            found.append(("late_meal", "Late meal"))
+        if r.get("caffeine"):
+            found.append(("caffeine_late", "Late caffeine"))
+        wk = nm.finite(t.get("workout_min"))
+        if wk and wk >= 10:
+            found.append(("workout", f"Workout, {wk:.0f} min"))
+        if r.get("illness"):
+            found.append(("illness", "Ill"))
+        if r.get("travel"):
+            found.append(("travel", "Travel"))
+        out += [{"date": d, "kind": k, "label": lbl} for k, lbl in found]
+    return out
+
+
 # ------------------------------------------------------------------ build
 def build(conn, days: int = 30, today: Optional[date] = None) -> dict:
     days = int(days) if int(days) in WINDOWS else min(WINDOWS, key=lambda w: abs(w - int(days)))
@@ -177,8 +217,12 @@ def build(conn, days: int = 30, today: Optional[date] = None) -> dict:
         metrics[key] = _metric(key, b["label"], b["unit"], b["better"], window, history, days)
     order = list(ORDER) + sorted(bio)
     have = sum(1 for k in order if metrics[k]["n"])
+    try:
+        marks = events(conn, table, lo, today, max(days, BASELINE_DAYS))
+    except Exception:
+        marks = []
     return {"days": days, "from": lo, "to": today.isoformat(), "order": order,
-            "metrics": metrics, "biomarkers_available": bool(bio),
+            "events": marks, "metrics": metrics, "biomarkers_available": bool(bio),
             "nights_with_data": sum(1 for d, x in table.items()
                                     if d >= lo and x.get("sleep_min") is not None),
             "metrics_with_data": have}

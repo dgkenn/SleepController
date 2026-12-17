@@ -201,6 +201,8 @@ final class PhoneScreensTests: CrawlTestCase {
     func testNightTimeline() {
         crawl("Data · a night's timeline", open: { [unowned self] in
             launch(); tab("Data")
+            // the tab opens on Summary; the recent nights are in Last night
+            tapChip("data.tab.lastNight", bar: "data.chips")
             self.waitQuiet()
             if let row = self.firstNightRow() { self.tap(self.settled(row)) }
         }, here: { [unowned self] in self.exists("screen.nightDetail") })
@@ -222,25 +224,29 @@ final class PhoneScreensTests: CrawlTestCase {
 
     func testTravel() {
         crawl("Travel", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Plan a trip or a schedule change")
+            launch(); tab("Today")
+            tapScrolling("Plan a trip or a schedule change", opened: { self.app.navigationBars["Travel"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Travel"].exists })
     }
 
     func testExperiments() {
         crawl("Experiments", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Your experiments")
+            launch(); tab("Today")
+            tapScrolling("Your experiments", opened: { self.app.navigationBars["Experiments"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Experiments"].exists })
     }
 
     func testPulseCheck() {
         crawl("Pulse check", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Pulse check (60 s, fingertip)")
+            launch(); tab("Today")
+            tapScrolling("Pulse check (60 s, fingertip)", opened: { self.app.navigationBars["Pulse check"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Pulse check"].exists })
     }
 
     func testHealth() {
         crawl("Health", open: { [unowned self] in
-            launch(); tab("Today"); tapScrolling("Apple Health sync")
+            launch(); tab("Today")
+            tapScrolling("Apple Health sync", opened: { self.app.navigationBars["Health"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Health"].exists })
     }
 
@@ -266,6 +272,78 @@ final class PhoneFlowTests: CrawlTestCase {
 
     private func nudges(since: Int) -> [FakeBox.Request] {
         box.requests(since: since).filter { $0.path == "/tonight/temp/nudge" }
+    }
+
+    /// The Data tab on a box with weeks of history (the iPhone lane seeds 60 synthetic nights:
+    /// ios/scripts/seed_history.py): every section loads with no error banner and no
+    /// "Collecting data", and the sections built from rows show rows. What the owner saw as
+    /// "everything unavailable" fails here.
+    func testDataTabEverySectionLoads() {
+        let flow = "Flow · Data tab with history"
+        launch()
+        tab("Data")
+        // Summary is the section the tab opens on; Records sit at the bottom of Trends.
+        // `rows`: identifier prefixes that must show; `either`: one of these must show instead
+        // (the summary has a verdict, or says what is waiting; Trends has its Patterns grid).
+        let sections: [(chip: String, rows: [String], either: [String])] = [
+            ("summary", [], ["data.summary.verdict", "data.summary.waiting"]),
+            ("lastNight", ["night.row."], []), ("rhythms", [], ["data.rhythm.chart"]),
+            ("trends", ["data.trend.", "data.record."], ["data.patterns.grid"]),
+            ("biomarkers", ["data.biomarker."], []), ("drivers", [], [])]
+        for (chip, rows, either) in sections {
+            let name = "data.section." + chip
+            if chip != "summary" {
+                _ = tapChip("data.tab." + chip, bar: "data.chips")
+            }
+            guard waitUntil(20, { self.exists(name) }) else {
+                step(flow, "\(chip): the section opens", false, describeScreen())
+                continue
+            }
+            let errors = app.descendants(matching: .any).matching(identifier: "error.banner")
+            let collecting = app.descendants(matching: .any).matching(identifier: "data.collecting")
+            // loaded: a row shows, or (sections without rows) the spinner has gone
+            _ = waitUntil(25) {
+                if errors.count > 0 || collecting.count > 0 { return true }
+                if !either.isEmpty { return either.contains { self.exists($0) } }
+                if let r = rows.first { return self.found().contains { $0.key.hasPrefix(r) } }
+                return self.app.activityIndicators.count == 0
+            }
+            Thread.sleep(forTimeInterval: 1.0)
+            // the banner is an icon ("Warning") and its text: report the text
+            let why: String = errors.count > 0
+                ? errors.allElementsBoundByIndex.map(\.label).filter { $0 != "Warning" && !$0.isEmpty }
+                    .joined(separator: " | ")
+                : ""
+            step(flow, "\(chip): no error", errors.count == 0, why)
+            step(flow, "\(chip): not \"Collecting data\"", collecting.count == 0,
+                 collecting.count > 0 ? collecting.firstMatch.label : "")
+            if !either.isEmpty {
+                var seen = either.contains { self.exists($0) }
+                var n = 0
+                while !seen && n < 5 {
+                    scrollUp(); Thread.sleep(forTimeInterval: 0.4)
+                    seen = either.contains { self.exists($0) }
+                    n += 1
+                }
+                step(flow, "\(chip): shows \(either.joined(separator: " or "))", seen, seen ? "" : describeScreen())
+            }
+            for r in rows {
+                var seen = found().contains { $0.key.hasPrefix(r) }
+                var n = 0
+                // Trends is long (patterns, every measure, the week, the month, the nights'
+                // charts): its records are at the very bottom
+                while !seen && n < 40 {
+                    scrollUp(); Thread.sleep(forTimeInterval: 0.4)
+                    seen = found().contains { $0.key.hasPrefix(r) }
+                    n += 1
+                }
+                step(flow, "\(chip): shows its rows (\(r))", seen, seen ? "" : describeScreen())
+            }
+            // back to the chips at the top for the next section
+            for _ in 0..<14 where !app.descendants(matching: .any)["data.chips"].isHittable {
+                app.swipeDown()
+            }
+        }
     }
 
     /// +/- : the dial moves at once, quick taps go as one request, the bed takes it.

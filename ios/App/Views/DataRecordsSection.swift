@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Data tab, Records (GET /datacenter/records): your usual ranges in one place, your best and
-/// worst nights and why, and streaks.
+/// Records (GET /datacenter/records), shown at the bottom of Trends: your usual ranges in one
+/// place, your best and worst nights and why, and streaks.
 struct DataRecordsSection: View {
     private var store: DataCenterStore { DataCenterStore.shared }
 
@@ -13,10 +13,12 @@ struct DataRecordsSection: View {
         let worst: [RecordDay] = r?.worst ?? []
         let streaks: [JSONValue] = r?.streaks ?? []
         VStack(alignment: .leading, spacing: 16) {
+            Text("Records").font(.title3.weight(.semibold)).padding(.top, 8)
             DCLoadNote(load: store.state("records"), hasData: r != nil,
                        collecting: "Records aren't on the bed's computer yet. They need a few weeks of nights.")
             if r != nil && baselines.isEmpty && best.isEmpty && worst.isEmpty && streaks.isEmpty {
-                DCCollectingCard(text: "No records yet: they need a few weeks of nights.")
+                DCWaitingCard(why: "No records yet: they need a few weeks of nights.",
+                              when: "Your first usual ranges appear after about two weeks.")
             }
             if !baselines.isEmpty {
                 Card {

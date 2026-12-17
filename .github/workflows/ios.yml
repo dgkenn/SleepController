@@ -91,6 +91,8 @@ jobs:
             only: ""
             # the glitch check has its own shard (and wants a bed nobody else has touched)
             skip: "PhoneGlitchTests"
+            # weeks of synthetic history, so the Data tab's sections and rows are exercised
+            history: 60
             limit: 200
           - shard: watch
             mode: watchuitest
@@ -105,6 +107,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Simulated bed computer
+        env:
+          FAKEBOX_HISTORY: ${{ matrix.history || 0 }}
         run: bash ios/scripts/fake_box_up.sh
       - name: Press every button
         timeout-minutes: ${{ matrix.limit }}

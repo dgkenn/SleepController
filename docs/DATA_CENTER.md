@@ -1,7 +1,7 @@
 # The data center (night and day)
 
-The app's data center tab reads seven endpoints on the box (five sections, the aligned night
-timeline and the System screen). The iOS app relies on these shapes:
+The app's data center tab reads nine endpoints on the box (the Summary, five sections, the
+Rhythms, the aligned night timeline and the System screen). The iOS app relies on these shapes:
 **every field is optional and may be `null`**, and a list may be empty. A part that fails to
 build comes back `null` rather than failing the call. All five are login-gated like the rest of
 the app (`AuthDep`), read-only, and private: the public health snapshot carries counts only.
@@ -72,9 +72,22 @@ Code: `dashboard/api/app/datacenter.py` (routes, composition) over the engine mo
                   "ours_vs_eightsleep": {"...": "..."}, "apple_vs_eightsleep": {"...": "..."}}
   },
   "notes": ["You slept 7 h 32 min (94% of your time in bed).",
-            "2 awakenings of a minute or more (1 cold, 1 bathroom)."]
+            "2 awakenings of a minute or more (1 cold, 1 bathroom)."],
+  "verdict": {"text": "7 h 32 min asleep, a little more than your usual. Awake twice, once when the bed ran cold.",
+              "tone": "good|usual|poor|unknown"},   // null when no night is recorded
+  "unusual": ["deep", "awake"]                       // tile keys outside your usual range
 }
 ```
+
+`verdict` is one or two plain sentences about the night against your own earlier nights (up to
+90, never this one): time asleep against your usual, then how often you woke and why. The tone
+is against your own usual too, never a score. `unusual` lists the tile keys whose value is
+outside your usual range (the median plus or minus two robust spreads of your earlier nights,
+needing at least 7 of them, from the same source where the stores say which). Tile keys:
+`asleep`, `deep`, `rem`, `light`, `awake`, `in_bed`, `onset`, `hr_nadir`, `hr_dip`, `hrv`,
+`resp`, `spo2_min`, `bed_temp`, `room_temp`, `in_band`. `in_bed`, `hr_dip`, `spo2_min` and
+`in_band` have no earlier record to compare with and are never listed. Both fields are
+additive and best effort (`null` / `[]` on failure).
 
 Causes: the controller's logged cause (`too_warm` -> `hot`, `too_cold` -> `cold`, `noise`,
 `bathroom`), a sound the nightstand phone heard in the 2 minutes before (`noise`), out of bed
@@ -379,6 +392,217 @@ from the functions behind `/diagnostics`, `/status`, `/autopilot`, `/wearable/pi
 
 The Pod block carries flags, levels and the firmware version only (no serials, no account).
 
+## 9. `GET /datacenter/summary`
+
+The Data tab's first section, the freshness line under every section and every empty state, in
+one read. Composed in `sleepctl/learning/data_summary.py` (`app/datacenter.py: summary`). It
+also starts the biomarker background run (`engine.refresh_in_background`, as `GET /biomarkers`
+does) when the biomarkers have never run or are 3 hours old. Every part is best effort: a part
+that fails is `null`, never a `500`. Plain words: short sentences, times `"HH:MM"`, durations
+`"7 h 12 min"`, no jargon, no em dashes.
+
+```jsonc
+{
+  "generated": "2026-12-17T07:42",              // local, to the minute
+  "night": "2026-12-16",                        // the night it is about, or null
+  "verdict": {"text": "...", "tone": "good|usual|poor|unknown"},   // as in last-night; null without a night
+  "notable": [                                  // at most 5, most unusual first; [] is normal
+    {"kind": "biomarker|trend|night|driver",
+     "key": "resp_rate_night",                  // biomarker key, trend metric key, tile key or factor
+     "title": "Breathing rate",
+     "text": "16.9 breaths/min last night; your usual is 13.6 to 14.4.",
+     "tone": "attention|good|info",             // attention: the less favourable side
+     "open": "biomarker|trend|night|drivers"}
+  ],
+  "in_range": {"count": 20, "of": 23},          // biomarkers with a usual range that sit inside it; null when none
+  "waiting": [                                  // what has no value yet, grouped by cause; [] when nothing waits
+    {"what": "12 biomarkers", "keys": ["vo2max", "six_minute_walk"],
+     "why": "They need 7 earlier readings from the same source to learn your usual; you have 3.",
+     "when": "In about 4 days."}                // null when unknown
+  ],
+  "sources": {
+    "health":     {"last_received": "2026-12-17T02:42", "points_24h": 14012, "ok": true},
+    "bed":        {"last_sample": "2026-12-17T07:40", "ok": true},
+    "watch":      {"last_seen": "2026-12-17T07:10", "ok": true},
+    "biomarkers": {"last_run": "2026-12-17T07:15", "state": "ready|running|pending|failed",
+                   "error": null, "with_data": 23, "of": 35},
+    "drivers":    {"state": "ready|pending", "nights": 41, "needed": 10}
+  },
+  "sections": {                                 // one entry per app section
+    "lastNight":  {"state": "ready|pending|failed", "why": null, "when": null,
+                   "updated": "2026-12-17T07:40", "from": "Watch + bed"},
+    "rhythms": {"...": "same keys"}, "trends": {"...": "..."}, "biomarkers": {"...": "..."},
+    "drivers": {"...": "..."}
+  }
+}
+```
+
+- **Notable** mixes four kinds, each scored by how far outside your usual it sits (1 is the edge
+  of the range): biomarkers outside their usual range (`engine.summary`), last night's tiles
+  outside it (the same ones as `unusual`; a tile a biomarker already reports is left out), up to
+  two trends of the last 30 days that are getting better or worse, and the strongest
+  what-moves-you finding. Trends and drivers rank below anything outside a range.
+- **Waiting** groups the biomarkers with no value or no usual range by the engine's own reason
+  (needs 7 earlier readings, needs beat-by-beat data from a night with the Watch on, Apple
+  Health has not sent it, needs a workout, ...) and adds a section that is not ready (last night,
+  rhythms, trends, what moves you) with its reason. `when` is only given when it can be said
+  honestly: "In about 4 days." (7 minus the most advanced count), "After tomorrow morning's
+  close-out.".
+- **`state: pending`** always has a `why` that names the real cause. Biomarkers that have never
+  run while Health data is arriving: why = "Apple Health data is arriving (last at 21:42).
+  Biomarkers are worked out each morning and when you open this tab.", when = "Within a few
+  minutes." (`last on 14 Dec at 21:42` when the last upload was not today). **`state: failed`**:
+  "The biomarker job stopped: store: OperationalError. It retries by itself." (the error type
+  only). A run in progress is `sources.biomarkers.state: "running"`, its section `pending`.
+- **Sources**: `health.last_received` is when the newest Apple Health upload arrived (when the
+  stored stamp is not a time, the newest reading's time); `points_24h` the readings of the last
+  24 h; `bed.last_sample` the newest controller sample; `watch.last_seen` the newest of the live
+  Watch feed and Apple Health heart rate. `ok` is true when it delivered within 30 h (the bed
+  and the Watch only record at night). `drivers.needed` is twice the smallest group
+  (`smalln.MIN_N`).
+- `sections.*.updated` / `from` feed the line "Updated 07:42 · Watch + bed".
+
+## 10. `GET /datacenter/profiles?days=14|30|90`
+
+The Rhythms: for each signal, your usual level by clock hour of the night or day, with the
+latest night or day on top and the hours that deviate marked. `days` other than 14, 30 or 90 is
+`400` (default 30). Built in `sleepctl/learning/profiles.py`: one query per signal, binned in
+Python (about 0.1 s on 90 days). Empty when nothing has been recorded: `{"profiles": []}`.
+
+```jsonc
+{
+  "days": 30, "generated": "2026-12-17T07:42",
+  "night": "2026-12-16",                       // the night the "latest" night values come from
+  "day": "2026-12-17",                         // the local date the "latest" day values come from
+  "profiles": [
+    {"key": "heart_rate", "title": "Heart rate", "unit": "bpm",
+     "span": "night",                          // night: hours 20..23,0..11 in that order; day: 0..23
+     "good_direction": "lower|higher|none",
+     "source": "apple|ours",
+     "nights": 27,                             // nights (or days) the usual rests on
+     "bins": [
+       {"hour": 23, "median": 58.1, "low": 55.0, "high": 61.2, "n": 27,   // low / high: 25th / 75th percentile
+        "latest": 63.4,                        // null when the latest night / day has nothing that hour
+        "z": 2.4,                              // (latest - median) / robust sd; null without latest or n < 7
+        "flag": "high|low|null"}               // |z| >= 2 and n >= 7
+     ],
+     "summary": "Higher than your usual from 23:00 to 02:00.",   // null when nothing is flagged
+     "tone": "attention|good|info|usual"}
+  ]
+}
+```
+
+Signals, in this order; one with no readings at all is left out:
+
+| key | span | source |
+|---|---|---|
+| `heart_rate` | night | Apple heart rate, else the bed's (`raw_samples.heart_rate`, `source: "ours"`) |
+| `hrv` | night | the bed's `raw_samples.hrv`, else Apple SDNN |
+| `respiratory_rate` | night | Apple, else the bed's |
+| `spo2` | night | Apple blood oxygen |
+| `bed_temp_f`, `room_temp_f` | night | `raw_samples` |
+| `heart_rate_day` ("Heart rate through the day") | day | Apple heart rate |
+| `steps` | day | `steps_hourly` (a sum per hour) |
+| `daylight` | day | `time_in_daylight` (minutes per hour) |
+
+- An hour's value for one night is the mean of its readings (steps and daylight: the sum; an
+  hour with no reading on a day that has readings counts as 0). The usual is the median and
+  quartiles of those values over the `days` nights or days before the latest one: the latest
+  never counts toward its own usual. `nights` is how many that is. A night is local noon to noon
+  (the night's date is the evening's); the day is today so far, and an hour that has not
+  happened yet has `latest: null` (so does the hour in progress for sums, which would read low).
+- Robust sd = (high - low) / 1.349, never below 2% of the median, nor below a small absolute
+  amount per signal (1 bpm, 1 ms, 0.3 breaths/min, 0.5 % or degree, 50 steps, 1 daylight
+  minute), so a median of 0 cannot divide by 0. `z` is rounded to 2 decimals; `flag` is
+  `"high"` / `"low"` when `|z| >= 2` and `n >= 7`, else `null`.
+- `summary` names each direction's runs in span order, a run ending at the end of its last hour:
+  "Higher than your usual from 23:00 to 03:00 and from 05:00 to 06:00. Lower than your usual
+  from 08:00 to 09:00." `tone`: `usual` when nothing is flagged; with a favourable direction
+  (`good_direction`), `good` when every flag is on the favourable side, else `attention`; `info`
+  for signals with no favourable direction.
+- Readings outside a plausible range (heart rate 25 to 230, HRV 3 to 250, breathing 4 to 40,
+  blood oxygen 50 to 100, ...) are ignored.
+
+## 11. `GET /datacenter/deviations?days=14|30|60`
+
+The deviation grid: one row per measure, one cell per night, showing how far that night was from
+your own usual. `days` other than 14, 30 or 60 is `400` (default 30). Built in
+`sleepctl/learning/deviations.py`; login-gated, read-only, a row that fails is left out.
+
+```jsonc
+{"days": 30, "generated": "2026-12-17T07:42",
+ "dates": ["2026-11-18", "...", "2026-12-16"],        // oldest first; the last is the latest night
+ "rows": [{"key": "resp_rate_night", "title": "Breathing rate", "kind": "biomarker|night",
+           "good_direction": "lower|higher|none",
+           "cells": [{"date": "2026-11-18", "value": 14.1, "z": 0.4,
+                      "tone": "usual|attention|good|none"}],   // none: no value that night
+           "unusual": 3}],                                     // cells with |z| >= 2
+ "worst_dates": ["2026-12-09"]}                                // most unusual cells, at most 3
+```
+
+- Rows: every biomarker with a usual range (7 or more values of the same source in the last 90
+  days), then the night measures `asleep`, `deep`, `rem`, `awake`, `onset`, `hr_dip` (from the
+  night summaries; `hr_dip` as `morning.hr_dip_pct` defines it, worked out from one read of
+  Apple heart rate). Sorted by `unusual`, most first, then catalogue order.
+- `z` = (value - median) / robust sd over the last 90 nights up to the latest one (the biomarker's
+  own spread floor; night measures: never below 3% of the median or a small floor). `tone`:
+  `|z| < 2` usual; otherwise `good` on the favourable side, else `attention` (no favourable
+  direction: `attention`).
+- On a box with nothing recorded: `rows: []`, `worst_dates: []`.
+
+## 12. `GET /datacenter/nights-stacked?days=7|14|30`
+
+Recent nights as bars on one clock (`sleepctl/learning/stacked_nights.py`). Every number is
+minutes from 18:00 local, 0 to 1080 (12:00 the next day). `days` other than 7, 14 or 30 is `400`
+(default 14). Newest night first; a night with no minute-by-minute record is left out.
+
+```jsonc
+{"days": 14, "clock_start": "18:00",
+ "nights": [{"date": "2026-12-16", "source": "apple|ours|eightsleep|consensus",   // the biggest share
+             "in_bed": [300, 780], "asleep": [312, 775],                           // asleep: null when unknown
+             "segments": [[312, 340, "light"], [340, 400, "deep"]],               // merged runs, at most 150
+             "awakenings": [480, 530]}],       // start of each awake run of 3 min or more inside sleep
+ "usual": {"bedtime": 302, "wake": 778, "spread_bed_min": 24, "spread_wake_min": 18},   // medians and robust spreads; nulls under 3 nights
+ "summary": "Bedtime varied by about 25 min; you woke around 03:00 on 4 of 14 nights."}
+```
+
+Stages come from `night_detail.build` (the same sources, in the same order, as last night).
+When a night has more than 150 runs, the shortest are absorbed by the run before. The summary
+rounds the spread to 5 minutes and names the clock hour you woke in on the most nights when that
+is 2 nights or more; under 3 nights it says there are not enough nights yet.
+
+## 13. `GET /datacenter/weeks`
+
+This week (the 7 nights up to the latest) against the four weeks before it
+(`sleepctl/learning/weeks.py`).
+
+```jsonc
+{"week": {"from": "2026-12-10", "to": "2026-12-16"},
+ "measures": [{"key": "asleep", "title": "Time asleep", "unit": "min", "good_direction": "higher",
+               "this_week": 431.0, "n": 6,
+               "before": {"mean": 418.0, "low": 402.0, "high": 433.0, "weeks": 4},   // or null
+               "change": 13.0, "tone": "good|attention|usual",
+               "text": "13 min more than your last four weeks."}]}
+```
+
+Measures (left out when this week has no data): `asleep`, `deep`, `rem`, `awake`, `efficiency`,
+`onset`, `resting_hr` (the biomarker series), `hrv`, `resp`, `bedtime` and `wake` (minutes from
+18:00), `steps`, `daylight`. `before` is the mean, lowest and highest of the weekly means and
+needs at least 2 earlier weeks with data (else `null`, `change` `null`, tone `usual`). `tone` is
+`usual` inside `[low, high]`, else `good` / `attention` by `good_direction` (none: `attention`).
+A change that rounds to nothing reads "About the same as your last four weeks."; bedtime and
+wake time read "18 min later / earlier than ...".
+
+## Additive fields (2026-12-17)
+
+- `GET /datacenter/trends` gains `"events": [{"date", "kind", "label"}]` for the last 90 days,
+  oldest first, at most one per kind per date. Kinds produced: `alcohol` ("2 drinks" from logged
+  drinks, else "Alcohol" from the check-in), `late_meal`, `caffeine_late`, `workout` (10 min or
+  more), `illness`, `travel`. `note` is reserved: no free-text source exists on the box.
+- Each `findings[]` of `GET /datacenter/drivers` gains `"nights": [{"date", "with", "value"}]`:
+  the per-night outcome values the finding was computed from (`with` = the factor was present),
+  newest first, at most 120.
+
 ## Health snapshot
 
 `data_center` in `latest.json` (public): `{"nights": {"ours", "apple_reference",
@@ -396,6 +620,10 @@ tables. Each reply carries both:
 | `/datacenter/trends` | `metrics: [{key, name, unit, series, baseline, trend{slope_per_week, p, direction}, latest, n, better}]` | `metrics_by_key` |
 | `/datacenter/drivers` | `findings[]` (+ `n`, `strength`), `waiting: [{factor, outcome, n, needed}]` | `matrix`, `not_enough` |
 | `/datacenter/records` | `baselines: [{key, name, unit, median, low, high, n, better}]`, `best` / `worst: [{date, why}]`, `streaks: [...]` | `baselines_by_key`, `best_nights`, `worst_nights`, `streaks_by_key` |
+| `/datacenter/summary` (new, section 9) | read as documented: `verdict`, `notable[]`, `in_range`, `waiting[]`, `sources`, `sections` | none |
+| `/datacenter/profiles?days=` (new, section 10) | read as documented: `profiles[].bins[]` | none |
+| `/datacenter/deviations`, `/nights-stacked`, `/weeks` (new, sections 11 to 13) | read as documented | none |
+| `/datacenter/last-night` | gains `verdict {text, tone}` and `unusual [tile key]` (section 1) | none |
 
 `/datacenter/night-timeline` and `/datacenter/system` (sections 7 and 8) are read as documented
 there (`ios/Shared/NightTimeline.swift`, `ios/Shared/SystemModels.swift`).

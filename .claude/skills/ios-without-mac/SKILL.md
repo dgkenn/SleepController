@@ -17,6 +17,20 @@ description: Build, test, ship and debug native iPhone and Apple Watch apps (Swi
 > - A push to `claude/confident-gates-rg7af0` also restarts the bed's software: never push during a
 >   night session (root `CLAUDE.md`).
 >
+> - **How a release goes here (Dec 2026)**, full detail in `ios/CLAUDE.md`:
+>   1. Push to `claude/glitch-test`. The Linux `names` check, then build + unit tests on one Mac
+>      (Intel on a retry). `ci-retry.yml` re-runs jobs GitHub drops; don't push to retry.
+>   2. The release gate is build + Glitch lane + Watch lane. The full iPhone crawl doesn't block.
+>      Rerun just the failing iPhone tests with the `only` dispatch input, and read the
+>      uploaded `uitest-*` log.
+>   3. Merge glitch-test into the deploy branch (normal merge, no night in session), then check
+>      `SMOKE PASS` and the new `version.sha` in `origin/health:latest.json`.
+>   4. TestFlight: `workflow_dispatch` of `ios-testflight.yml` on the deploy branch.
+>   Never wait in a loop for hours: after two dropped attempts, change strategy.
+> - A box feature that is new in a deploy may show "Not available" in the app until its first
+>   job runs (biomarkers, drivers: the morning close-out). Read its block in
+>   `origin/health:latest.json` before suspecting the app.
+>
 > The references below (error catalog, debugging, build loop) still apply; `tools/ci.sh` and the
 > template paths they mention do not exist here.
 

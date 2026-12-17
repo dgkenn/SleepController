@@ -536,6 +536,26 @@ def test_batched_app_taps_are_applied_whole_not_dropped():
     assert len(writes) == 2
 
 
+def test_app_taps_during_a_night_count_from_where_the_apps_dial_started():
+    """2026-12-17: the app's dial showed -40 (72 F) and two taps asked for -20 (+4.33 F); the
+    bed went to the controller's last target + 4.33 instead, and the app never saw -20."""
+    d, repo, writes = _armed(commanded=-40, ago_s=600)
+    _in_session(d)
+    d.cycle.controller.comfort_profile = {"neutral_f": 76.5, "warm_edge_f": 81.0}
+    d.last_target_f = 69.0                       # the controller's target, not what the dial showed
+    d._app_nudge_log = []
+    _run(d._app_override({"delta_f": 4.33, "from_f": 72.0}, "nudge_temp"))
+    assert abs(d._user_override["target_f"] - 76.33) < 0.01
+    # without from_f (an older app, the web dashboard): the old base, as before
+    d2, _, _ = _armed(commanded=-40, ago_s=600)
+    _in_session(d2)
+    d2.cycle.controller.comfort_profile = {"neutral_f": 76.5, "warm_edge_f": 81.0}
+    d2.last_target_f = 69.0
+    d2._app_nudge_log = []
+    _run(d2._app_override({"delta_f": 4.33}, "nudge_temp"))
+    assert abs(d2._user_override["target_f"] - 73.33) < 0.01
+
+
 def test_a_warm_choice_from_the_app_is_not_capped():
     d, repo, writes = _armed(commanded=-19, ago_s=600)
     _in_session(d)

@@ -68,7 +68,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
         busy = true
         defer { busy = false }
         do {
-            try await api.nudge(deltaF: max(-60, min(60, deltaF)))
+            try await api.nudge(deltaF: max(-60, min(60, deltaF)), fromLevel: base)
             error = nil
             WKInterfaceDevice.current().play(.success)
             try? await Task.sleep(nanoseconds: 1_500_000_000)

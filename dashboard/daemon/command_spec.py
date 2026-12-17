@@ -140,11 +140,35 @@ def apply_set_temp(state: HasControlState, payload: dict) -> float:
     return target
 
 
+def nudge_from_f(payload: dict) -> Optional[float]:
+    """The water °F the app's +/- taps started from (``from_f``: the level its dial showed),
+    when it sent one and it is a real temperature in the bed's range; else None.
+
+    The app shows where the BED is heading and counts its taps from there. The daemon's own
+    base (a leftover manual target, or the controller's last target) can differ from that: two
+    taps from -40 asked for -20 and the bed went to -33 or -13, and the app waited for -20
+    ("Sent" forever, 2026-12-17). Starting from what the person saw makes the result what
+    they asked for."""
+    v = payload.get("from_f")
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or not (TEMP_MIN_F <= f <= TEMP_MAX_F + 1.0):
+        return None
+    return clamp_temp(f)
+
+
 def apply_nudge_temp(state: HasControlState, payload: dict) -> float:
-    """``nudge_temp`` pure state: relative +/- adjust off the manual target (falling back to the
-    last effective target, then a hardcoded default), clamped. Returns the new clamped target."""
-    base = state.manual_target_f if state.manual_target_f is not None \
-        else (state.last_target_f if state.last_target_f is not None else NUDGE_FALLBACK_F)
+    """``nudge_temp`` pure state: relative +/- adjust off where the app's dial started
+    (``from_f``), else the manual target (falling back to the last effective target, then a
+    hardcoded default), clamped. Returns the new clamped target."""
+    base = nudge_from_f(payload)
+    if base is None:
+        base = state.manual_target_f if state.manual_target_f is not None \
+            else (state.last_target_f if state.last_target_f is not None else NUDGE_FALLBACK_F)
     target = clamp_temp(base + float(payload.get("delta_f", 0)))
     state.manual_target_f = target
     state.mode = "manual"

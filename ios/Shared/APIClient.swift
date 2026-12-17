@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking   // Linux only (the API contract check)
+#endif
 
 public enum APIError: LocalizedError {
     case notLoggedIn
@@ -30,7 +33,9 @@ public final class APIClient: @unchecked Sendable {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.timeoutIntervalForResource = 20
+        #if !os(Linux)
         cfg.waitsForConnectivity = false
+        #endif
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: cfg)
     }
@@ -57,6 +62,7 @@ public final class APIClient: @unchecked Sendable {
             guard let url = URL(string: base.absoluteString + path) else { continue }
             var req = URLRequest(url: url)
             req.httpMethod = method
+            if let wait = APIClient.patience(method: method, path: path) { req.timeoutInterval = wait }
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             if let token, auth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
             if let json {
@@ -86,6 +92,21 @@ public final class APIClient: @unchecked Sendable {
         throw APIError.unreachable(lastError)
     }
 
+    /// How long a read may take before the app gives up on it, when that is longer than the
+    /// usual 8 s. The Data tab's reads are computed over weeks of nights and the box answers
+    /// them one at a time: on a busy or freshly started box the last of a dozen can take more
+    /// than 8 s, and a spinner is better than "unavailable" (2026-12-17).
+    public static func patience(method: String, path: String) -> TimeInterval? {
+        guard method == "GET" else { return nil }
+        let slow: [String] = ["/datacenter/", "/biomarkers", "/reports/", "/review/", "/fitness/",
+                              "/outcomes/", "/insights/feed", "/insights/alcohol", "/insights/mood",
+                              "/nights"]
+        for prefix in slow where path.hasPrefix(prefix) {
+            return 20
+        }
+        return nil
+    }
+
     public func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         do { return try JSON.decoder.decode(type, from: data) } catch {
             throw APIError.decoding(String(describing: error).prefix(120).description)
@@ -109,9 +130,15 @@ public final class APIClient: @unchecked Sendable {
         return s
     }
 
-    public func nudge(deltaF: Double) async throws {
-        try await request("POST", "/tonight/temp/nudge",
-                          json: ["delta_f": (deltaF * 100).rounded() / 100])
+    /// A +/- change of `deltaF` °F. `fromLevel`: the level the dial showed when the taps began
+    /// (where the bed is heading); the box counts the change from there, so the bed ends where
+    /// the dial says (without it the box used its own last target, which can differ).
+    public func nudge(deltaF: Double, fromLevel: Double? = nil) async throws {
+        var body: [String: Any] = ["delta_f": (deltaF * 100).rounded() / 100]
+        if let l = fromLevel, l.isFinite {
+            body["from_f"] = (Dial.fahrenheit(level: max(-100, min(100, l))) * 100).rounded() / 100
+        }
+        try await request("POST", "/tonight/temp/nudge", json: body)
     }
 
     public func setTemp(_ f: Double) async throws {
@@ -125,7 +152,7 @@ public final class APIClient: @unchecked Sendable {
     public func dialStep(_ steps: Int, fromLevel level: Double) async throws {
         let delta = Dial.stepDeltaF(fromLevel: level, steps: steps)
         guard abs(delta) > 0.01 else { return }
-        try await nudge(deltaF: max(-60, min(60, delta)))
+        try await nudge(deltaF: max(-60, min(60, delta)), fromLevel: level)
     }
 
     public func setMode(_ mode: String) async throws {

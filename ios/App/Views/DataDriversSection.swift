@@ -12,20 +12,35 @@ struct DataDriversSection: View {
         let findings: [DriverFinding] = store.drivers?.findings ?? []
         let waiting: [DriverWaiting] = store.drivers?.waiting ?? []
         VStack(alignment: .leading, spacing: 16) {
+            DCFreshnessLine(section: "drivers")
             DCLoadNote(load: store.state("drivers"), hasData: store.drivers != nil,
-                       collecting: "The full analysis isn't on the bed's computer yet. What the disruptor analysis found is below.")
+                       collecting: "The full analysis isn't on the bed's computer yet. What the disruptor analysis found is below.",
+                       section: "drivers")
             if !findings.isEmpty {
                 Card {
                     SectionLabel(text: "What your data shows")
                     ForEach(findings.indices, id: \.self) { (i: Int) in
-                        DriverFindingRow(finding: findings[i])
+                        NavigationLink {
+                            DriverDotsView(index: i, finding: findings[i])
+                        } label: {
+                            HStack {
+                                DriverFindingRow(finding: findings[i])
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("data.driver.\(i)")
                         if i < findings.count - 1 { Divider().opacity(0.3) }
                     }
-                    Text("Bars: the effect (dot) and its 95% range; the line is no difference.")
+                    Text("Bars: the effect (dot) and its 95% range; the line is no difference. Tap one to see each night.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             } else if store.drivers != nil {
-                DCCollectingCard(text: "Nothing clear yet. Each factor needs nights with it and nights without it before it can be compared fairly.")
+                let w = store.waiting("drivers",
+                                      fallback: "Nothing clear yet. Each factor needs nights with it and nights without it before it can be compared fairly.")
+                DCWaitingCard(why: w.why, when: w.when)
             }
             if !waiting.isEmpty {
                 Card {
@@ -38,6 +53,7 @@ struct DataDriversSection: View {
             DisruptorsCard(report: store.disruptors)
         }
         .task {
+            await DataCenterStore.shared.loadSummary()
             await DataCenterStore.shared.loadDrivers()
             await DataCenterStore.shared.loadNights()
         }

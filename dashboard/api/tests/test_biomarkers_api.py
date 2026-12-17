@@ -82,7 +82,9 @@ def test_health_snapshot_block_has_no_values(auth_client, synthetic_nights):
         block = health_snapshot._biomarkers_block(repo)
     finally:
         repo.close()
-    assert set(block) == {"keys", "status_counts", "coverage", "insufficient", "last_run_utc"}
+    assert set(block) == {"keys", "status_counts", "coverage", "insufficient", "last_run_utc",
+                          "last_error", "last_started_utc"}
+    assert block["last_error"] is None
     assert block["coverage"]["with_data"] > 10
     text = json.dumps(block)
     assert '"value"' not in text and "median" not in text and "17.0" not in text

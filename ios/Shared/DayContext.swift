@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking   // Linux only (the API contract check)
+#endif
 
 /// What the Watch (and the phone's Home) should put first right now: decided from the clock,
 /// tonight's plan from the box (`GET /watch/today`), whether a night is running, and whether
@@ -188,7 +191,9 @@ public extension APIClient {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 2.5
         cfg.timeoutIntervalForResource = 4
+        #if !os(Linux)
         cfg.waitsForConnectivity = false
+        #endif
         do {
             let (_, resp) = try await URLSession(configuration: cfg).data(for: req)
             return (resp as? HTTPURLResponse) != nil ? .home : .away

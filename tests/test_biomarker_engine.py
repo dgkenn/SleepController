@@ -175,7 +175,9 @@ def test_detail_series_shape(conn):
 def test_public_snapshot_carries_no_values(conn):
     engine.run(conn, now=NOW)
     snap = engine.snapshot(conn, today=TODAY)
-    assert set(snap) == {"keys", "status_counts", "coverage", "insufficient", "last_run_utc"}
+    assert set(snap) == {"keys", "status_counts", "coverage", "insufficient", "last_run_utc",
+                         "last_error", "last_started_utc"}
+    assert snap["last_error"] is None
     assert len(snap["keys"]) == len(MARKERS)
     assert sum(snap["status_counts"].values()) == len(MARKERS)
     text = json.dumps(snap)
@@ -203,3 +205,72 @@ def test_background_refresh_runs_once_and_logs_counts_only(tmp_path):
     assert engine.refresh_in_background(lambda: schema.connect(db)) is False
     c.close()
     assert BY_KEY["resting_hr"].unit == "bpm"
+
+
+def test_a_locked_database_mid_run_keeps_the_days_done_and_says_why(conn, monkeypatch):
+    import sqlite3
+    real = engine._store
+    calls = {"n": 0}
+
+    def flaky(c, day, results, now_iso):
+        calls["n"] += 1
+        if calls["n"] == 4:
+            raise sqlite3.OperationalError("database is locked")
+        return real(c, day, results, now_iso)
+
+    monkeypatch.setattr(engine, "_store", flaky)
+    rep = engine.run(conn, now=NOW, recent_days=2)
+    assert rep["error"] == "store: OperationalError" and rep["stopped_on_budget"]
+    assert rep["dates"] == 3
+    # the three days done are stored and visible, and the snapshot says why it stopped
+    assert conn.execute("SELECT COUNT(DISTINCT date) FROM biomarkers").fetchone()[0] >= 2
+    snap = engine.snapshot(conn, today=TODAY)
+    assert snap["last_error"] == "store: OperationalError"
+    assert snap["last_run_utc"] and snap["last_started_utc"]
+    assert snap["coverage"]["with_data"] > 0
+    # the next run carries on and clears the error
+    monkeypatch.setattr(engine, "_store", real)
+    rep = engine.run(conn, now=NOW, recent_days=2)
+    assert rep["error"] is None and rep["backfill_complete"]
+    assert engine.snapshot(conn, today=TODAY)["last_error"] is None
+
+
+def test_progress_is_saved_with_every_day(conn, monkeypatch):
+    seen = []
+    real = engine._save_state
+    monkeypatch.setattr(engine, "_save_state",
+                        lambda c, ts, st: (seen.append(st.get("oldest_done")), real(c, ts, st)))
+    rep = engine.run(conn, now=NOW, recent_days=2)
+    assert len(seen) == rep["dates"] + 1
+    # the backfill's progress moves back a day at a time as it goes
+    done = [d for d in seen if d]
+    assert done == sorted(done, reverse=True) and len(set(done)) >= 10
+
+
+def test_background_failure_is_kept_for_the_snapshot(tmp_path, monkeypatch):
+    db = str(tmp_path / "f.db")
+    c = schema.connect(db)
+    c.close()
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(engine, "run", boom)
+    lines = []
+    assert engine.refresh_in_background(lambda: schema.connect(db), log=lines.append, force=True)
+    import time
+    deadline = time.monotonic() + 10
+    while not lines and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert lines == ["biomarkers skipped: RuntimeError"]
+    deadline = time.monotonic() + 5
+    snap = {}
+    while time.monotonic() < deadline:
+        c = schema.connect(db)
+        snap = engine.snapshot(c)
+        c.close()
+        if snap.get("last_error"):
+            break
+        time.sleep(0.05)
+    assert snap["last_error"] == "run: RuntimeError"
+    assert snap["last_run_utc"] is None

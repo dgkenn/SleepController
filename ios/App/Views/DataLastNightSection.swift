@@ -1,11 +1,10 @@
-import Charts
 import SwiftUI
 
-/// Data tab, Last night (GET /datacenter/last-night): the summary against your usual ranges,
-/// the night on one time axis (NightTimelineView.swift), each awakening and what likely caused
-/// it, heart / HRV / breathing / oxygen, the bed and the room, what the bed did, how much of
-/// the night was covered, and notes. Below: the sleep window and the recent nights (the old
-/// Sleep tab), each opening its own night.
+/// Data tab, Last night (GET /datacenter/last-night): the night in one sentence (the summary's
+/// verdict), then only the tiles that differ from your usual ("Show all" for the rest), the night
+/// on one time axis (NightTimelineView.swift), each awakening and what likely caused it, the bed
+/// and the room, how much of the night was covered, and notes. Below: the sleep window and the
+/// recent nights (the old Sleep tab), each opening its own night.
 struct DataLastNightSection: View {
     private var store: DataCenterStore { DataCenterStore.shared }
 
@@ -13,22 +12,76 @@ struct DataLastNightSection: View {
         let _ = PerfProbe.render("DataLastNightSection")
         let r: LastNightReport? = store.lastNight
         let load = store.state("lastNight")
+        let showAll: Bool = store.lastNightShowAll
         VStack(alignment: .leading, spacing: 16) {
+            DCFreshnessLine(section: "lastNight")
             DCLoadNote(load: load, hasData: r != nil,
-                       collecting: "Last night's full report isn't on the bed's computer yet. Your recent nights are below.")
+                       collecting: "Last night's full report isn't on the bed's computer yet. Your recent nights are below.",
+                       section: "lastNight")
             if let r, !r.isEmpty {
-                NightReportContent(report: r, segments: store.lastNightSegments)
+                LastNightVerdictCard(verdict: r.verdict ?? store.summary?.verdict, showAll: showAll)
+                NightReportContent(report: r, segments: store.lastNightSegments, onlyUnusual: !showAll)
             } else if r != nil {
-                DCCollectingCard(text: "No night recorded yet. Wear the Watch to bed or start the night from Home.")
+                let w = store.waiting("lastNight",
+                                      fallback: "No night recorded yet. Wear the Watch to bed or start the night from Bed.")
+                DCWaitingCard(why: w.why, when: w.when)
             }
             SleepWindowCard()
             NightsListCard(nights: store.nights)
         }
         .task {
+            await DataCenterStore.shared.loadSummary()
             await DataCenterStore.shared.loadLastNight()
             await DataCenterStore.shared.loadNights()
             await DataCenterStore.shared.loadRecords()
         }
+    }
+}
+
+/// The night in one sentence, and the switch between "what differs from usual" and every tile.
+struct LastNightVerdictCard: View {
+    let verdict: SummaryVerdict?
+    let showAll: Bool
+
+    var body: some View {
+        let _ = PerfProbe.render("LastNightVerdictCard")
+        let text: String = (verdict?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        Card {
+            if !text.isEmpty {
+                Text(text)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                DataCenterStore.shared.lastNightShowAll.toggle()
+            } label: {
+                Text(showAll ? "Show only what differs" : "Show all")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("data.lastNight.showAll")
+            if !showAll {
+                Text("Showing the numbers that differ from your usual. The rest are in your usual range or have no range yet.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// Which tiles a night shows: with `only`, just those outside your usual range.
+enum TileFilter {
+    static func differs(_ d: MetricDisplay) -> Bool {
+        d.tone == .better || d.tone == .attention
+    }
+
+    /// Shown in the short view when the box lists the tile as unusual; with an older box (no
+    /// list) or a tile the box doesn't judge (key nil), when its tone differs from usual.
+    static func shows(_ d: MetricDisplay, key: String?, report: LastNightReport, only: Bool) -> Bool {
+        if !only { return true }
+        if let k = key, let list = report.unusual { return list.contains(k) }
+        return differs(d)
     }
 }
 
@@ -38,16 +91,18 @@ struct NightReportContent: View {
     let report: LastNightReport
     /// the plain hypnogram, shown only when the night has no timeline
     let segments: [StageSegment]
+    /// Last night's tab shows only the tiles that differ from your usual; a past night shows all
+    var onlyUnusual = false
 
     var body: some View {
         let _ = PerfProbe.render("NightReportContent")
         let r: LastNightReport = report
         let date: String = String((r.date ?? "").prefix(10))
-        LastNightSummaryCard(report: r)
+        LastNightSummaryCard(report: r, onlyUnusual: onlyUnusual)
         NightTimelineSection(date: date, report: r, segments: segments)
         AwakeningsCard(awakenings: r.awakenings ?? [], base: DataCenterMath.moment(r.inBed?.start))
-        NightBodyCard(report: r)
-        NightBedCard(report: r)
+        NightBodyCard(report: r, onlyUnusual: onlyUnusual)
+        NightBedCard(report: r, onlyUnusual: onlyUnusual)
         NightCoverageCard(coverage: r.coverage)
         if let c = r.comparisons, c.hasContent {
             Card {
@@ -114,6 +169,7 @@ struct DCLooseRows: View {
 
 struct LastNightSummaryCard: View {
     let report: LastNightReport
+    var onlyUnusual = false
 
     var body: some View {
         let _ = PerfProbe.render("LastNightSummaryCard")
@@ -126,6 +182,12 @@ struct LastNightSummaryCard: View {
                                               valueText: DCFormat.percent(report.efficiency))
         let deep = NightGrammar.display("Deep", st?.deep, unit: "min", key: "deep_min")
         let rem = NightGrammar.display("REM", st?.rem, unit: "min", key: "rem_min")
+        let showAsleep: Bool = TileFilter.shows(asleep, key: "asleep", report: report, only: onlyUnusual)
+        let showEfficiency: Bool = TileFilter.shows(efficiency, key: nil, report: report, only: onlyUnusual)
+        let showDeep: Bool = TileFilter.shows(deep, key: "deep", report: report, only: onlyUnusual)
+        let showRem: Bool = TileFilter.shows(rem, key: "rem", report: report, only: onlyUnusual)
+        let showPlain: Bool = !onlyUnusual
+        let anyTile: Bool = showAsleep || showEfficiency || showDeep || showRem || showPlain
         Card {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
@@ -141,29 +203,31 @@ struct LastNightSummaryCard: View {
             if let s = start, let e = end {
                 Text("In bed \(s) – \(e)").font(.footnote).foregroundStyle(.secondary)
             }
-            MetricTileGrid {
-                MetricTile(display: asleep)
-                MetricTile(display: efficiency)
-                MetricTile(display: deep)
-                MetricTile(display: rem)
-                MetricTile(title: "Light", value: st?.light, unit: "min", sub: "core sleep")
-                MetricTile(title: "Awake", value: st?.awake, unit: "min", sub: "in bed, not asleep")
-                MetricTile(title: "In bed", value: report.inBedMin, unit: "min", sub: "getting in to getting up")
-                MetricTile(title: "Fell asleep", value: report.onsetLatencyMin, unit: "min", sub: "after lights out")
+            if anyTile {
+                MetricTileGrid {
+                    if showAsleep { MetricTile(display: asleep) }
+                    if showEfficiency { MetricTile(display: efficiency) }
+                    if showDeep { MetricTile(display: deep) }
+                    if showRem { MetricTile(display: rem) }
+                    if showPlain {
+                        MetricTile(title: "Light", value: st?.light, unit: "min", sub: "core sleep")
+                        MetricTile(title: "Awake", value: st?.awake, unit: "min", sub: "in bed, not asleep")
+                        MetricTile(title: "In bed", value: report.inBedMin, unit: "min", sub: "getting in to getting up")
+                        MetricTile(title: "Fell asleep", value: report.onsetLatencyMin, unit: "min", sub: "after lights out")
+                    }
+                }
+            } else {
+                Text("Nothing here differs from your usual. Show all has every number.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
 }
 
-/// The night's stages over time (Swift Charts: one rectangle per stretch of one stage).
+/// The night's stages over time: one rectangle per stretch of one stage (drawn by LaneDraw).
 struct HypnogramCard: View {
     let report: LastNightReport
     let segments: [StageSegment]
-
-    private var lanes: [String] {
-        let order: [Stage] = [.awake, .rem, .light, .deep]
-        return order.map { (s: Stage) -> String in s.label }
-    }
 
     var body: some View {
         let _ = PerfProbe.render("HypnogramCard")
@@ -173,23 +237,12 @@ struct HypnogramCard: View {
             if segments.isEmpty {
                 Text("No stage timeline for this night.").font(.footnote).foregroundStyle(.secondary)
             } else {
-                Chart(segments) { (s: StageSegment) in
-                    RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
-                                  y: .value("Stage", s.stage.label))
-                        .foregroundStyle(HypnogramCard.color(s.stage))
-                        .cornerRadius(2)
-                }
-                .chartYScale(domain: lanes)
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .hour)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.hour())
-                    }
-                }
-                .frame(height: 170)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Sleep stages")
-                .accessibilityValue(NightTimelineMath.stageSummary(segments))
+                HypnogramPlot(segments: segments)
+                    .equatable()
+                    .frame(height: 170)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Sleep stages")
+                    .accessibilityValue(NightTimelineMath.stageSummary(segments))
             }
             HStack(spacing: 10) {
                 stageTotal(.deep, st?.deep)
@@ -215,6 +268,36 @@ struct HypnogramCard: View {
         case .rem: return Theme.cool
         case .light: return Theme.mid.opacity(0.7)
         case .deep: return Color(red: 0.30, green: 0.30, blue: 0.85)
+        }
+    }
+}
+
+/// The hypnogram's drawing: four rows with hour lines, and the hours underneath.
+struct HypnogramPlot: View, Equatable {
+    let segments: [StageSegment]
+
+    var body: some View {
+        let from: Date = segments.map(\.start).min() ?? Date()
+        let to: Date = segments.map(\.end).max() ?? from
+        let bars: [LanePlotBar] = LanePlot.stageBars(segments, start: from, end: to)
+        let ticks: [Double] = LanePlot.hourTicks(start: from, end: to)
+        let rows: [Stage] = [.awake, .rem, .light, .deep]
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows, id: \.self) { (s: Stage) in
+                    Text(s.label).font(.caption2).foregroundStyle(.secondary)
+                        .frame(maxHeight: .infinity)
+                }
+                Color.clear.frame(height: 16)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 2) {
+                Canvas { (ctx: inout GraphicsContext, size: CGSize) in
+                    LaneDraw.grid(ctx, ticks: ticks, size: size)
+                    LaneDraw.stages(ctx, bars: bars, size: size)
+                }
+                LaneHourLabels(start: from, end: to)
+            }
         }
     }
 }
@@ -269,6 +352,7 @@ struct AwakeningRow: View {
 
 struct NightBodyCard: View {
     let report: LastNightReport
+    var onlyUnusual = false
 
     var body: some View {
         let _ = PerfProbe.render("NightBodyCard")
@@ -279,15 +363,22 @@ struct NightBodyCard: View {
         let nadir = NightGrammar.display("Lowest heart rate", hr?.nadir, unit: "bpm", key: "hr_nadir")
         let variability = NightGrammar.display("HRV", hrv?.rmssdNight, unit: "ms", key: "hrv")
         let breathing = NightGrammar.display("Breathing", resp?.rate, unit: "/min", key: "resp_rate")
-        if hr != nil || hrv != nil || resp != nil || o2 != nil {
+        let showNadir: Bool = TileFilter.shows(nadir, key: "hr_nadir", report: report, only: onlyUnusual)
+        let showVariability: Bool = TileFilter.shows(variability, key: "hrv", report: report, only: onlyUnusual)
+        let showBreathing: Bool = TileFilter.shows(breathing, key: "resp", report: report, only: onlyUnusual)
+        let showPlain: Bool = !onlyUnusual
+        let anyTile: Bool = showNadir || showVariability || showBreathing || showPlain
+        if (hr != nil || hrv != nil || resp != nil || o2 != nil) && anyTile {
             Card {
                 SectionLabel(text: "Heart, breathing, oxygen")
                 MetricTileGrid {
-                    MetricTile(display: nadir, sub: Self.nadirLine(hr))
-                    MetricTile(title: "Heart rate dip", value: hr?.dipPct, unit: "%", sub: "night vs evening")
-                    MetricTile(display: variability, sub: Self.deepLine(hrv))
-                    MetricTile(display: breathing, sub: Self.respLine(resp))
-                    if o2 != nil {
+                    if showNadir { MetricTile(display: nadir, sub: Self.nadirLine(hr)) }
+                    if showPlain {
+                        MetricTile(title: "Heart rate dip", value: hr?.dipPct, unit: "%", sub: "night vs evening")
+                    }
+                    if showVariability { MetricTile(display: variability, sub: Self.deepLine(hrv)) }
+                    if showBreathing { MetricTile(display: breathing, sub: Self.respLine(resp)) }
+                    if o2 != nil && showPlain {
                         MetricTile(title: "Lowest SpO₂", value: o2?.min, unit: "%", sub: "Watch spot readings")
                         MetricTile(title: "Below 90%", value: o2?.below90Min, unit: "min", sub: "approximate")
                     }
@@ -322,6 +413,7 @@ struct NightBodyCard: View {
 
 struct NightBedCard: View {
     let report: LastNightReport
+    var onlyUnusual = false
 
     var body: some View {
         let _ = PerfProbe.render("NightBedCard")
@@ -330,14 +422,22 @@ struct NightBedCard: View {
         let bed = NightGrammar.display("Bed", t?.bedMeanF, unit: "°F", key: "bed_temp_f")
         let room = NightGrammar.display("Room", t?.roomMeanF, unit: "°F", key: "room_temp_f")
         let band: Double? = t?.inBandFrac.map { (f: Double) -> Double in f <= 1 ? f * 100 : f }
-        if t != nil || !actions.isEmpty {
+        let showBed: Bool = TileFilter.shows(bed, key: "bed_temp", report: report, only: onlyUnusual)
+        let showRoom: Bool = TileFilter.shows(room, key: "room_temp", report: report, only: onlyUnusual)
+        let showPlain: Bool = !onlyUnusual
+        let anyTile: Bool = showBed || showRoom || showPlain
+        if (t != nil || !actions.isEmpty) && (anyTile || !actions.isEmpty) {
             Card {
                 SectionLabel(text: "Bed and room")
-                MetricTileGrid {
-                    MetricTile(display: bed, sub: bed.range == nil ? "average" : nil)
-                    MetricTile(display: room, sub: room.range == nil ? "average" : nil)
-                    MetricTile(title: "In your comfort band", value: band, unit: "%",
-                               sub: Self.changesLine(t))
+                if anyTile {
+                    MetricTileGrid {
+                        if showBed { MetricTile(display: bed, sub: bed.range == nil ? "average" : nil) }
+                        if showRoom { MetricTile(display: room, sub: room.range == nil ? "average" : nil) }
+                        if showPlain {
+                            MetricTile(title: "In your comfort band", value: band, unit: "%",
+                                       sub: Self.changesLine(t))
+                        }
+                    }
                 }
                 ForEach(actions.indices, id: \.self) { (i: Int) in
                     Label(actions[i], systemImage: "bed.double")

@@ -135,6 +135,35 @@ def test_apply_nudge_temp_falls_back_to_last_target_then_default():
     assert s2.manual_target_f == cs.NUDGE_FALLBACK_F
 
 
+def test_apply_nudge_temp_counts_from_where_the_apps_dial_started():
+    # the app's dial showed -40 (72 F) while a stale manual target was 64 F: two taps (+4 F)
+    # must land on 76 F, what the person saw plus their taps, not 68 F
+    s = _FakeState()
+    s.manual_target_f = 64.0
+    s.last_target_f = 69.0
+    target = cs.apply_nudge_temp(s, {"delta_f": 4.0, "from_f": 72.0})
+    assert target == 76.0 and s.manual_target_f == 76.0
+    assert s.mode == "manual" and s.power_on is True
+
+
+@pytest.mark.parametrize("bad", [None, "x", float("nan"), float("inf"), 40.0, 200.0, True])
+def test_a_missing_or_impossible_from_f_keeps_the_old_base(bad):
+    s = _FakeState()
+    s.manual_target_f = 64.0
+    p = {"delta_f": 2.0}
+    if bad is not None:
+        p["from_f"] = bad
+    cs.apply_nudge_temp(s, p)
+    assert s.manual_target_f == 66.0
+
+
+def test_from_f_at_the_top_of_the_dial_is_clamped():
+    assert cs.nudge_from_f({"from_f": 111.0}) == cs.TEMP_MAX_F
+    s = _FakeState()
+    cs.apply_nudge_temp(s, {"delta_f": 5.0, "from_f": 111.0})
+    assert s.manual_target_f == cs.TEMP_MAX_F
+
+
 def test_apply_nudge_temp_still_clamped():
     s = _FakeState()
     s.manual_target_f = 109.0

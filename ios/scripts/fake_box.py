@@ -13,7 +13,9 @@ throwaway database. The UI tests press a button in the app, then ask this box wh
   POST /__test__/report             the tests' result rows -> <dir>/results.jsonl
   GET  /__test__/health             ok once the API and the daemon both run
 
-Usage:  fake_box.py up --dir /tmp/fakebox [--port 8000]     (API + daemon, until killed)
+Usage:  fake_box.py up --dir /tmp/fakebox [--port 8000] [--history 60]
+                                                         (API + daemon, until killed; --history
+                                                         seeds synthetic nights for the Data tab)
         fake_box.py selftest --dir /tmp/fakebox              (every app endpoint, end to end)
 """
 import argparse
@@ -61,6 +63,14 @@ def run_daemon(dirpath: str) -> None:
 
         def now(self) -> datetime:
             return datetime.now()
+
+        async def fetch_night_summary(self, date: str):
+            # Like the real Pod's adapter: no summary of its own. The script's summary carries
+            # the script's own start (2026-06-23 23:00), and "I'm awake" filed it as last
+            # night's bedtime and wake time: the night's timeline then covered June and came
+            # back with nothing in it (BoxDataFlowTests, 2026-12-17).
+            from sleepctl.models import NightSummary
+            return NightSummary(date=date)
 
         def read_frame(self):
             # the scripted night never runs out: an exhausted script reports an empty bed,
@@ -372,7 +382,7 @@ def _send(method: str, url: str, body=None, timeout: float = 10.0):
         return e.code, e.read().decode(errors="replace")[:300]
 
 
-def up(dirpath: str, port: int, wait: bool = True) -> list:
+def up(dirpath: str, port: int, wait: bool = True, history: int = 0) -> list:
     os.makedirs(dirpath, exist_ok=True)
     me = os.path.abspath(__file__)
     logs = [open(os.path.join(dirpath, n), "w") for n in ("api.log", "daemon.log")]
@@ -387,6 +397,12 @@ def up(dirpath: str, port: int, wait: bool = True) -> list:
             if api.poll() is not None:
                 raise SystemExit(f"API exited: see {dirpath}/api.log")
             time.sleep(1)
+    if history:
+        # a synthetic history (ios/scripts/seed_history.py), so the Data tab has every section
+        import seed_history
+        print("seeded " + json.dumps(seed_history.seed(os.path.join(dirpath, "box.db"), history)),
+              flush=True)
+
     def start_daemon():
         return subprocess.Popen([sys.executable, "-u", me, "_daemon", "--dir", dirpath],
                                 stdout=logs[1], stderr=subprocess.STDOUT, cwd=ROOT)
@@ -525,13 +541,15 @@ def main() -> None:
     ap.add_argument("cmd", choices=["up", "selftest", "_api", "_daemon"])
     ap.add_argument("--dir", default="/tmp/fakebox")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--history", type=int, default=0,
+                    help="up: seed this many synthetic nights first (0: an empty box)")
     a = ap.parse_args()
     if a.cmd == "_api":
         run_api(a.dir, a.port)
     elif a.cmd == "_daemon":
         run_daemon(a.dir)
     elif a.cmd == "up":
-        up(a.dir, a.port)
+        up(a.dir, a.port, history=a.history)
     else:
         sys.exit(selftest(a.dir, a.port))
 

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 
 /// Settings shared by the app, its widget and (via WatchConnectivity) the Watch.
 ///
@@ -115,6 +117,7 @@ public final class Store: @unchecked Sendable {
 
     // MARK: keychain
 
+    #if canImport(Security)
     private func baseQuery() -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: keychainService,
@@ -147,4 +150,12 @@ public final class Store: @unchecked Sendable {
     private func keychainDelete() {
         SecItemDelete(baseQuery() as CFDictionary)
     }
+    #else
+    // Linux (the API contract check, ios/scripts/contract_check.sh): no Keychain, so the token
+    // only lives in memory. Never used by the app.
+    nonisolated(unsafe) private static var memoryToken: String?
+    private func keychainRead() -> String? { Self.memoryToken }
+    private func keychainWrite(_ value: String) { Self.memoryToken = value }
+    private func keychainDelete() { Self.memoryToken = nil }
+    #endif
 }

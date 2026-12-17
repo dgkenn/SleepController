@@ -134,9 +134,15 @@ def why(conn, night_date: str, tonight_plan: Optional[dict] = None,
 
 # ------------------------------------------------------------------ readiness
 def _health_rows(conn, metric: str, lo: datetime, hi: datetime) -> List[Tuple[datetime, float]]:
+    # Only the rows near the window. This used to read every row of the metric ever stored and
+    # parse each timestamp, on every call (twice per heart-rate dip): with months of Health
+    # data that is most of the time the Data tab's reads took. Two days either side covers any
+    # offset the phone stamped and this computer's own; the exact test is below, as before.
     try:
-        rows = conn.execute("SELECT ts, value FROM apple_health WHERE metric = ?",
-                            (metric,)).fetchall()
+        a = (lo - timedelta(days=2)).strftime("%Y-%m-%d")
+        b = (hi + timedelta(days=3)).strftime("%Y-%m-%d")
+        rows = conn.execute("SELECT ts, value FROM apple_health WHERE metric = ? "
+                            "AND ts >= ? AND ts < ?", (metric, a, b)).fetchall()
     except Exception:
         return []
     out = []

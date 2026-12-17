@@ -255,11 +255,27 @@ class CrawlTestCase: XCTestCase {
     func tapChip(_ key: String, bar: String) -> Bool {
         let chip = app.buttons[key]
         guard chip.waitForExistence(timeout: 15) else { return false }
+        #if !os(iOS)
         let strip = app.scrollViews[bar]
         for _ in 0..<5 where !chip.isHittable {
             if strip.exists { strip.swipeLeft() } else { break }
             Thread.sleep(forTimeInterval: 0.4)
         }
+        #endif
+        #if os(iOS)
+        // `swipeLeft()` on the strip did not move it (five swipes, "Biomarkers" still off the
+        // right edge, 2026-12-17): drag along the row of chips itself, as a finger would.
+        let y: CGFloat = chip.frame.midY
+        let w: CGFloat = app.frame.width
+        for _ in 0..<5 where !chip.isHittable && y > 0 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: w * 0.85, dy: y))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: w * 0.25, dy: y))
+            from.press(forDuration: 0.05, thenDragTo: to)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        #endif
         guard chip.isHittable else { return false }
         chip.tap()
         return true
@@ -291,11 +307,38 @@ class CrawlTestCase: XCTestCase {
     /// after a launch: tapping a place taken from a snapshot while the screen is still filling
     /// in hit a neighbour (15 tests "didn't open" their screen, 2026-12-16).
     @discardableResult
-    func tapScrolling(_ key: String) -> Bool {
+    func tapScrolling(_ key: String, opened: (() -> Bool)? = nil) -> Bool {
         waitQuiet()
-        guard let f = scrollTo(key) else { return false }
-        tap(settled(f))
+        guard scrollTo(key) != nil else { return false }
+        // The scroll brought new cards on screen and they fill in as their reads arrive: with
+        // weeks of history the Today tab kept growing for seconds, and the row moved a row
+        // down between the look and the tap ("Your experiments" opened Travel, 2026-12-17).
+        // With `opened`, a tap that changed nothing is tried again from a fresh look: the
+        // Today tab's "Apple Health sync" row stayed unopened after two launches
+        // (2026-12-17), a tap taken by the list as the end of its scroll.
+        for attempt in 0..<3 {
+            waitQuiet(1.5, timeout: 12)
+            guard let f = scrollTo(key) else { return attempt > 0 }
+            tapNow(settled(f))
+            guard let opened else { return true }
+            if waitUntil(4, opened) { return true }
+        }
         return true
+    }
+
+    /// Taps a button at its place, looked up afresh just before the tap. False if it is no
+    /// longer on screen (the screen refreshed and another button took its place). Not
+    /// `XCUIElement.tap()`: that left "system.advanced" unopened twice (2026-12-17).
+    @discardableResult
+    func tapNow(_ f: Found) -> Bool {
+        #if os(iOS)
+        guard let now = found().first(where: { $0.key == f.key && $0.type == f.type }) else { return false }
+        tap(now)
+        return true
+        #else
+        tap(f)
+        return true
+        #endif
     }
 
     // MARK: results
@@ -377,7 +420,11 @@ class CrawlTestCase: XCTestCase {
                     if miss.hasPrefix("no ") { notes.append(describeScreen()) }
                 }
             }
-            if let o = i.opens, !waitUntil(6, { exists(o) }) { ok = false; notes.append("did not open \(o)") }
+            if let o = i.opens, !waitUntil(6, { exists(o) }) {
+                ok = false
+                notes.append("did not open \(o)")
+                notes.append(describeScreen())
+            }
             if i.leavesApp && app.state == .runningForeground { notes.append("stayed in the app") }
         }
         let reqs = box.requests(since: req0)
@@ -415,7 +462,17 @@ class CrawlTestCase: XCTestCase {
         let f = settled(seen)
         let intent = Catalog.intent(f.key, in: table)
         let req0 = box.requestMark, cmd0 = box.commandMark
-        tap(f)
+        if intent?.opens != nil {
+            // The Bed tab's main button changes as the morning's reads arrive (check-in, then
+            // last night, then today's plan). A tap at the old button's place pressed its
+            // replacement: "hero.lastNight did not open screen.nightDetail" (2026-12-17).
+            if !tapNow(f) {
+                record(screen, f.key, intent, "SKIP", "gone before it could be pressed (the screen refreshed)")
+                return true
+            }
+        } else {
+            tap(f)
+        }
         #if os(iOS)
         if intent?.dialog == true {
             let sheet = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
@@ -561,8 +618,15 @@ class CrawlTestCase: XCTestCase {
             if waitUntil(5, here) {
                 record(screen, "(screen)", nil, "FAIL", "a system alert covered the screen at launch")
             } else {
-                record(screen, "(screen)", nil, "FAIL", "the screen didn't open; " + describeScreen())
-                return
+                // once more from the start: a tap that landed on a neighbour is the test's
+                // miss, not the app's. A screen that still does not open is a failure.
+                let first = describeScreen()
+                open()
+                if !waitUntil(20, here) {
+                    record(screen, "(screen)", nil, "FAIL", "the screen didn't open; " + describeScreen())
+                    return
+                }
+                record(screen, "(opened on the second try)", nil, "SKIP", "first try: " + first)
             }
         }
         var done = Set<String>()
@@ -592,7 +656,16 @@ class CrawlTestCase: XCTestCase {
                     break
                 }
             }
-            let all = found()
+            let seen = found()
+            // The alarm editor's "Smart window" picker shows its value as a button, and that
+            // value can be "Auto": the same name as the Control sheet's Auto mode. It was
+            // pressed as the mode and failed ("no POST /tonight/mode", 2026-12-17). It is left
+            // out of `all`: skipping it only while sorting the buttons was not enough, because
+            // the choice of the next button to press reads `all` too. The picker itself is
+            // pressed as "Smart window".
+            let inAlarmEditor: Bool = seen.contains { $0.key.hasPrefix("Smart window") }
+                || app.navigationBars["Alarm"].exists
+            let all: [Found] = inAlarmEditor ? seen.filter { $0.key != "Auto" } : seen
             for f in all where !done.contains(f.key) {
                 let i = Catalog.intent(f.key, in: table)
                 if let why = denied(f) {

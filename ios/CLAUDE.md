@@ -42,13 +42,46 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - Read the result without a Mac: `curl -s https://api.github.com/repos/dgkenn/SleepController/commits/<sha>/check-runs`
   then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
   annotation, `%0A`-separated). Fix until the `build` job (app build + unit tests, one Mac) is green.
+- **API contract check (Linux, minutes, no Mac):** `bash ios/scripts/contract_check.sh`
+  (CI: `api-contract.yml`, on any change to `ios/Shared`, `dashboard/api` or `sleepctl`). It builds
+  `ios/Shared` with a Linux Swift toolchain plus `ios/ContractCheck/main.swift`, starts the real
+  API on 60 synthetic nights (`fake_box.py up --history 60`, `scripts/seed_history.py`) and has
+  the app's own `APIClient` read and decode every screen's endpoint. Run it before any Mac when
+  a model or an endpoint changes. Keep `ios/Shared` Foundation-only: `Security` and
+  `FoundationNetworking` sit behind `#if canImport`. A new read in `ios/Shared` goes into
+  `ContractCheck/main.swift` too.
+- The iPhone UI lane's box is seeded with the same 60 nights (`FAKEBOX_HISTORY`), and
+  `PhoneFlowTests/testDataTabEverySectionLoads` fails on any section showing an error banner
+  (`error.banner`) or "Collecting data" (`data.collecting`), or a rows section without rows.
 - Before any Mac, the `names` job (Linux, seconds) runs `python3 ios/scripts/dup_types.py`: one
   top-level type name declared in two files of a target fails it (a merge broke the build this
   way). Run it locally before pushing a merge; rename a private helper rather than share a name.
 - A dropped Mac job is re-run by `ci-retry.yml`; `build` moves to the Intel Macs on attempt 2.
+  UI lanes stay on arm (on Intel the simulator lost the runner): never re-run them by hand
+  during the retry's back-off.
+- **Release gate (2026-12-17): `build` (app + unit tests) and the `glitch` + `watch` UI lanes
+  green → merge to the deploy branch (no night in session) → TestFlight.** The full iPhone
+  crawl (~55 min) runs alongside and does not block a release; its failures are fixed next.
+- **Iterate fast, never on the full lane:** a manual run of `iOS app` with input `only`
+  (`Class/test,Class/test`) runs just those iPhone tests (~15 min, all lanes' builds too):
+  `gh api -X POST repos/dgkenn/SleepController/actions/workflows/ios.yml/dispatches -f ref=BRANCH -f 'inputs[only]=PhoneScreensTests/testBedControl'`.
+  Every UI lane uploads `uitest-<shard>-<attempt>` (the full `uitest.log`: each tap and what
+  XCTest found): download it via `gh api .../actions/artifacts/<id>/zip` before guessing.
+- UI test harness rules learned the hard way: scroll with `scrollUp()` (margin drag), never
+  `app.swipeUp()` (mid-screen lands on the dial / a timeline, whose drag gestures eat it); tap
+  a found button only after `settled()`; a longer `executionTimeAllowance` goes in
+  `CrawlTestCase.longTests` (XCTest reads it before the test body); tests share one simulated
+  bed, so a test must not assume the state the previous one left (dial ends, holds).
+- Known open issue: `PhoneFlowTests/testDialTaps` "the line ends on Bed applied ✓" fails in the
+  full iPhone lane (line stays "Sent", dial -0.8) but passes alone: state left by an earlier
+  flow test. Investigate with `only` + the uploaded log.
+- Merge parallel branches only after each had a build and a targeted UI run; run
+  `python3 ios/scripts/dup_types.py` locally on the merge before pushing.
+- Free Mac capacity beyond GitHub's (not set up): Xcode Cloud (25 h/month with the paid
+  program) or paid M4 runners (WarpBuild / Depot, ~$0.08/min, a `runs-on` label change).
 - The artifact `SleepCtl-ipa` is what the owner installs with Sideloadly.
-- "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity: retry by
-  pushing an ios/ change (an empty commit does not pass the `paths: ios/**` filter).
+- "The job was not acquired by Runner" = GitHub's macOS runners were out of capacity:
+  `ci-retry.yml` re-runs it by itself (see above); don't push a commit to retry.
 - UI lanes (`[ui]`): permission sheets (notifications, Health, microphone) cover the app and swallow
   every tap in the simulator — never request permissions automatically when `Store.testBox` is set.
   The Watch lane's request failures were measured on the pre-2026-12-15 Watch app too (baseline).
@@ -150,7 +183,7 @@ ios/
   App/                        the iPhone app
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions (`run(name, confirm:)` marks each one sending / sent / applied / failed); the dial's batch and its state line; the selected tab; the hero + insight feed (cached for the next launch, 404 = hidden); night-mode return
-    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh; also a night's report + timeline by date (last 6 opened), your usual ranges, trend sparklines, the System read, the nights history
+    DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh; also a night's report + timeline by date (last 6 opened), your usual ranges, trend sparklines, the System read, the nights history; also the summary, the rhythm profiles with their chart geometry, and the biomarker buckets (all worked out off the main actor)
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account); registers every notification category (the check-ins' too) and routes their buttons
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)
@@ -190,18 +223,20 @@ ios/
     HomePresence.swift        geofence around home -> POST /presence (home/away only)
     RoomSensors.swift         HomeKit bedroom temperature/humidity -> POST /room/climate (TestFlight build)
     WorkRoomAir.swift         HomeKit work room -> POST /room/climate with room "work"; "open a window" notification from the box's reply
-    Views/DataCenterView.swift  Data tab (was Sleep): section chips Last night · Today · Trends · Biomarkers · What moves you · Records; top left System, top right Advanced (web dashboard)
+    Views/DataCenterView.swift  Data tab (was Sleep): section chips Summary · Last night · Rhythms · Trends · Biomarkers · What moves you (opens on Summary); top left System, top right Advanced (web dashboard)
     Views/MetricViews.swift   ONE VISUAL GRAMMAR, for every tab: MetricRow, MetricTile (+ MetricTileGrid), Sparkline; initialisers take plain values; colour only outside your range; wraps at large text; one VoiceOver element each
     Views/NightTimelineView.swift  the aligned night timeline: stages / heart rate / bed + set-to + comfort band / room / movement on one axis, marker strip, scrub (drag, tap or slider) with a readout of every value at that minute, marker list; lanes are Equatable (scrubbing redraws no chart)
     Views/SystemView.swift    Data > System: health verdict + checks, the Pod, controller + sensors, what has been learned, alerts, Nights (history -> a night's timeline), Advanced (web); `SystemView()` works in any NavigationStack
-    Views/DataCenterComponents.swift  Data tab pieces: range bar, banded chart (your range shaded), status tag, effect bar, "collecting data", loose cards
-    Views/DataLastNightSection.swift  Last night: NightReportContent (shared with NightDetailView): summary tiles against your ranges, the aligned timeline, awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
+    Views/DataCenterComponents.swift  Data tab pieces: range bar, banded chart (your range shaded), status tag, effect bar, DCLoadNote (loading / error / the summary's reason), DCWaitingCard(why:when:) and "collecting data" (both `data.collecting`), DCFreshnessLine (`data.freshness`), loose cards
+    Views/DataLastNightSection.swift  Last night: the verdict sentence + "Show all" (`data.lastNight.showAll`; only tiles that differ from your usual until pressed), NightReportContent (shared with NightDetailView): summary tiles against your ranges, the aligned timeline, awakenings + causes, heart/HRV/breathing/SpO2, bed + room, coverage, notes; sleep window + recent nights
     Views/NightDetailView.swift  any night (nights list, Records, System > Nights, Home): the same content as Last night, by date; SleepWindowCard (CBT-I sleep window coach)
-    Views/DataTodaySection.swift  Today: readiness, plan, energy, movement, daylight, caffeine, last meal, stress, air (loosely typed cards)
-    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure as a MetricRow with its sparkline -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts
-    Views/DataBiomarkersSection.swift  Biomarkers by group (Heart, Heart & breathing, Rhythm, Daytime), each a MetricRow; MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
+    Views/DataSummarySection.swift  Summary (GET /datacenter/summary; the default section): verdict, notable items (`data.summary.notable.<n>`, each opens its section), "everything else is in range", what is waiting and why (`data.summary.waiting`), source freshness
+    Views/DataPatternsSection.swift  Trends > Patterns (each card loads on its own, drawn with a Canvas): the deviation grid (`data.patterns.grid`, rows `data.patterns.grid.row.<key>` open the measure), nights stacked on one clock (`data.patterns.nights`), this week against the last four (`data.patterns.weeks`); event marks under trend charts; the finding dot plot (`screen.driverDots`, opened by `data.driver.<n>`)
+    Views/DataRhythmsSection.swift  Rhythms (GET /datacenter/profiles?days=): signal chips (`data.rhythm.<key>`), 14/30/90 days (`data.rhythms.days.<d>`), the usual band + median + latest line + flagged hours drawn with a Canvas (`data.rhythm.chart`), the summary sentence
+    Views/DataTrendsSection.swift  Trends (30 d / 90 d / 1 y): each measure as a MetricRow with its sparkline -> MetricDetailView; week over week, weekly review, month, fitness, nightly charts; Records at the bottom
+    Views/DataBiomarkersSection.swift  Biomarkers in buckets (outside your range: MetricRows; in range: compact rows; still waiting: folded, `data.biomarkers.waiting`, each with its reason); MetricDetailView: 90 days, what it is, why it matters (citations, unverified marked), baseline, what moves it
     Views/DataDriversSection.swift  What moves you: findings with effect + 95% CI + n, still-collecting progress; disruptors + mood & alcohol
-    Views/DataRecordsSection.swift  Records: usual ranges (MetricRow, range only), best / hardest nights (open the night), streaks
+    Views/DataRecordsSection.swift  Records (the bottom of Trends): usual ranges (MetricRow, range only), best / hardest nights (open the night), streaks
     Views/ReportsView.swift   the old Sleep tab's cards, now inside Data: RecentNightsCharts, NightsListCard, WeeklyReviewCard, DisruptorsCard, TrendTiles (MetricTiles), NightRow
     Views/MonthlyReportView.swift  Data > Trends: the month in health (30-day trends, one focus, start its experiment)
     Views/DayCoachViews.swift Today tab: nap coach (one-tap 20-min bed nap), warm-shower window, work-room air
