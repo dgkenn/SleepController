@@ -146,6 +146,10 @@ class SleepController:
         #: Trust gate for acting on stage labels (set nightly by the daemon from the morning
         #: Apple / Eight Sleep comparison; see wearable_consensus.staging_trust).
         self.labels_trusted = False
+        #: The Pod's lagged stage no longer overrides the live estimator (set nightly by the
+        #: daemon from the measured head-to-head; learning.live_sources.pod_policy).
+        self.pod_label_demoted = False
+        self.pod_label_reason = None
         #: Set by the daemon while it is NOT writing the controller's levels to the bed (manual
         #: mode, pause, dry run): maneuvers are still judged but logged as not applied.
         self.actuation_suspended = False
@@ -766,6 +770,7 @@ class SleepController:
             "transitions": prof.get("in_use", "population"),
             "transitions_nights": prof.get("n_nights", 0),
             "steer_gate": self.last_steer_gate,
+            "pod_label_demoted": bool(getattr(self, "pod_label_demoted", False)),
             "deepen_scale": round(float(getattr(self.thermal, "deepen_scale", 1.0)), 3),
         }
 
@@ -1419,6 +1424,20 @@ class SleepController:
         # so on the first in-bed tick the machine is still IDLE. Together they block only the
         # daytime case -- IDLE with no positive presence -- and the machine leaves IDLE purely on
         # `presence is True`, never on stage, so onset detection is untouched either way.
+        # THE POD'S LABEL IS LATE. What arrives as the Pod's stage is the newest run of a
+        # hypnogram Eight Sleep is still writing, 30-40 min behind. Once the live estimator
+        # has beaten that label head to head on this sleeper's own nights (the daemon sets
+        # ``pod_label_demoted`` from learning.live_sources), it no longer wins the tick: the
+        # estimator answers, fused with the Pod's history through the nowcast, which weighs
+        # it by its age. If the estimator has nothing this tick, the Pod's label is kept.
+        pod_held = None
+        if (getattr(self, "pod_label_demoted", False)
+                and getattr(cfg.tunables, "pod_label_learned_order", True)
+                and cfg.tunables.estimate_stage_from_vitals
+                and frame.stage is not SleepStage.UNKNOWN
+                and not getattr(frame, "stage_source", None)):
+            pod_held = (frame.stage, frame.stage_confidence)
+            frame.stage, frame.stage_confidence = SleepStage.UNKNOWN, None
         if (cfg.tunables.estimate_stage_from_vitals
                 and frame.stage is SleepStage.UNKNOWN
                 and frame.presence is not False
@@ -1503,6 +1522,9 @@ class SleepController:
                         self.bed_exit_detector.observe_sleeping(frame.heart_rate)
                 except Exception:
                     pass
+
+        if pod_held is not None and not self._stage_estimated:
+            frame.stage, frame.stage_confidence = pod_held
 
         arousal = None
         wake_detected = False

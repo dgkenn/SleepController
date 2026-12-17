@@ -2,8 +2,15 @@
 
 The stage the controller uses each 30-s tick (`controller.decide` → `estimate_sleep_stage`):
 
-1. **The Pod's own stage** (Eight Sleep), when its heart-rate sample is fresh. It agrees with
-   Apple's staging far better than ours (κ ≈ 0.85), so it wins when it is there.
+1. **The Pod's own stage** (Eight Sleep), when its heart-rate sample is fresh. Its FINAL
+   hypnogram agrees with Apple's far better than ours (κ ≈ 0.85), but what arrives in the night
+   is the newest run of a hypnogram still being written, 30-40 min behind. So it leads only
+   until the live estimator has beaten that late label on this sleeper's own nights
+   (`learning/live_sources.py`: five nights head to head on the same epochs, +0.05 κ, half the
+   nights won; `pod_label_learned_order`). After that the estimator below answers, fused with
+   the Pod's history through the nowcast (`controller/stage_prior.py`), and the Pod's label is
+   used only when the estimator has nothing. The gate re-reads every morning and can hand the
+   lead back.
 2. Otherwise **OpenVitals** on the night's heart rate (`frame.hr_night`, every source in
    `sensor_samples`: the Watch, a strap, the phone), blended with **SleepECG** on beat
    intervals when the beats cover the night (a strap; the Watch's wrist windows are too sparse).
@@ -20,6 +27,19 @@ The stage the controller uses each 30-s tick (`controller.decide` → `estimate_
 Every night the box compares its stage with Apple, AutoSleep, Eight Sleep and OpenVitals
 (`learning.wearable_consensus`), refits the live stager's tuning, and keeps it only when it
 helps on held-out nights.
+
+The same morning pass scores every live source on its own (`learning/live_sources.py`, in the
+health snapshot as `staging_consensus.live_sources`): 4-class, awake-vs-asleep and deep-vs-not
+κ per source, the final label split by the source that supplied it, and the Pod's late label
+both against "now" and against the time it was measured (late-but-right scores high on the
+second only).
+
+## Found 2026-12-16 (audit: "is the stager steering and learning?")
+
+| Finding | State |
+|---|---|
+| The live label agreed with Apple at κ ≈ 0.25-0.30 and called 0-44 min of deep a night; the trust gate for stage-driven steering failed 7 of 7 nights | open: the Pod's late label supplied ~85% of ticks and nothing measured it. Now measured nightly and demoted on evidence (above); the personal stager needs 8 logged nights |
+| The deepen policy read "DISABLED: raised your awakening rate" from 26 actuated events whose delivery could not be checked, while all 50 checkable ones had not moved the bed | fixed: unverifiable events are left out of both arms (`learning/deepening.py`) |
 
 ## Fixed 2026-12-15 (the Watch was being dropped)
 

@@ -876,6 +876,13 @@ def run(repo, **kw) -> dict:
         out["personal"] = train_personal(repo.conn)
     except Exception as exc:
         out["personal"] = {"error": repr(exc)[:200]}
+    # Which live source is right for this sleeper: every logged source, the Pod's late label
+    # and the final label by supplier, each against this consensus (learning.live_sources).
+    try:
+        from sleepctl.learning.live_sources import run as score_live_sources
+        out["live_sources"] = score_live_sources(repo.conn)
+    except Exception as exc:
+        out["live_sources"] = {"error": repr(exc)[:200]}
     return out
 
 
@@ -937,6 +944,11 @@ def snapshot(conn) -> dict:
     try:
         from sleepctl.ml.personal_stager import status as personal_status
         out["personal_stager"] = personal_status(conn)
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning.live_sources import snapshot as live_sources_snapshot
+        out["live_sources"] = live_sources_snapshot(conn)
     except Exception:
         pass
     try:
