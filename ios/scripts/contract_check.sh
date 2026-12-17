@@ -41,4 +41,6 @@ set -e
 { grep "^FAIL " "$WORK/result.txt" || true; } | while IFS= read -r line; do
   echo "::error title=API contract::${line#FAIL }"
 done
+# the app opening a tab: many reads at once, each inside the app's timeout
+"$PY" ios/scripts/burst_check.py "http://127.0.0.1:$PORT" || rc=1
 exit "$rc"

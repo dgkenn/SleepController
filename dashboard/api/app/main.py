@@ -58,6 +58,9 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
 )
 app.add_middleware(OriginGuard, allowed_origins=_CORS_ORIGINS)
+# one GET computes at a time (app/read_queue.py: a dozen reads at once took 13 s, not 1.8 s)
+from app.read_queue import OneReadAtATime  # noqa: E402
+app.add_middleware(OneReadAtATime)
 
 
 @app.on_event("startup")

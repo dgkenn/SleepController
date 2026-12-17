@@ -660,7 +660,13 @@ class CrawlTestCase: XCTestCase {
                 }
             }
             let all = found()
+            // The alarm editor's "Smart window" picker shows its value as a button, and that
+            // value can be "Auto": the same name as the Control sheet's Auto mode. It was
+            // pressed as the mode and failed ("no POST /tonight/mode", 2026-12-17). The picker
+            // itself is pressed as "Smart window".
+            let inAlarmEditor: Bool = all.contains { $0.key.hasPrefix("Smart window") }
             for f in all where !done.contains(f.key) {
+                if inAlarmEditor && f.key == "Auto" { continue }
                 let i = Catalog.intent(f.key, in: table)
                 if let why = denied(f) {
                     done.insert(f.key)
