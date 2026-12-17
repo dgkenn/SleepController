@@ -656,17 +656,17 @@ class CrawlTestCase: XCTestCase {
                     break
                 }
             }
-            let all = found()
+            let seen = found()
             // The alarm editor's "Smart window" picker shows its value as a button, and that
             // value can be "Auto": the same name as the Control sheet's Auto mode. It was
-            // pressed as the mode and failed ("no POST /tonight/mode", 2026-12-17). The picker
-            // itself is pressed as "Smart window".
-            // Also by the sheet's title: the picker row can sit low in the sheet, outside
-            // `found()`'s visible area, while "Auto" is in it (the guard missed, 2026-12-17).
-            let inAlarmEditor: Bool = all.contains { $0.key.hasPrefix("Smart window") }
+            // pressed as the mode and failed ("no POST /tonight/mode", 2026-12-17). It is left
+            // out of `all`: skipping it only while sorting the buttons was not enough, because
+            // the choice of the next button to press reads `all` too. The picker itself is
+            // pressed as "Smart window".
+            let inAlarmEditor: Bool = seen.contains { $0.key.hasPrefix("Smart window") }
                 || app.navigationBars["Alarm"].exists
+            let all: [Found] = inAlarmEditor ? seen.filter { $0.key != "Auto" } : seen
             for f in all where !done.contains(f.key) {
-                if inAlarmEditor && f.key == "Auto" { continue }
                 let i = Catalog.intent(f.key, in: table)
                 if let why = denied(f) {
                     done.insert(f.key)
