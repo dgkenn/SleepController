@@ -1,0 +1,90 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// The API contract check (ios/scripts/contract_check.sh): the app's own shared code (ios/Shared:
+// the models, the decoders and APIClient), compiled for Linux, reads every screen's endpoint
+// from the REAL box API running on a synthetic history (ios/scripts/fake_box.py --history).
+// A read that fails or does not decode is what the app would show as "unavailable" or an error.
+// Not part of the app (project.yml never lists this folder).
+
+let base = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "http://127.0.0.1:8000"
+let api = APIClient.shared
+api.store.localURL = base
+api.store.remoteURL = ""
+
+nonisolated(unsafe) var failures: [String] = []
+nonisolated(unsafe) var passes = 0
+
+func check<T>(_ name: String, _ body: () async throws -> T) async -> T? {
+    do {
+        let v = try await body()
+        passes += 1
+        print("PASS \(name)")
+        return v
+    } catch {
+        let why = String(describing: error).prefix(400)
+        failures.append("\(name): \(why)")
+        print("FAIL \(name): \(why)")
+        return nil
+    }
+}
+
+_ = await check("GET /status") { try await api.status() }
+_ = await check("GET /coverage") { try await api.coverage() }
+let nights = await check("GET /nights (recent)") { try await api.nights() }
+_ = await check("GET /nights (history)") { try await api.nightHistory() }
+let night = nights?.first?.date.map { String($0.prefix(10)) }
+
+// the Data tab, section by section
+let bm = await check("Data · Biomarkers") { try await api.biomarkers() }
+if let key = bm?.markers?.first?.key {
+    _ = await check("Data · Biomarker detail (\(key))") { try await api.biomarker(key: key) }
+}
+_ = await check("Data · Last night") { try await api.lastNightReport() }
+if let n = night {
+    _ = await check("Data · A past night (\(n))") { try await api.lastNightReport(date: n) }
+    _ = await check("Data · Night samples (\(n))") { try await api.nightSamples(date: n) }
+}
+_ = await check("Data · Night timeline") { try await api.nightTimeline() }
+_ = await check("Data · Today") { try await api.todayReport() }
+for d in [7, 30, 90, 365] {
+    _ = await check("Data · Trends \(d) days") { try await api.trendsReport(days: d) }
+}
+_ = await check("Data · What moves you") { try await api.driversReport() }
+_ = await check("Data · Records") { try await api.recordsReport() }
+_ = await check("Data · System") { try await api.systemReport() }
+
+// Today tab and the reports
+_ = await check("Today · Nap coach") { try await api.napCoach() }
+_ = await check("Today · Shower plan") { try await api.showerPlan() }
+_ = await check("Today · Air") { try await api.dayAir() }
+_ = await check("Today · Caffeine") { try await api.dayCaffeine() }
+_ = await check("Today · Daylight") { try await api.dayLight() }
+_ = await check("Today · Meals") { try await api.dayMeals() }
+_ = await check("Today · Movement") { try await api.dayMovement() }
+_ = await check("Today · Busy day") { try await api.moveDayBusy() }
+_ = await check("Today · Energy forecast") { try await api.energyForecast() }
+_ = await check("Today · Fitness trend") { try await api.fitnessTrend() }
+_ = await check("Reports · Monthly") { try await api.monthlyReport() }
+_ = await check("Reports · Weekly review") { try await api.weeklyReview() }
+_ = await check("Reports · Disruptors") { try await api.disruptors() }
+_ = await check("Reports · Alcohol") { try await api.alcoholInsight() }
+_ = await check("Reports · Mood") { try await api.moodInsight() }
+_ = await check("Sleep window") { try await api.sleepWindow() }
+_ = await check("Body clock") { try await api.bodyClock() }
+_ = await check("Shift plan (active)") { try await api.activeShiftPlan() }
+_ = await check("Check-in status") { try await api.checkinStatus() }
+_ = await check("Evening check-in status") { try await api.eveningCheckinStatus() }
+_ = await check("Alerts") { try await api.activeAlerts() }
+_ = await check("Nudges") { try await api.nudges() }
+_ = await check("Notification prefs") { try await api.notificationPrefs() }
+_ = await check("Experiments · templates") { try await api.experimentTemplates() }
+_ = await check("Experiments · list") { try await api.experiments() }
+_ = await check("Watch · today") { try await api.watchToday() }
+
+print("")
+print("\(passes) passed, \(failures.count) failed")
+for f in failures { print("  - " + f) }
+exit(failures.isEmpty ? 0 : 1)

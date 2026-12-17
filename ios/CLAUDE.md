@@ -42,6 +42,17 @@ a widget and a Watch app. Research and rationale: `docs/ios/BEST_PRACTICES.md`. 
 - Read the result without a Mac: `curl -s https://api.github.com/repos/dgkenn/SleepController/commits/<sha>/check-runs`
   then `.../check-runs/<id>/annotations` — compile errors arrive as annotations (12 per
   annotation, `%0A`-separated). Fix until the `build` job (app build + unit tests, one Mac) is green.
+- **API contract check (Linux, minutes, no Mac):** `bash ios/scripts/contract_check.sh`
+  (CI: `api-contract.yml`, on any change to `ios/Shared`, `dashboard/api` or `sleepctl`). It builds
+  `ios/Shared` with a Linux Swift toolchain plus `ios/ContractCheck/main.swift`, starts the real
+  API on 60 synthetic nights (`fake_box.py up --history 60`, `scripts/seed_history.py`) and has
+  the app's own `APIClient` read and decode every screen's endpoint. Run it before any Mac when
+  a model or an endpoint changes. Keep `ios/Shared` Foundation-only: `Security` and
+  `FoundationNetworking` sit behind `#if canImport`. A new read in `ios/Shared` goes into
+  `ContractCheck/main.swift` too.
+- The iPhone UI lane's box is seeded with the same 60 nights (`FAKEBOX_HISTORY`), and
+  `PhoneFlowTests/testDataTabEverySectionLoads` fails on any section showing an error banner
+  (`error.banner`) or "Collecting data" (`data.collecting`), or a rows section without rows.
 - Before any Mac, the `names` job (Linux, seconds) runs `python3 ios/scripts/dup_types.py`: one
   top-level type name declared in two files of a target fails it (a merge broke the build this
   way). Run it locally before pushing a merge; rename a private helper rather than share a name.

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking   // Linux only (the API contract check)
+#endif
 
 public enum APIError: LocalizedError {
     case notLoggedIn
@@ -30,7 +33,9 @@ public final class APIClient: @unchecked Sendable {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.timeoutIntervalForResource = 20
+        #if !os(Linux)
         cfg.waitsForConnectivity = false
+        #endif
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: cfg)
     }

@@ -268,6 +268,56 @@ final class PhoneFlowTests: CrawlTestCase {
         box.requests(since: since).filter { $0.path == "/tonight/temp/nudge" }
     }
 
+    /// The Data tab on a box with weeks of history (the iPhone lane seeds 60 synthetic nights:
+    /// ios/scripts/seed_history.py): every section loads with no error banner and no
+    /// "Collecting data", and the sections built from rows show rows. What the owner saw as
+    /// "everything unavailable" fails here.
+    func testDataTabEverySectionLoads() {
+        let flow = "Flow · Data tab with history"
+        launch()
+        tab("Data")
+        let sections: [(chip: String, rows: String?)] = [
+            ("lastNight", "night.row."), ("today", nil), ("trends", "data.trend."),
+            ("biomarkers", "data.biomarker."), ("drivers", nil), ("records", "data.record.")]
+        for (chip, rows) in sections {
+            let name = "data.section." + chip
+            if chip != "lastNight" {
+                _ = tapChip("data.tab." + chip, bar: "data.chips")
+            }
+            guard waitUntil(20, { self.exists(name) }) else {
+                step(flow, "\(chip): the section opens", false, describeScreen())
+                continue
+            }
+            let errors = app.descendants(matching: .any).matching(identifier: "error.banner")
+            let collecting = app.descendants(matching: .any).matching(identifier: "data.collecting")
+            // loaded: a row shows, or (sections without rows) the spinner has gone
+            _ = waitUntil(25) {
+                if errors.count > 0 || collecting.count > 0 { return true }
+                if let r = rows { return self.found().contains { $0.key.hasPrefix(r) } }
+                return self.app.activityIndicators.count == 0
+            }
+            Thread.sleep(forTimeInterval: 1.0)
+            let why = errors.count > 0 ? errors.firstMatch.label : ""
+            step(flow, "\(chip): no error", errors.count == 0, why)
+            step(flow, "\(chip): not \"Collecting data\"", collecting.count == 0,
+                 collecting.count > 0 ? collecting.firstMatch.label : "")
+            if let r = rows {
+                var seen = found().contains { $0.key.hasPrefix(r) }
+                var n = 0
+                while !seen && n < 5 {
+                    scrollUp(); Thread.sleep(forTimeInterval: 0.4)
+                    seen = found().contains { $0.key.hasPrefix(r) }
+                    n += 1
+                }
+                step(flow, "\(chip): shows its rows", seen, seen ? "" : describeScreen())
+            }
+            // back to the chips at the top for the next section
+            for _ in 0..<6 where !app.descendants(matching: .any)["data.chips"].isHittable {
+                app.swipeDown()
+            }
+        }
+    }
+
     /// +/- : the dial moves at once, quick taps go as one request, the bed takes it.
     func testDialTaps() {
         let flow = "Flow · dial +/-"

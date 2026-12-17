@@ -1,0 +1,42 @@
+name: API contract
+
+# Linux only, minutes, no Mac: the app's own shared Swift code reads every screen's endpoint from
+# the real box API on 60 synthetic nights (ios/scripts/contract_check.sh). Catches a reply the app
+# cannot decode, or an endpoint that fails, before any Mac build or TestFlight.
+on:
+  push:
+    paths:
+      - "ios/Shared/**"
+      - "ios/ContractCheck/**"
+      - "ios/scripts/contract_check.sh"
+      - "ios/scripts/fake_box.py"
+      - "ios/scripts/seed_history.py"
+      - "dashboard/api/**"
+      - "sleepctl/**"
+      - ".github/workflows/api-contract.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The box's Python side
+        run: |
+          python -m pip install -q -e ".[eightsleep]" -r dashboard/api/requirements.txt \
+            numpy scikit-learn "httpx[http2]"
+      - name: Every screen's read, decoded by the app's code
+        env:
+          PYTHON: python
+        run: bash ios/scripts/contract_check.sh

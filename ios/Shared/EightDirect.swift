@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking   // Linux only (the API contract check)
+#endif
 
 /// Talks straight to Eight Sleep's cloud, for the nights the bed's computer is off. Same calls the
 /// Eight Sleep app makes (and the box uses). Foundation only: the sign-in is typed on the phone

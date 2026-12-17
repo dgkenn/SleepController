@@ -33,6 +33,7 @@ struct ErrorBanner: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityIdentifier("error.banner")
     }
 }
 

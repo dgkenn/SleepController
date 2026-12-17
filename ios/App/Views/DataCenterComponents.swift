@@ -53,6 +53,8 @@ struct DCCollectingCard: View {
                 .foregroundStyle(.secondary)
             Text(text).font(.footnote).foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("data.collecting")
     }
 }
 
