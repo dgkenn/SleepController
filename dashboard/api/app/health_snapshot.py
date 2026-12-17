@@ -323,6 +323,57 @@ def _learning_block(repo) -> dict:
     return out
 
 
+def _resolved_run_dir(run_dir: str | None) -> str | None:
+    if run_dir:
+        return run_dir
+    try:
+        from app.diagnostics import _default_run_dir
+        return _default_run_dir()
+    except Exception:
+        db = os.environ.get("SLEEPCTL_DB", "")
+        return os.path.join(os.path.dirname(db) if db else os.getcwd(), ".run")
+
+
+def _api_reads_block(run_dir: str | None) -> dict:
+    """The API's slow reads and its background notes (app/slow_reads.py): paths, seconds and
+    step names only."""
+    try:
+        from app import slow_reads
+        return slow_reads.load(_resolved_run_dir(run_dir))
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+
+
+def _db_block(repo) -> dict:
+    """How big the box's database is: its size, about how many rows each table holds (the
+    largest rowid, which costs one index step) and the indexes on apple_health. Counts only."""
+    out: dict = {}
+    conn = repo.conn
+    try:
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+        out["size_mb"] = round(pages * size / 1e6, 1)
+    except Exception:
+        pass
+    rows: dict = {}
+    try:
+        names = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        for n in names:
+            try:
+                v = conn.execute(f'SELECT MAX(rowid) FROM "{n}"').fetchone()[0]
+            except Exception:
+                continue
+            if v and v >= 10000:
+                rows[n] = int(v)
+        out["approx_rows"] = dict(sorted(rows.items(), key=lambda kv: -kv[1])[:20])
+        out["apple_health_indexes"] = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'apple_health'")]
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+    return out
+
+
 def _data_center_block(repo) -> dict:
     """The app's data center (docs/DATA_CENTER.md): how many nights each store holds, the Eight
     Sleep history backfill's progress, and the drivers analysis' counts. Counts only -- never a
@@ -484,6 +535,8 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "playbook_matches": _copy_playbook_matches(diag.get("playbook_matches")),
         "preflight": _preflight_block(repo, diag.get("checks")),
         "log_tails": _log_tails(run_dir),
+        "api_reads": _api_reads_block(run_dir),
+        "db": _db_block(repo),
         "funnel_url": _public_funnel_url(run_dir),
         "lan_url": _lan_url(run_dir),
         "wearable": _wearable_block(repo, run_dir),

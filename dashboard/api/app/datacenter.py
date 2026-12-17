@@ -241,7 +241,10 @@ def summary(repo, now: Optional[datetime] = None) -> dict:
     from app.config import settings
     from sleepctl.biomarkers import engine
     from sleepctl.learning import data_summary
-    out = data_summary.build(repo, now=now, last_night=_safe(lambda: last_night(repo)))
+    from sleepctl.timing import timed
+    with timed("last_night"):
+        ln = _safe(lambda: last_night(repo))
+    out = data_summary.build(repo, now=now, last_night=ln)
     try:
         engine.refresh_in_child(settings.db_path, max_age_h=REFRESH_AFTER_H)
     except Exception:

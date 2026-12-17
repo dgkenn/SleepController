@@ -101,10 +101,22 @@ def _startup() -> None:
     # box with months of Apple Health data, so off the startup path, like the restore above.
     def _read_indexes():
         try:
+            from app import slow_reads
             from app.db import ensure_read_indexes
-            ensure_read_indexes(log=lambda m: print(m, flush=True))
+
+            def say(m):
+                print(m, flush=True)
+                slow_reads.note(m)
+            built = ensure_read_indexes(log=say)
+            if not built:
+                slow_reads.note("read indexes already there")
         except Exception as exc:
             print(f"read indexes skipped: {exc}", flush=True)
+            try:
+                from app import slow_reads
+                slow_reads.note(f"read indexes skipped: {type(exc).__name__}")
+            except Exception:
+                pass
     _th.Thread(target=_read_indexes, name="read-indexes", daemon=True).start()
     # The HDS watch app's own port (3476), so "192.168.1.163" alone works in the watch app too.
     try:

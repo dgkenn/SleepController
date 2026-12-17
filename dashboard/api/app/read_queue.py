@@ -10,7 +10,8 @@ This ASGI middleware lets one GET compute at a time and queues the rest. The tur
 response starts, so a stream (SSE, a download) holds it only until its first byte. A read that
 is still computing after ``SLEEPCTL_READ_TURN_S`` seconds (default 3) keeps going but gives its
 turn to the next one, so one slow or stuck read cannot hold the others. 0 turns the queue off.
-Writes (POST, PUT, DELETE) are not queued.
+Writes (POST, PUT, DELETE) are not queued. Each read's time (queued and in all, with the steps
+code under it timed through ``sleepctl.timing``) goes to ``app/slow_reads.py`` when it is slow.
 
 (The first cut let each WAITING read give up after 4 s instead. On a slow machine that released
 the whole queue at once, which is the stampede this is here to prevent.)
@@ -20,6 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
+
+from app import slow_reads
+from sleepctl.timing import PARTS
 
 
 def _turn_s() -> float:
@@ -50,9 +55,13 @@ class OneReadAtATime:
             await self.app(scope, receive, send)
             return
         lock = self._lock_here()
+        t0 = time.monotonic()
         await lock.acquire()
+        waited = time.monotonic() - t0
         self.queued += 1
         held = True
+        status: list = [None]
+        parts_token = PARTS.set({})
 
         def release() -> None:
             nonlocal held
@@ -69,6 +78,7 @@ class OneReadAtATime:
 
         async def send_and_release(message) -> None:
             if message.get("type") == "http.response.start":
+                status[0] = message.get("status")
                 release()
             await send(message)
 
@@ -77,3 +87,10 @@ class OneReadAtATime:
         finally:
             timer.cancel()
             release()
+            parts = PARTS.get()
+            PARTS.reset(parts_token)
+            try:
+                slow_reads.read_done(scope.get("path") or "", time.monotonic() - t0, waited,
+                                     status[0], parts)
+            except Exception:
+                pass
