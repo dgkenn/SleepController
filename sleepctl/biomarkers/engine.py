@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import statistics
+import subprocess
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -895,10 +898,7 @@ def refresh_in_background(open_conn: Callable, log: Optional[Callable[[str], Non
             try:
                 rep = run(c, budget_s=budget_s)
                 if log:
-                    log(f"biomarkers: {rep['dates']} dates, {rep['values_written']} values "
-                        f"in {rep['seconds']} s"
-                        + ("" if rep["backfill_complete"] else " (history backfill continues)")
-                        + (f"; stopped early ({rep['error']})" if rep.get("error") else ""))
+                    log(report_line(rep))
             finally:
                 c.close()
         except Exception as exc:
@@ -912,8 +912,55 @@ def refresh_in_background(open_conn: Callable, log: Optional[Callable[[str], Non
     return True
 
 
+def report_line(rep: dict) -> str:
+    """The one log line a finished run leaves (counts only)."""
+    return (f"biomarkers: {rep['dates']} dates, {rep['values_written']} values "
+            f"in {rep['seconds']} s"
+            + ("" if rep["backfill_complete"] else " (history backfill continues)")
+            + (f"; stopped early ({rep['error']})" if rep.get("error") else ""))
+
+
+_child: Optional[subprocess.Popen] = None
+_child_lock = threading.Lock()
+
+
+def refresh_in_child(db_path: str, budget_s: float = 900.0, max_age_h: float = STALE_H) -> bool:
+    """``refresh_in_background`` for the API: the run is a separate, lower-priority Python
+    process (``python -m sleepctl.biomarkers``), not a thread. On a thread the first run's
+    history backfill shared the API's interpreter lock with every request, and the Data tab's
+    reads took 6-11 s each while it ran instead of 2 s (2026-12-17). True when a run started;
+    False when one this process started is still going, or the last run is fresh. The child
+    prints the same one line when done."""
+    global _child
+    with _child_lock:
+        if _child is not None and _child.poll() is None:
+            return False
+        if _running.locked():
+            return False
+        try:
+            from sleepctl.storage import schema as _schema
+            c = _schema.connect_light(db_path, check_same_thread=False)
+            try:
+                if not is_stale(c, max_age_h):
+                    return False
+            finally:
+                c.close()
+        except Exception:
+            return False
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env = dict(os.environ)
+        env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                 | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+        _child = subprocess.Popen(
+            [sys.executable, "-m", "sleepctl.biomarkers", "--db", db_path, "--budget", str(budget_s)],
+            env=env, cwd=root, stdin=subprocess.DEVNULL, creationflags=flags)
+        return True
+
+
 __all__ = ["run", "summary", "detail", "snapshot", "series", "night_markers", "day_markers",
-           "hrv_stability", "refresh_in_background", "is_stale", "ensure_schema"]
+           "hrv_stability", "refresh_in_background", "refresh_in_child", "report_line",
+           "is_stale", "ensure_schema"]
 
 
 def trend_series(conn, days: int = 90) -> Dict[str, dict]:

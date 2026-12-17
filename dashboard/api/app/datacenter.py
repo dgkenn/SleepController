@@ -234,19 +234,16 @@ def records_get(repo=Depends(_repo), user: str = AuthDep):
 
 
 # ------------------------------------------------------------------ summary / rhythms
-def _open_conn():
-    return get_repo().conn
-
-
 def summary(repo, now: Optional[datetime] = None) -> dict:
     """The Data tab's Summary. Also starts the biomarker run (as ``GET /biomarkers`` does) when
     it has never run or is a few hours old, so a first visit fills the section."""
     from app.biomarkers_api import REFRESH_AFTER_H
+    from app.config import settings
     from sleepctl.biomarkers import engine
     from sleepctl.learning import data_summary
     out = data_summary.build(repo, now=now, last_night=_safe(lambda: last_night(repo)))
     try:
-        engine.refresh_in_background(_open_conn, log=log.info, max_age_h=REFRESH_AFTER_H)
+        engine.refresh_in_child(settings.db_path, max_age_h=REFRESH_AFTER_H)
     except Exception:
         pass
     return out

@@ -207,6 +207,31 @@ def test_background_refresh_runs_once_and_logs_counts_only(tmp_path):
     assert BY_KEY["resting_hr"].unit == "bpm"
 
 
+def test_refresh_in_child_runs_in_its_own_process_once(tmp_path, capfd):
+    """The API's run: a separate process (on a thread it slowed every request, 2026-12-17)."""
+    db = str(tmp_path / "child.db")
+    c = schema.connect(db)
+    synthetic.populate(c, date.today() - timedelta(days=2), nights=5)
+    c.close()
+    assert engine.refresh_in_child(db) is True
+    child = engine._child
+    assert child is not None and child.pid != __import__("os").getpid()
+    assert engine.refresh_in_child(db) is False          # still running: not a second one
+    assert child.wait(timeout=120) == 0
+    c = schema.connect(db)
+    try:
+        assert not engine.is_stale(c)
+        assert c.execute("SELECT COUNT(*) FROM biomarkers").fetchone()[0] > 0
+    finally:
+        c.close()
+    assert engine.refresh_in_child(db) is False          # fresh: not started again
+    assert "biomarkers: " in capfd.readouterr().out
+
+
+def test_refresh_in_child_leaves_an_unreadable_db_alone(tmp_path):
+    assert engine.refresh_in_child(str(tmp_path / "missing" / "x.db")) is False
+
+
 def test_a_locked_database_mid_run_keeps_the_days_done_and_says_why(conn, monkeypatch):
     import sqlite3
     real = engine._store
