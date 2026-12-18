@@ -793,6 +793,9 @@ class NudgesBody(BaseModel):
     air: bool | None = None
     daylight: bool | None = None
     weekly: bool | None = None
+    caffeine_cutoff: bool | None = None
+    wind_down: bool | None = None
+    easy_day: bool | None = None
 
 
 @app.get("/nudges/config")
@@ -2394,6 +2397,11 @@ def _health_watchdog_loop() -> None:
                 try:    # what quiet hours held, and the morning / evening summary
                     from app import notification_prefs
                     notification_prefs.flush(repo)
+                except Exception:
+                    pass
+                try:    # the hub: routines due, calendar / presence notes, morning warm-up
+                    from app import hub_jobs
+                    hub_jobs.tick(repo)
                 except Exception:
                     pass
                 try:
@@ -4210,3 +4218,13 @@ app.include_router(_coverage.router)
 from app import insights_api  # noqa: E402
 
 app.include_router(insights_api.router)
+
+# The hub (docs/HUB.md): routines that count by themselves (app/routines_api.py)
+from app import routines_api  # noqa: E402
+
+app.include_router(routines_api.router)
+
+# The hub: the daily brief, its one action, what you tried and how it went (app/hub_api.py)
+from app import hub_api  # noqa: E402
+
+app.include_router(hub_api.router)

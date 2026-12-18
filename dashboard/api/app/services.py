@@ -5206,7 +5206,19 @@ def read_pod_raw_state(conn, max_age_s: float = 30.0) -> dict:
 # ================================================================================
 NUDGES_KV = "nudges_config"
 NUDGES_SENT_KV = "nudges_sent"
-NUDGE_KINDS = ("air", "daylight", "weekly")
+NUDGE_KINDS = ("air", "daylight", "weekly", "caffeine_cutoff", "wind_down", "easy_day")
+# Right-moment nudges (docs/HUB.md part 5)
+HUB_REMINDERS_KV = "hub_reminders"
+CAFFEINE_CUTOFF_DEFAULT = (14, 0)  # used when late caffeine is a confirmed/likely driver
+CAFFEINE_LEAD_MIN = 15
+WIND_DOWN_LEAD_MIN = 60            # before the usual sleep onset
+WIND_DOWN_WINDOW_MIN = 30
+EASY_DAY_FROM = (7, 30)
+EASY_DAY_UNTIL_H = 11
+WELLNESS_DAILY_CAP = 2
+#: highest priority first; used when the daily cap holds some back
+NUDGE_RANK = ("easy_day", "caffeine_cutoff", "wind_down", "daylight", "air", "weekly")
+NUDGES_DAY_KEY = "_day"            # in the sent bookkeeping: {"date": iso, "count": n}
 DAYLIGHT_NUDGE_AT = (10, 45)       # local time the daylight nudge can fire from
 DAYLIGHT_NUDGE_UNTIL_H = 13
 DAYLIGHT_NUDGE_BELOW_MIN = 10
@@ -5264,6 +5276,159 @@ def _health_live(repo, now: datetime, hours: float = 4.0) -> bool:
         return False
 
 
+def _hhmm(v) -> tuple[int, int] | None:
+    try:
+        h, m = str(v).strip().split(":")[:2]
+        h, m = int(h), int(m)
+        return (h, m) if 0 <= h < 24 and 0 <= m < 60 else None
+    except Exception:
+        return None
+
+
+def _hub_reminder(repo, key: str):
+    r = _kv_json(repo, HUB_REMINDERS_KV, {})
+    return r.get(key) if isinstance(r, dict) else None
+
+
+_CAFFEINE_COST = {"deep_min": ("of deep sleep", -1), "rem_min": ("of REM sleep", -1),
+                  "waso_min": ("more awake in the night", 1),
+                  "onset_latency_min": ("longer to fall asleep", 1)}
+
+
+def _caffeine_driver(repo, now: datetime) -> dict | None:
+    """The drivers verdict for late caffeine when it is confirmed (a drivers finding), else
+    None. Never raises."""
+    try:
+        from sleepctl.insight import evidence
+        for f in ("caffeine", "caffeine_last_h", "caffeine_mg"):
+            v = evidence.confirmed(repo.conn, f, today=now.date())
+            if v.get("confirmed"):
+                return v
+    except Exception:
+        pass
+    return None
+
+
+def _caffeine_cost_words(v: dict | None) -> str:
+    try:
+        phrase, sign = _CAFFEINE_COST[v["outcome"]]
+        eff = float(v["effect"])
+        if v.get("unit") == "min" and eff * sign > 0 and abs(eff) >= 1:
+            return f"late caffeine costs you ~{abs(eff):.0f} min {phrase}"
+    except Exception:
+        pass
+    return ""
+
+
+def _caffeine_routine_on(repo, now: datetime) -> bool:
+    """A switched-on caffeine routine applies today (sleepctl.learning.routines)."""
+    try:
+        from sleepctl.learning import routines
+        return any(r.get("kind") == "caffeine" and r.get("on", True)
+                   and now.weekday() in (r.get("days") or [])
+                   for r in routines.load(repo.conn))
+    except Exception:
+        return False
+
+
+def _usual_onset_min(repo) -> int | None:
+    """Median minute-of-day of the last 14 nights' bedtime (after-midnight bedtimes counted past
+    24:00 so 23:30 and 00:30 average sensibly); None with fewer than 5 nights."""
+    try:
+        mins = []
+        for n in repo.recent_nights(14):
+            b = getattr(n, "bedtime", None)
+            if b is not None:
+                m = b.hour * 60 + b.minute
+                mins.append(m + 1440 if m < 12 * 60 else m)
+        if len(mins) < 5:
+            return None
+        mins.sort()
+        mid = len(mins) // 2
+        med = mins[mid] if len(mins) % 2 else (mins[mid - 1] + mins[mid]) / 2
+        return int(med) % 1440
+    except Exception:
+        return None
+
+
+def _readiness_call(repo, now: datetime) -> str | None:
+    try:
+        from sleepctl.learning import morning
+        nights = repo.recent_nights(1)
+        night = nights[-1] if nights else None
+        sleep_h = (night.total_sleep_min / 60.0) if night is not None and night.total_sleep_min else None
+        return (morning.readiness(repo.conn, now.date(), sleep_h=sleep_h) or {}).get("call")
+    except Exception:
+        return None
+
+
+def _hub_nudges(repo, now: datetime, cfg: dict, sent: dict, session: bool) -> list[dict]:
+    """caffeine_cutoff, wind_down, easy_day (docs/HUB.md part 5)."""
+    out: list[dict] = []
+    today = now.date().isoformat()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if session:
+        return out
+    # easy_day: the morning after a short night
+    try:
+        if (cfg["easy_day"] and sent.get("easy_day") != today
+                and EASY_DAY_FROM <= (now.hour, now.minute) and now.hour < EASY_DAY_UNTIL_H
+                and _readiness_call(repo, now) == "Easy day"):
+            out.append({"kind": "easy_day", "key": today, "title": "Easy day",
+                        "body": "Short night: keep caffeine before 14:00 and skip a late hard "
+                                "workout.", "why": "This morning's readiness call is Easy day."})
+    except Exception:
+        pass
+    # caffeine_cutoff
+    try:
+        if cfg["caffeine_cutoff"] and sent.get("caffeine_cutoff") != today:
+            drv = _caffeine_driver(repo, now)
+            cut = _hhmm(_hub_reminder(repo, "caffeine_cutoff"))
+            if cut is None and drv is not None:
+                cut = CAFFEINE_CUTOFF_DEFAULT
+            if cut is not None:
+                cut_dt = midnight.replace(hour=cut[0], minute=cut[1])
+                if cut_dt - timedelta(minutes=CAFFEINE_LEAD_MIN) <= now < cut_dt:
+                    mg, _ = _health_today(repo, "dietary_caffeine", now)
+                    if mg > 0 or _caffeine_routine_on(repo, now):
+                        words = _caffeine_cost_words(drv)
+                        out.append({"kind": "caffeine_cutoff", "key": today,
+                                    "title": "Caffeine cutoff",
+                                    "body": f"Last coffee by {cut[0]:02d}:{cut[1]:02d} today"
+                                            + (f": {words}." if words else "."),
+                                    "why": (drv or {}).get("reason") or
+                                    "Your caffeine cutoff reminder."})
+    except Exception:
+        pass
+    # wind_down
+    try:
+        if cfg["wind_down"]:
+            fixed = _hhmm(_hub_reminder(repo, "wind_down"))
+            onset = None
+            if fixed is not None:
+                start_min = fixed[0] * 60 + fixed[1]
+            else:
+                onset = _usual_onset_min(repo)
+                start_min = None if onset is None else (onset - WIND_DOWN_LEAD_MIN) % 1440
+            if start_min is not None:
+                for back in (0, 1):                    # a window can run past midnight
+                    day = midnight - timedelta(days=back)
+                    start = day + timedelta(minutes=start_min)
+                    if start <= now < start + timedelta(minutes=WIND_DOWN_WINDOW_MIN):
+                        key = day.date().isoformat()
+                        if sent.get("wind_down") != key:
+                            tail = (f" Bedtime is around {onset // 60:02d}:{onset % 60:02d}."
+                                    if onset is not None else "")
+                            out.append({"kind": "wind_down", "key": key, "title": "Wind down",
+                                        "body": "Wind down: dim the lights and put screens "
+                                                "away." + tail,
+                                        "why": "About an hour before your usual sleep onset."})
+                        break
+    except Exception:
+        pass
+    return out
+
+
 def due_nudges(repo, now: datetime | None = None) -> list[dict]:
     """The nudges due now (not yet sent in their window): ``[{"kind", "key", "title", "body"}]``.
     ``now`` is local naive time."""
@@ -5272,6 +5437,7 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
     sent = _kv_json(repo, NUDGES_SENT_KV, {}) or {}
     out: list[dict] = []
     session = _in_session(repo)
+    out.extend(_hub_nudges(repo, now, cfg, sent, session))
     # air: evening, before bed
     if cfg["air"] and not session and AIR_NUDGE_HOURS[0] <= now.hour < AIR_NUDGE_HOURS[1]:
         try:
@@ -5321,7 +5487,11 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
                         "body": (rv.get("headline") or "") + (" " + sug if sug else ""),
                         "why": (rv.get("suggestion") or {}).get("why")
                         or "The last 7 nights against the 4 weeks before."})
-    return out
+    # at most WELLNESS_DAILY_CAP wellness pushes a day across all kinds, best-ranked first
+    day = sent.get(NUDGES_DAY_KEY) if isinstance(sent.get(NUDGES_DAY_KEY), dict) else {}
+    used = int(day.get("count", 0)) if day.get("date") == today else 0
+    out.sort(key=lambda n: NUDGE_RANK.index(n["kind"]) if n["kind"] in NUDGE_RANK else 99)
+    return out[:max(0, WELLNESS_DAILY_CAP - used)]
 
 
 def nudge_gate(repo, kind: str, now: datetime | None = None, record: bool = True) -> dict:
@@ -5352,7 +5522,11 @@ def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
     if not due:
         return []
     sent = _kv_json(repo, NUDGES_SENT_KV, {}) or {}
+    today = (now or datetime.now()).date().isoformat()
+    day = sent.get(NUDGES_DAY_KEY) if isinstance(sent.get(NUDGES_DAY_KEY), dict) else {}
+    count = int(day.get("count", 0)) if day.get("date") == today else 0
     for n in due:
+        count += 1
         try:
             _phone_push(repo, n["title"], n["body"][:400], tag=f"sleepctl-nudge-{n['kind']}",
                         level="active")
@@ -5360,6 +5534,7 @@ def wellness_nudges(repo, now: datetime | None = None) -> list[dict]:
             pass
         nudge_sent(repo, n, now)
         sent[n["kind"]] = n["key"]
+        sent[NUDGES_DAY_KEY] = {"date": today, "count": count}
         try:
             repo.log_event("wellness", "info", f"nudge_{n['kind']}", n["body"][:200], {})
         except Exception:

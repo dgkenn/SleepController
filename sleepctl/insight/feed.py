@@ -45,7 +45,7 @@ CONFIDENCE = {"high": 1.0, "medium": 0.75, "low": 0.5}
 NOVELTY_FADE_PER_DAY = 0.12
 NOVELTY_FLOOR = 0.35
 PER_SOURCE = {"biomarkers": 2, "drivers": 2, "setup": 1, "records": 1, "reports": 1,
-              "coverage": 1, "experiments": 2, "thermal": 1}
+              "coverage": 1, "experiments": 2, "thermal": 1, "hub": 2}
 KV_LAST = "insight_feed_last"
 ILLNESS_COVERS = ("resp_rate_night", "wrist_temp_deviation", "resting_hr", "hrv_night_rmssd",
                   "breathing_disturbances", "deceleration_capacity", "hrv_stability")
@@ -566,9 +566,16 @@ def collect(repo, now: Optional[datetime] = None, extra: Optional[List[dict]] = 
                lambda: _experiments(repo, today, now, analysis),
                lambda: _records(conn, today, analysis),
                lambda: _reports(conn, today, now, active),
-               lambda: _setup(conn, today, analysis)):
+               lambda: _setup(conn, today, analysis),
+               lambda: _hub(conn, today)):
         items += _safe(fn) or []
     return items
+
+
+def _hub(conn, today: date) -> List[dict]:
+    """Results of the things you tried from the brief (docs/HUB.md part 3)."""
+    from sleepctl.hub import actions
+    return actions.feed_items(conn, today)
 
 
 def _safe(fn):

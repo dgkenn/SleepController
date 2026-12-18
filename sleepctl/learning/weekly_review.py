@@ -52,6 +52,109 @@ def _mean(rows: List[dict], key: str) -> Optional[float]:
     return statistics.fmean(v) if v else None
 
 
+def _short(label: str) -> str:
+    import re
+    return re.sub(r"\s*\(.*?\)", "", str(label)).strip()
+
+
+def _learned(conn, today: date) -> List[dict]:
+    """What the evidence gate holds as confirmed or refuted. The gate keeps no history of when
+    a verdict changed, except for experiment results (dated): those within the last 7 days
+    come first; the rest are the current verdicts."""
+    try:
+        from sleepctl.insight import evidence
+        ov = evidence.overrides(conn)
+        cut = (today - timedelta(days=7)).isoformat()
+        out = []
+        for v in evidence.all_factors(conn, today=today):
+            if v.get("status") not in (evidence.CONFIRMED, evidence.REFUTED):
+                continue
+            n = int(v.get("n") or 0)
+            label = _short(v.get("label") or v["factor"])
+            word = ("confirmed" if v["status"] == evidence.CONFIRMED else "no effect for you")
+            text = f"{label}: {word}" + (f" ({n} nights)" if n else "")
+            fresh = str((ov.get(v["factor"]) or {}).get("when") or "") >= cut
+            out.append((not fresh, n * -1, {"text": text, "factor": v["factor"],
+                                            "status": v["status"]}))
+        out.sort(key=lambda t: t[:2])
+        return [t[2] for t in out][:5]
+    except Exception:
+        return []
+
+
+_PHASE_WORDS = {"early": "the first part of the night", "middle": "the middle of the night",
+                "late": "the last part of the night"}
+
+
+def _bed_changed(conn, today: date) -> List[str]:
+    """Autopilot's changes: each phase's mean offset over the last 7 nights against the 7
+    before (its own log, ``autopilot_nights``), 0.25°F or more."""
+    try:
+        lo = (today - timedelta(days=14)).isoformat()
+        mid = (today - timedelta(days=7)).isoformat()
+        rows = conn.execute("SELECT night_date, phase, offset_f FROM autopilot_nights "
+                            "WHERE night_date >= ? AND night_date < ?",
+                            (lo, today.isoformat())).fetchall()
+    except Exception:
+        return []
+    out = []
+    for ph, words in _PHASE_WORDS.items():
+        new = [float(r[2]) for r in rows if r[1] == ph and str(r[0]) >= mid]
+        old = [float(r[2]) for r in rows if r[1] == ph and str(r[0]) < mid]
+        if not new or not old:
+            continue
+        diff = statistics.fmean(new) - statistics.fmean(old)
+        if abs(diff) >= 0.25:
+            out.append(f"Autopilot moved {words} {abs(diff):.1f}°F "
+                       f"{'warmer' if diff > 0 else 'cooler'}")
+    return out
+
+
+def _unknowns(conn, today: date, limit: int = 3) -> List[dict]:
+    """The factors the box cannot judge yet, closest to ``smalln.MIN_N`` first."""
+    try:
+        from sleepctl.learning import drivers, smalln
+        res = drivers.analyse(conn, today=today)
+        out = []
+        for e in res.get("not_enough") or []:
+            a, b = int(e.get("n_with") or 0), int(e.get("n_without") or 0)
+            if a + b == 0:
+                continue                      # nothing recorded at all: not "close"
+            dose = (drivers.FACTORS.get(e["factor"]) or ("", "binary"))[1] == "dose"
+            if a <= b:
+                need, side = smalln.MIN_N - a, ("above your usual" if dose else "with one")
+            else:
+                need, side = smalln.MIN_N - b, ("at or below your usual" if dose
+                                                else "without one")
+            out.append((need, {"factor": e["factor"], "label": _short(e.get("label") or ""),
+                               "needs": f"{need} more night{'s' if need != 1 else ''} {side}"}))
+        out.sort(key=lambda t: t[0])
+        return [t[1] for t in out][:limit]
+    except Exception:
+        return []
+
+
+def _proposal(conn, today: date, sug: Optional[dict], disruptors_: List[dict],
+              active_experiment: Optional[str]) -> Optional[dict]:
+    """The suggestion as an Action (``sleepctl.hub.actions``), unless declined or running."""
+    try:
+        from sleepctl.hub import actions
+        if not sug or (active_experiment and not sug.get("template")):
+            return None
+        cands: List[dict] = []
+        fac = sug.get("factor")
+        if fac:
+            cands += actions.for_factor(conn, fac, today, detail=sug.get("text") or "",
+                                        experiment_running=bool(active_experiment))
+        if sug.get("template"):
+            a = actions.for_template(sug["template"], sug.get("text") or "", fac)
+            if a:
+                cands.append(a)
+        return actions.choose(conn, cands, today)
+    except Exception:
+        return None
+
+
 def build(conn, today: Optional[date] = None, active_experiment: Optional[str] = None) -> dict:
     """``{"week": {...}, "before": {...}, "changes": [str], "disruptors": [...],
     "suggestion": {"text", "template"}, "headline": str, "nights": int}``."""
@@ -63,7 +166,9 @@ def build(conn, today: Optional[date] = None, active_experiment: Optional[str] =
     week = [r for r in rows if wk_lo <= r["date"] < today.isoformat()]
     base = [r for r in rows if base_lo <= r["date"] < wk_lo]
     out: dict = {"nights": len(week), "week": {}, "before": {}, "changes": [],
-                 "disruptors": [], "suggestion": None}
+                 "disruptors": [], "suggestion": None,
+                 # the hub's additions (docs/HUB.md part 7)
+                 "learned": [], "bed_changed": [], "unknowns": [], "proposal": None}
     if not week:
         out["headline"] = "No nights recorded this week."
         return out
@@ -148,6 +253,13 @@ def build(conn, today: Optional[date] = None, active_experiment: Optional[str] =
             sug["why"] = d0.get("effect") or (f"{d0['label']} goes with worse nights in your "
                                               f"own data (p={d0['p']}).")
     sug.setdefault("why", "The last 7 nights against the 4 weeks before.")
+
+    # The hub's part 7: what the box learned, what Autopilot changed, what it still cannot tell,
+    # and ONE proposed change (an Action the app accepts or declines). Each part fails alone.
+    out["learned"] = _learned(conn, today)
+    out["bed_changed"] = _bed_changed(conn, today)
+    out["unknowns"] = _unknowns(conn, today)
+    out["proposal"] = _proposal(conn, today, sug, out["disruptors"], active_experiment)
 
     tst = out["week"].get("tst")
     parts = []

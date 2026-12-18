@@ -86,8 +86,11 @@ public extension APIClient {
     }
 
     func setNudges(_ n: NudgeSettings) async throws {
-        try await request("PUT", "/nudges/config",
-                          json: ["air": n.air, "daylight": n.daylight, "weekly": n.weekly])
+        var body: [String: Any] = ["air": n.air, "daylight": n.daylight, "weekly": n.weekly]
+        if let v = n.caffeineCutoff { body["caffeine_cutoff"] = v }
+        if let v = n.windDown { body["wind_down"] = v }
+        if let v = n.easyDay { body["easy_day"] = v }
+        try await request("PUT", "/nudges/config", json: body)
     }
 
     func setWake(hhmm: String) async throws {
@@ -95,7 +98,7 @@ public extension APIClient {
     }
 }
 
-public struct WeeklyReview: Codable, Equatable, Sendable {
+public struct WeeklyReview: Decodable, Equatable, Sendable {
     public struct Suggestion: Codable, Equatable, Sendable {
         public var text: String?
         public var template: String?
@@ -104,10 +107,19 @@ public struct WeeklyReview: Codable, Equatable, Sendable {
     public var headline: String?
     public var changes: [String]?
     public var suggestion: Suggestion?
+    // docs/HUB.md part 7; absent from an older box
+    public var learned: [HubLearned]?
+    public var bedChanged: [String]?
+    public var unknowns: [HubUnknown]?
+    public var proposal: HubAction?
 }
 
 public struct NudgeSettings: Codable, Equatable, Sendable {
     public var air: Bool
     public var daylight: Bool
     public var weekly: Bool
+    // docs/HUB.md part 5; absent from an older box (default on there)
+    public var caffeineCutoff: Bool?
+    public var windDown: Bool?
+    public var easyDay: Bool?
 }

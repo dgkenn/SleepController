@@ -73,7 +73,9 @@ def test_weekly_review_and_nudge_settings_endpoints(auth_client):
     assert r.status_code == 200, r.text
     assert "headline" in r.json()
     r = auth_client.put("/nudges/config", json={"air": False})
-    assert r.status_code == 200 and r.json() == {"air": False, "daylight": True, "weekly": True}
+    assert r.status_code == 200 and r.json() == {"air": False, "daylight": True, "weekly": True,
+                                                    "caffeine_cutoff": True, "wind_down": True,
+                                                    "easy_day": True}
     assert auth_client.get("/nudges/config").json()["air"] is False
     r = auth_client.post("/room/climate", json={"co2_ppm": 800})
     assert r.status_code == 200, r.text

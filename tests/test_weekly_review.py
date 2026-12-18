@@ -103,3 +103,89 @@ def test_old_room_tables_gain_the_co2_column():
               (at.astimezone(timezone.utc).isoformat(timespec="seconds"),))
     rc.ensure_schema(c)
     assert rc.night_means(c)
+
+
+# ------------------------------------------------------------------ the hub's additions (HUB.md 7)
+HUB_KEYS = ("learned", "bed_changed", "unknowns", "proposal")
+
+
+def test_hub_keys_are_always_there_even_with_no_week():
+    out = wr.build(_conn(), TODAY)
+    assert out["headline"] == "No nights recorded this week."
+    assert out["learned"] == [] and out["bed_changed"] == [] and out["unknowns"] == []
+    assert out["proposal"] is None
+
+
+def test_existing_keys_are_unchanged_by_the_hub_keys():
+    c = _conn()
+    for i in range(35, 0, -1):
+        _night(c, (TODAY - timedelta(days=i)).isoformat(), 20, tst=330 if i <= 7 else 440)
+    out = wr.build(c, TODAY)
+    for k in ("nights", "week", "before", "changes", "disruptors", "suggestion", "headline",
+              "night_score") + HUB_KEYS:
+        assert k in out, k
+    assert out["suggestion"]["template"] == "earlier_bedtime"
+
+
+def test_bed_changed_reads_autopilots_own_log():
+    c = _conn()
+    c.execute("CREATE TABLE autopilot_nights (night_date TEXT, phase TEXT, offset_f REAL, "
+              "PRIMARY KEY (night_date, phase))")
+    for i in range(14, 0, -1):
+        d = (TODAY - timedelta(days=i)).isoformat()
+        c.execute("INSERT INTO autopilot_nights VALUES (?,?,?)", (d, "early", 0.0 if i > 7 else -0.5))
+        c.execute("INSERT INTO autopilot_nights VALUES (?,?,?)", (d, "middle", 0.5))
+    assert wr._bed_changed(c, TODAY) == [
+        "Autopilot moved the first part of the night 0.5°F cooler"]
+    assert wr._bed_changed(_conn(), TODAY) == []             # no table: nothing, no error
+
+
+def test_unknowns_name_the_nights_still_needed_closest_first():
+    from sleepctl.insight import synthetic
+    from sleepctl.learning import drivers, smalln
+    from sleepctl.storage import schema
+    drivers._cache.clear()
+    c = schema.connect(":memory:")
+    synthetic.fill(c, TODAY, nights=40, alcohol="random")
+    out = wr.build(c, TODAY)
+    assert out["unknowns"]
+    for u in out["unknowns"]:
+        assert set(u) == {"factor", "label", "needs"}
+        assert u["needs"].split()[0].isdigit() and "more night" in u["needs"]
+        assert int(u["needs"].split()[0]) <= smalln.MIN_N
+    needs = [int(u["needs"].split()[0]) for u in out["unknowns"]]
+    assert needs == sorted(needs) and len(out["unknowns"]) <= 3
+    drivers._cache.clear()
+
+
+def test_learned_lists_confirmed_and_refuted_verdicts():
+    from sleepctl.insight import evidence, synthetic
+    from sleepctl.learning import drivers
+    from sleepctl.storage import schema
+    drivers._cache.clear()
+    c = schema.connect(":memory:")
+    synthetic.fill(c, TODAY, nights=60, alcohol="random", effect={"deep": 25, "rested": 2})
+    evidence.record_experiment(c, "late_meal", status="refuted", effect=0.0, ci=[-1, 1], n=18,
+                               sentence="no difference", when=TODAY.isoformat())
+    out = wr.build(c, TODAY)
+    got = {(x["factor"], x["status"]) for x in out["learned"]}
+    assert ("late_meal", "refuted") in got and ("alcohol", "confirmed") in got
+    assert out["learned"][0]["factor"] == "late_meal"        # the dated, recent verdict first
+    assert all(set(x) == {"text", "factor", "status"} for x in out["learned"])
+    drivers._cache.clear()
+
+
+def test_proposal_is_an_action_and_respects_a_decline():
+    from sleepctl.hub import actions
+    c = _conn()
+    for i in range(35, 0, -1):
+        _night(c, (TODAY - timedelta(days=i)).isoformat(), 20, tst=330 if i <= 7 else 440)
+    p = wr.build(c, TODAY)["proposal"]
+    assert p and set(p) == {"id", "type", "label", "detail", "params"} and p["type"] == "experiment"
+    assert p["params"]["template"] == "earlier_bedtime"
+    actions.decline(c, p["id"], 14, now=datetime(2026, 12, 13, 18))
+    assert wr.build(c, TODAY)["proposal"] is None
+    c2 = _conn()
+    for i in range(10, 0, -1):
+        _night(c2, (TODAY - timedelta(days=i)).isoformat(), 20)
+    assert wr.build(c2, TODAY, active_experiment="Caffeine cutoff")["proposal"] is None

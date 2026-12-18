@@ -55,6 +55,10 @@ OUTCOMES = {
     "onset_latency_min": ("time to fall asleep", "min", -1),
     "next_mood": ("next-day mood", "", +1),
     "readiness": ("next-morning readiness", "", +1),
+    # daytime outcomes (docs/HUB.md part 4): what the day after the night felt and measured like
+    "next_rested": ("how rested you felt", "", +1),
+    "next_rhr": ("next-day resting heart rate", "bpm", -1),
+    "next_active_min": ("next-day exercise", "min", +1),
 }
 
 # factor key -> (label, kind, when-phrase). kind "binary": the row holds 0/1 (from disruptors);
@@ -80,6 +84,13 @@ FACTORS: Dict[str, Tuple[str, str, str]] = {
     "noisy": ("Noise", "binary", "On noisy nights"),
     "snoring": ("Snoring", "binary", "On nights the phone heard snoring"),
     "short_before": ("Short night before", "binary", "After a short night before"),
+    # passive factors (docs/HUB.md part 1): derived with no logging, learning.passive_factors
+    "late_exertion": ("Hard evening effort (from 19:00)", "binary",
+                      "After hard effort or exercise in the evening"),
+    "steps": ("Steps", "dose", "On days with more than {thr:.0f} steps"),
+    "busy_day": ("Busy day (calendar)", "dose",
+                 "On days with more than {thr:.0f} min of calendar events"),
+    "away": ("Night away from home", "binary", "On nights away from home"),
 }
 
 _cache: dict = {}
@@ -114,9 +125,39 @@ def _screen(conn) -> Dict[str, float]:
         return {}
 
 
+def _day_means(conn, metric: str) -> Dict[str, float]:
+    from sleepctl.learning import disruptors
+    return disruptors._health_mean_by_day(conn, metric)
+
+
+def _daytime_outcomes(conn, rows: List[dict], today: date) -> None:
+    """``next_rested`` / ``next_rhr`` / ``next_active_min``: the morning after the night (and
+    the day after its date). Missing data is None, never 0; a day that is not over is None."""
+    from sleepctl.learning import disruptors
+    rested: Dict[str, float] = {}
+    try:
+        for d, v in conn.execute("SELECT night_date, rested FROM wake_review "
+                                 "WHERE rested BETWEEN 1 AND 5").fetchall():
+            rested[str(d)[:10]] = float(v)
+    except Exception:
+        pass
+    rhr = _day_means(conn, "resting_heart_rate")
+    active = disruptors._health_by_day(conn, "apple_exercise_time")
+    if not active:
+        active = disruptors._health_by_day(conn, "workout_minutes")
+    for r in rows:
+        d = date.fromisoformat(r["date"])
+        nxt = (d + timedelta(days=1)).isoformat()
+        over = d + timedelta(days=1) < today
+        r["next_rested"] = rested.get(r["date"])
+        r["next_rhr"] = rhr.get(nxt) if over else None
+        r["next_active_min"] = active.get(nxt) if over else None
+
+
 def frame(conn, today: Optional[date] = None, days: Optional[int] = None) -> List[dict]:
     """One row per night: the outcomes, the dose factors and ``disruptors``' yes/no factors."""
     from sleepctl.learning import disruptors
+    today = today or datetime.now().date()
     tab = nm.table(conn, days=days, today=today)
     rows = []
     for d, x in tab.items():
@@ -133,6 +174,10 @@ def frame(conn, today: Optional[date] = None, days: Optional[int] = None) -> Lis
                      "next_mood": nxt.get("mood")})
     if not rows:
         return rows
+    try:
+        _daytime_outcomes(conn, rows, today or datetime.now().date())
+    except Exception:
+        pass
     # yes/no factors exactly as the disruptor analysis derives them
     chips = disruptors.context_chips(conn)
     for r in rows:
@@ -143,6 +188,13 @@ def frame(conn, today: Optional[date] = None, days: Optional[int] = None) -> Lis
         disruptors._measured(conn, rows)       # late onset, warm room, short before, + _sensed
     except Exception:
         pass
+    try:
+        from sleepctl.learning import passive_factors
+        passive_factors.add_to_rows(conn, rows)
+    except Exception:
+        for r in rows:
+            for k in ("late_exertion", "steps", "busy_day", "away"):
+                r.setdefault(k, None)
     last_caf = _caffeine_last_hour(conn)
     screen = _screen(conn)
     beds = [r["bedtime_min"] for r in rows if r.get("bedtime_min") is not None]
@@ -231,7 +283,7 @@ def _sentence(when: str, olabel: str, unit: str, diff: float, lo: float, hi: flo
 def _signature(conn, today: date) -> tuple:
     sig = [today.isoformat()]
     for t in ("night_reference", "nightly_summaries", "eight_nights", "apple_health", "context",
-              "raw_samples", "events"):
+              "raw_samples", "events", "wake_review"):
         try:
             r = conn.execute(f"SELECT MAX(rowid) FROM {t}").fetchone()   # O(1), not a scan
             sig.append((t, r[0]))
