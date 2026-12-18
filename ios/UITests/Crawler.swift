@@ -100,8 +100,13 @@ class CrawlTestCase: XCTestCase {
         let b = app.tabBars.buttons[name]
         let night = app.buttons["night.plus"]
         _ = waitUntil(15) { b.exists || (name == "Bed" && night.exists) }
-        // already there (a tap on a tab bar that the night screen is about to hide is lost)
-        if name == "Bed" && (night.exists || !b.exists || b.isSelected) { return }
+        // already there (a tap on a tab bar that the night screen is about to hide is lost).
+        // Read the tab through a snapshot, which throws instead of failing the test: the night
+        // screen can hide the tab bar between `exists` and `isSelected` (testCantSleep, 2026-12-18).
+        if name == "Bed" {
+            if night.exists { return }
+            guard let snap = try? b.snapshot(), !snap.isSelected else { return }
+        }
         if b.exists { b.tap() }
     }
 
