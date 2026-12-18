@@ -319,6 +319,17 @@ public enum AlarmWindow {
         return now >= w.addingTimeInterval(-lead) && now <= w.addingTimeInterval(3600)
     }
 
+    /// The box's "ringing" / "snoozed", believed only from a status at most `freshFor` old: the
+    /// app starts on the status it saved last, and one saved while the alarm rang showed Snooze
+    /// at the next launch, hours later, until the first refresh (2026-12-17 CI).
+    public static let freshFor: TimeInterval = 180
+
+    public static func ringing(_ alert: WakeAlert?, statusAt: Date?, now: Date) -> Bool {
+        guard let a = alert, a.ringing == true || a.snoozedUntil != nil else { return false }
+        guard let at = statusAt else { return false }
+        return now.timeIntervalSince(at) <= freshFor
+    }
+
     /// "I'm awake" starts the morning light dose: offer "Lights off" for this long after it.
     public static let morningLightMin = 45.0
 
