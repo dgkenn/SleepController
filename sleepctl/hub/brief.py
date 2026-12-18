@@ -274,14 +274,30 @@ def _parse(ts) -> Optional[datetime]:
     return nm.parse_local(ts) if ts else None
 
 
+def _iso_local(d: Optional[datetime]) -> Optional[str]:
+    """With the box's UTC offset: the phone may be in another time zone (travelling), and a
+    bare local time read in the phone's zone was hours off (2026-12-18)."""
+    if d is None:
+        return None
+    try:
+        return d.astimezone().isoformat(timespec="seconds")
+    except Exception:
+        return d.isoformat(timespec="seconds")
+
+
 def _freshness(conn, now: datetime) -> dict:
     data = None
-    for sql in ("SELECT MAX(updated) FROM night_reference",
-                "SELECT MAX(wake_time) FROM nightly_summaries"):
+    # the night's own data; the bed's last reading when the summaries carry no time (an empty
+    # data_as_of made the app say "Updated just now" about old data, 2026-12-18)
+    for sql in ("SELECT MAX(updated) FROM night_reference WHERE updated <> ''",
+                "SELECT MAX(wake_time) FROM nightly_summaries",
+                "SELECT ts FROM raw_samples ORDER BY rowid DESC LIMIT 1"):
         r = _safe(lambda: conn.execute(sql).fetchone())
         data = data or _safe(lambda: _parse(r[0]))
+    # a routine row is written by the box itself: it says nothing about the phone syncing
     rows = _safe(lambda: conn.execute(
-        "SELECT received FROM apple_health ORDER BY rowid DESC "
+        "SELECT received FROM apple_health WHERE extra IS NULL "
+        "OR extra NOT LIKE '%\"source\": \"routine\"%' ORDER BY rowid DESC "
         f"LIMIT {HEALTH_ROWS}").fetchall(), []) or []
     seen = [d for d in (_safe(lambda r=r: _parse(r[0])) for r in rows) if d is not None]
     health = max(seen) if seen else None
@@ -292,7 +308,7 @@ def _freshness(conn, now: datetime) -> dict:
         stale = True
         when = f"{health:%H:%M}" if health.date() == now.date() else f"{health:%a %H:%M}"
         note = f"Apple Health hasn't synced since {when}."
-    iso = lambda d: None if d is None else d.isoformat(timespec="seconds")   # noqa: E731
+    iso = _iso_local
     return {"data_as_of": iso(data), "health_as_of": iso(health), "stale": stale, "note": note}
 
 
@@ -327,7 +343,7 @@ def build(conn_or_repo, now: Optional[datetime] = None) -> dict:
     verdicts = _safe(lambda: actions.verdicts(repo or conn, now), []) or []
 
     out = {
-        "generated": now.isoformat(timespec="seconds"),
+        "generated": _iso_local(now),
         "phase": phase,
         "headline": _safe(lambda: _headline(night, conn, today, phase),
                           "No sleep data for last night yet.") or "No sleep data for last night yet.",

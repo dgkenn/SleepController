@@ -132,3 +132,11 @@ def test_the_hub_is_login_gated():
     assert anon.get("/brief/actions").status_code in (401, 403)
     assert anon.post("/brief/actions/x/accept").status_code in (401, 403)
     assert anon.post("/brief/actions/x/decline").status_code in (401, 403)
+
+
+def test_declining_an_id_never_offered_is_404_and_stores_nothing(auth_client, repo):
+    """2026-12-18: any id could be declined, leaving a junk row per request."""
+    assert auth_client.post("/brief/actions/never-offered/decline",
+                            json={"days": 3}).status_code == 404
+    n = repo.conn.execute("SELECT COUNT(*) FROM hub_actions WHERE id = 'never-offered'").fetchone()
+    assert n[0] == 0

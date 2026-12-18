@@ -18,9 +18,36 @@ public enum APIError: LocalizedError {
             // a whole sentence (UnreachableReason) is shown as it is
             if why.hasSuffix(".") || why.hasSuffix(")." ) { return why }
             return "Can't reach the bed's computer (\(why))."
-        case .http(let code, let body): return "The bed's computer said \(code): \(body)"
+        case .http(let code, let body): return APIError.httpText(code, body)
         case .decoding(let why): return "Unexpected reply (\(why))."
         }
+    }
+}
+
+extension APIError {
+    /// The box's own reason, not its raw JSON: `{"detail": "an experiment is already running"}`
+    /// showed as-is under the brief's buttons (2026-12-18). Pydantic's list form gives its
+    /// first message.
+    public static func httpText(_ code: Int, _ body: String) -> String {
+        var reason: String? = nil
+        if let data = body.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let d = obj["detail"] as? String {
+                reason = d
+            } else if let list = obj["detail"] as? [[String: Any]], let m = list.first?["msg"] as? String {
+                reason = m
+            }
+        }
+        if code == 404, reason == "no such action" {
+            return "That suggestion has changed. Pull down to refresh."
+        }
+        if let r = reason, !r.isEmpty {
+            let first: String = r.prefix(1).uppercased()
+            let rest: String = String(r.dropFirst())
+            return "The bed's computer said no: \(first)\(rest)."
+        }
+        let short: String = String(body.prefix(160))
+        return "The bed's computer said \(code): \(short)"
     }
 }
 

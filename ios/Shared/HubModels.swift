@@ -190,6 +190,12 @@ public enum HubWords {
     }
 
     static func parse(_ s: String, calendar: Calendar) -> Date? {
+        // with the box's UTC offset (2026-12-18 on): right in any time zone the phone is in
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: s) { return d }
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: s) { return d }
         let f = DateFormatter()
         f.calendar = calendar
         f.timeZone = calendar.timeZone

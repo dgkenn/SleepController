@@ -197,7 +197,8 @@ private struct BriefContent: View {
     }
 
     @ViewBuilder private var freshnessLine: some View {
-        let asOf: String? = brief.freshness?.dataAsOf ?? brief.generated
+        // only the data's own time: the brief's "generated" is always now (2026-12-18)
+        let asOf: String? = brief.freshness?.dataAsOf
         let line: String? = HubWords.updated(asOf: asOf)
         VStack(alignment: .leading, spacing: 2) {
             if let l = line { Text(l).font(.caption2).foregroundStyle(.secondary) }

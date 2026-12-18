@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
@@ -63,10 +64,19 @@ def validate(raw) -> List[dict]:
         if not _ID.match(rid) or rid in seen:
             raise ValueError("routine ids must be unique and plain")
         seen.add(rid)
-        out.append({"id": rid, "kind": kind, "label": str(r.get("label") or kind)[:60],
+        out.append({"id": rid, "kind": kind, "label": _clean_label(r.get("label"), kind),
                     "amount": float(amount), "time": t, "days": sorted(set(days)),
                     "on": bool(r.get("on", True))})
     return out
+
+
+def _clean_label(raw, kind: str) -> str:
+    """Printable text only: a label is shown in the brief and in pushes, so no newlines,
+    control or direction-override characters (2026-12-18)."""
+    text = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
+                   for ch in str(raw or ""))
+    text = " ".join(text.split())[:60]
+    return text or kind
 
 
 def load(conn) -> List[dict]:
@@ -168,6 +178,7 @@ def materialise(conn, now: datetime) -> int:
     """Write today's due routine rows (time passed, applies today, no real log within 3 h,
     not already handled). Returns how many were written."""
     routines = load(conn)
+    reconcile(conn, now, routines)        # first: a replaced routine's row must not block
     wrote = 0
     done = _done(conn)
     today = now.date()
@@ -185,15 +196,26 @@ def materialise(conn, now: datetime) -> int:
         if _real_near(conn, metric, t):
             continue                      # the real log wins
         extra = json.dumps({"source": "routine", "routine_id": r["id"], "label": r["label"]})
-        cur = conn.execute("INSERT OR IGNORE INTO apple_health (ts, metric, value, extra, "
-                           "received) VALUES (?,?,?,?,?)",
-                           (_stamp(t), metric, r["amount"], extra, now.isoformat(timespec="seconds")))
-        wrote += cur.rowcount or 0
+        wrote += _insert(conn, t, metric, r["amount"], extra, now)
     if changed:
         _save_done(conn, done, today)
     reconcile(conn, now, routines)
     conn.commit()
     return wrote
+
+
+def _insert(conn, t: datetime, metric: str, amount: float, extra: str, now: datetime) -> int:
+    """One routine row at ``t``, or the first free second after it: apple_health is keyed on
+    (ts, metric), so two routines at the same minute ("coffee" and "espresso" at 08:00) used to
+    collide and the second was silently dropped (2026-12-18)."""
+    for sec in range(60):
+        cur = conn.execute("INSERT OR IGNORE INTO apple_health (ts, metric, value, extra, "
+                           "received) VALUES (?,?,?,?,?)",
+                           (_stamp(t + timedelta(seconds=sec)), metric, amount, extra,
+                            now.isoformat(timespec="seconds")))
+        if cur.rowcount:
+            return 1
+    return 0
 
 
 def counted_today(conn, now: datetime) -> List[dict]:

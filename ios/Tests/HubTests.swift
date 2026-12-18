@@ -157,4 +157,31 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(APIError.unreachable("timed out").errorDescription,
                        "Can't reach the bed's computer (timed out).")
     }
+
+    // 2026-12-18 breaking points
+
+    func testARefusalShowsTheBoxsReasonNotItsJSON() {
+        let busy: String = APIError.httpText(409, #"{"detail":"an experiment is already running"}"#)
+        XCTAssertEqual(busy, "The bed's computer said no: An experiment is already running.")
+        XCTAssertEqual(APIError.httpText(404, #"{"detail":"no such action"}"#),
+                       "That suggestion has changed. Pull down to refresh.")
+        let pyd: String = APIError.httpText(422, #"{"detail":[{"msg":"Input should be a valid integer"}]}"#)
+        XCTAssertEqual(pyd, "The bed's computer said no: Input should be a valid integer.")
+        XCTAssertEqual(APIError.httpText(500, "Internal Server Error"),
+                       "The bed's computer said 500: Internal Server Error")
+    }
+
+    func testUpdatedUsesTheBoxsOffsetInAnyTimeZone() {
+        // the box (UTC-5) says 06:00 local = 11:00 UTC; the phone is in Tokyo (UTC+9)
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let now = Date(timeIntervalSince1970: 1_797_505_200)        // 2026-12-17T11:00:00Z
+        let line: String? = HubWords.updated(asOf: "2026-12-17T06:00:00-05:00", now: now.addingTimeInterval(1800),
+                                             calendar: tokyo)
+        XCTAssertEqual(line, "Updated 30 min ago")
+        // fractional seconds too
+        let frac: String? = HubWords.updated(asOf: "2026-12-17T06:00:00.250-05:00", now: now.addingTimeInterval(120),
+                                             calendar: tokyo)
+        XCTAssertEqual(frac, "Updated 1 min ago")
+    }
 }

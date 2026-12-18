@@ -81,4 +81,7 @@ def brief_decline(action_id: str, body: DeclineBody | None = None, repo=Depends(
                   user: str = AuthDep):
     from sleepctl.hub import actions
     aid = _action_id(action_id)
-    return actions.decline(repo, aid, body.days if body else None)
+    try:
+        return actions.decline(repo, aid, body.days if body else None)
+    except actions.UnknownAction:
+        raise HTTPException(status_code=404, detail="no such action")

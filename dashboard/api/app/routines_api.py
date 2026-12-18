@@ -10,10 +10,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List
+from typing import List, Union
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import Field
+from pydantic import Field, StrictFloat, StrictInt
 
 from app.db import get_repo
 from app.request_safety import SafeJSONResponse, StrictJSONRoute, StrictModel as BaseModel
@@ -34,7 +34,7 @@ class RoutineBody(BaseModel):
     id: str = Field("", max_length=40)
     kind: str = Field(..., max_length=20)
     label: str = Field("", max_length=60)
-    amount: float
+    amount: Union[StrictInt, StrictFloat]     # not "95" or true (a 1 mg coffee), 2026-12-18
     time: str = Field(..., max_length=5)
     days: List[int] = Field(..., max_length=7)
     on: bool = True

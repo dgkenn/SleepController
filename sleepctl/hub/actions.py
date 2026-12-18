@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -72,6 +73,11 @@ class Conflict(ActionError):
 
 
 # ------------------------------------------------------------------ plumbing
+#: accept / decline are check-then-act (is an experiment running? then start one): one at a
+#: time, or a double tap that lands as two requests starts two experiments (2026-12-18).
+_ACT_LOCK = threading.Lock()
+
+
 def _conn(x):
     return getattr(x, "conn", x)
 
@@ -312,6 +318,11 @@ def _definition(conn, action_id: str, now: datetime) -> Optional[dict]:
 def accept(repo_or_conn, action_id: str, now: Optional[datetime] = None) -> dict:
     """Accept an action the box offered. Returns the Tracked dict. Raises ``UnknownAction``
     (never offered) or ``Conflict`` (an experiment is already running)."""
+    with _ACT_LOCK:
+        return _accept(repo_or_conn, action_id, now)
+
+
+def _accept(repo_or_conn, action_id: str, now: Optional[datetime] = None) -> dict:
     now = _now(now)
     repo = _repo(repo_or_conn)
     conn = repo.conn
@@ -352,6 +363,13 @@ def accept(repo_or_conn, action_id: str, now: Optional[datetime] = None) -> dict
     return _public_tracked(row)
 
 
+def _stop_experiment(repo_or_conn, exp_id: int) -> None:
+    """Stopping from the brief stops the experiment itself, not just its row here: otherwise the
+    bed kept alternating its settings while the app said "stopped" (2026-12-18)."""
+    from sleepctl.experiments import stop_experiment
+    stop_experiment(_repo(repo_or_conn), exp_id)
+
+
 def _bind_loop(conn, exp_id: int, factor: Optional[str]) -> None:
     """Tie the experiment to its driver factor so the closed loop completes it and feeds the
     evidence gate (``insight.loop`` binds only the experiments it proposed itself)."""
@@ -370,19 +388,29 @@ def decline(conn_or_repo, action_id: str, days: Optional[int] = None,
             now: Optional[datetime] = None) -> dict:
     """Not now: the action is not offered again for ``days`` (default 14). Declining something
     running stops it (and turns its reminder off)."""
+    with _ACT_LOCK:
+        return _decline(conn_or_repo, action_id, days, now)
+
+
+def _decline(conn_or_repo, action_id: str, days: Optional[int], now: Optional[datetime]) -> dict:
     conn = _conn(conn_or_repo)
     now = _now(now)
     action_id = clean_id(action_id)
     days = DEFAULT_DECLINE_DAYS if days is None else max(1, min(365, int(days)))
-    row = _get(conn, action_id) or {"id": action_id, "type": "open", "label": "", "detail": "",
-                                    "params": {}}
+    row = _get(conn, action_id)
+    if row is None:              # never offered: nothing to decline (no row for junk ids)
+        raise UnknownAction(action_id)
     if row.get("state") == "accepted" and row.get("status") == "running":
         row["status"] = "stopped"
         if row.get("type") == "reminder":
             key = (row.get("params") or {}).get("reminder")
             if key in REMINDER_KEYS:
                 set_reminder(conn, key, None)
+        elif row.get("type") == "experiment" and row.get("exp_id"):
+            _stop_experiment(conn_or_repo, int(row["exp_id"]))
         row["state"] = "declined"
+    elif row.get("state") == "accepted":
+        pass                     # done / stopped: keep the record of what you tried
     else:
         row["state"] = "declined"
         row["status"] = None

@@ -137,3 +137,10 @@ def test_tick_notes_presence_overnight(repo, monkeypatch):
     monkeypatch.setattr(services, "presence_state", lambda r: {"at_home": False})
     hub_jobs.tick(repo, datetime(2026, 6, 4, 23, 30))
     assert pf.away_nights(repo.conn).get("2026-06-04") == 1
+
+
+@pytest.mark.parametrize("amount", [True, "95"])
+def test_an_amount_must_be_a_number_not_a_bool_or_text(api, amount):
+    """2026-12-18: ``true`` was stored as a 1 mg coffee and ``"95"`` was coerced."""
+    assert api.put("/routines", json={"routines": [{**COFFEE, "amount": amount}]}).status_code == 422
+    assert api.get("/routines").json()["routines"] == []
