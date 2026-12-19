@@ -25,7 +25,13 @@ final class PhoneScreensTests: CrawlTestCase {
     }
 
     func testHomeBedtime() {
-        crawl("Bed · bedtime", open: { launch(localHour: 22.75); tab("Bed") }, here: onHome)
+        // The app opens on the status it saved last: one saved while the previous test's alarm
+        // rang still shows Snooze for a moment (it is believed for 3 min, so a phone opened from
+        // a ringing alarm shows it at once). Wait for the box's own answer before pressing.
+        crawl("Bed · bedtime", open: { [unowned self] in
+            launch(localHour: 22.75); tab("Bed")
+            _ = waitUntil(15) { !self.app.buttons["alarm.snooze"].exists }
+        }, here: onHome)
     }
 
     func testHomeNight() {

@@ -89,10 +89,6 @@ final class AppModel {
     /// True unless the box answered 401 (its login is switched on): then the sign-in screen shows.
     var loggedIn: Bool = true
     var lastUpdated: Date? = Store.shared.lastStatusAt
-    /// When this launch last heard the box itself (never the saved status): Snooze / Alarm off
-    /// follow only a live "ringing". A status saved a minute before a relaunch still looked fresh
-    /// and showed Snooze for an alarm the box had already cleared (2026-12-18 CI).
-    private var liveStatusAt: Date?
 
     /// The day at a glance (GET /watch/today) and where you are: the Bed tab's hero follows them.
     /// Cached (under a day old) so Bed opens as it was last time: without it the day's cards
@@ -282,7 +278,6 @@ final class AppModel {
             let changedWake = s.wake != status?.wake || s.wakeAlert != status?.wakeAlert
             status = s
             lastUpdated = Date()
-            liveStatusAt = lastUpdated
             pollFailures = 0
             pollTrouble = false
             let pendingOld = Date().timeIntervalSince(pendingAt ?? .distantPast) > 15
@@ -708,7 +703,7 @@ final class AppModel {
     /// runs or the alarm rings: Bed shows Snooze / Lights off / Alarm off / I'm awake.
     func alarmNear(now: Date = Date()) -> Bool {
         let s = status
-        if AlarmWindow.ringing(s?.wakeAlert, statusAt: liveStatusAt, now: now) { return true }
+        if AlarmWindow.ringing(s?.wakeAlert, statusAt: lastUpdated, now: now) { return true }
         guard s?.isSessionRunning ?? false else { return false }
         return AlarmWindow.near(wake: s?.wakeDate(now: now), windowMin: s?.wake?.windowMin, now: now)
     }
