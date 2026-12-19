@@ -266,7 +266,13 @@ def build_app(dirpath: str):
         p = os.path.join(dirpath, "daemon_exits.log")
         if os.path.exists(p):
             exits = open(p).read()[-500:]
-        return {"ok": True, "daemon_tick_age_s": age, "daemon_exits": exits}
+        # the night seeded minute by minute (its cold-wake step marks it): past midnight the
+        # daemon's own evening becomes "last night", so tests that need the seeded markers ask
+        # for this date (BoxDataFlowTests failed at 00:17 UTC, 2026-12-19)
+        seeded = _rows("SELECT night_date FROM interventions WHERE reason = 'cold wake' "
+                       "ORDER BY id LIMIT 1")
+        return {"ok": True, "daemon_tick_age_s": age, "daemon_exits": exits,
+                "seeded_night": seeded[0]["night_date"] if seeded else None}
 
     @app.get("/__test__/requests")
     def t_requests(since: int = 0):

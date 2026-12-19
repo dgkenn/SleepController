@@ -78,9 +78,12 @@ final class BoxDataFlowTests: XCTestCase {
             XCTAssertNotNil(r.baselines, "records' baselines must arrive as a list")
             return "\(r.baselines?.count ?? 0) baselines"
         }
-        // the aligned night timeline: last night is seeded minute by minute (fake_box.py)
+        // the aligned night timeline: last night is seeded minute by minute (fake_box.py). Ask
+        // for that night by date: past midnight UTC the box's own simulated evening is newer.
+        let health = box.send("GET", "/__test__/health") as? [String: Any]
+        let seeded = health?["seeded_night"] as? String
         await read("GET /datacenter/night-timeline") {
-            let r = try await self.api.nightTimeline()
+            let r = try await self.api.nightTimeline(date: seeded)
             let t = try XCTUnwrap(NightTimelineMath.prepare(r), "last night must have a timeline")
             XCTAssertTrue(t.hasStages, "stages")
             XCTAssertFalse(t.hr.isEmpty, "heart rate")

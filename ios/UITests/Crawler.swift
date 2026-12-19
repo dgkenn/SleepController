@@ -314,7 +314,9 @@ class CrawlTestCase: XCTestCase {
     @discardableResult
     func tapScrolling(_ key: String, opened: (() -> Bool)? = nil) -> Bool {
         waitQuiet()
-        guard scrollTo(key) != nil else { return false }
+        // 14 swipes to open a screen: the daily brief on top of Today left "Apple Health sync",
+        // its last row, just past 8 (testHealth, 2026-12-19)
+        guard scrollTo(key, swipes: 14) != nil else { return false }
         // The scroll brought new cards on screen and they fill in as their reads arrive: with
         // weeks of history the Today tab kept growing for seconds, and the row moved a row
         // down between the look and the tap ("Your experiments" opened Travel, 2026-12-17).
@@ -323,7 +325,7 @@ class CrawlTestCase: XCTestCase {
         // (2026-12-17), a tap taken by the list as the end of its scroll.
         for attempt in 0..<3 {
             waitQuiet(1.5, timeout: 12)
-            guard let f = scrollTo(key) else { return attempt > 0 }
+            guard let f = scrollTo(key, swipes: 14) else { return attempt > 0 }
             tapNow(settled(f))
             guard let opened else { return true }
             if waitUntil(4, opened) { return true }

@@ -198,7 +198,11 @@ final class PhoneScreensTests: CrawlTestCase {
 
     func testSystemNights() {
         crawl("Data · System · Nights", open: { [unowned self] in
-            launch(); tab("Data"); tapScrolling("data.system"); tapScrolling("system.nights")
+            launch(); tab("Data")
+            // a tap taken while the Data tab was still filling in left System or Nights unopened
+            // (2026-12-19, twice): try again from a fresh look when the screen didn't change
+            tapScrolling("data.system", opened: { self.app.navigationBars["System"].exists })
+            tapScrolling("system.nights", opened: { self.app.navigationBars["Nights"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Nights"].exists })
     }
 
