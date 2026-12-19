@@ -75,6 +75,17 @@ CATALOG: tuple = (
      "store": ("nudges", "daylight"), "tags": ("sleepctl-nudge-daylight",),
      "why": "Late morning, when Health has seen no outdoor light today: morning light keeps "
             "tonight's sleep on time."},
+    {"key": "caffeine_cutoff", "group": "coaching", "fresh_h": 1, "title": "Caffeine cutoff",
+     "store": ("nudges", "caffeine_cutoff"), "tags": ("sleepctl-nudge-caffeine_cutoff",),
+     "why": "15 minutes before your last-coffee time, on days you have caffeine: late caffeine "
+            "costs you deep sleep (docs/HUB.md)."},
+    {"key": "wind_down", "group": "coaching", "fresh_h": 1, "title": "Wind down",
+     "store": ("nudges", "wind_down"), "tags": ("sleepctl-nudge-wind_down",),
+     "why": "An hour before your usual bedtime: dim the lights, screens away."},
+    {"key": "easy_day", "group": "coaching", "fresh_h": 4, "title": "Easy day after a short night",
+     "store": ("nudges", "easy_day"), "tags": ("sleepctl-nudge-easy_day",),
+     "why": "The morning after a short or poor night: keep caffeine early and skip a late hard "
+            "workout."},
     {"key": "nap", "group": "coaching", "fresh_h": 2, "title": "A nap would help",
      "store": ("day", "nap"),
      "tags": ("sleepctl-day-nap",),

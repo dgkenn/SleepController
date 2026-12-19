@@ -14,10 +14,40 @@ public enum APIError: LocalizedError {
         switch self {
         case .notLoggedIn: return "Not signed in."
         case .unauthorized: return "Your sign-in expired. Sign in again."
-        case .unreachable(let why): return "Can't reach the bed's computer (\(why))."
-        case .http(let code, let body): return "The bed's computer said \(code): \(body)"
+        case .unreachable(let why):
+            // a whole sentence (UnreachableReason) is shown as it is
+            if why.hasSuffix(".") || why.hasSuffix(")." ) { return why }
+            return "Can't reach the bed's computer (\(why))."
+        case .http(let code, let body): return APIError.httpText(code, body)
         case .decoding(let why): return "Unexpected reply (\(why))."
         }
+    }
+}
+
+extension APIError {
+    /// The box's own reason, not its raw JSON: `{"detail": "an experiment is already running"}`
+    /// showed as-is under the brief's buttons (2026-12-18). Pydantic's list form gives its
+    /// first message.
+    public static func httpText(_ code: Int, _ body: String) -> String {
+        var reason: String? = nil
+        if let data = body.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let d = obj["detail"] as? String {
+                reason = d
+            } else if let list = obj["detail"] as? [[String: Any]], let m = list.first?["msg"] as? String {
+                reason = m
+            }
+        }
+        if code == 404, reason == "no such action" {
+            return "That suggestion has changed. Pull down to refresh."
+        }
+        if let r = reason, !r.isEmpty {
+            let first: String = r.prefix(1).uppercased()
+            let rest: String = String(r.dropFirst())
+            return "The bed's computer said no: \(first)\(rest)."
+        }
+        let short: String = String(body.prefix(160))
+        return "The bed's computer said \(code): \(short)"
     }
 }
 
@@ -97,8 +127,14 @@ public final class APIClient: @unchecked Sendable {
         let bases = orderedBases()
         if bases.isEmpty { throw APIError.unreachable("no address set") }
         var lastError = "no answer"
+        var triedLocal = false
+        var triedRemote = false
+        let localBase: String? = APIClient.url(store.localURL)?.absoluteString
+        let remoteBase: String? = APIClient.url(store.remoteURL)?.absoluteString
         for base in bases {
             guard let url = URL(string: base.absoluteString + path) else { continue }
+            if base.absoluteString == localBase { triedLocal = true }
+            if base.absoluteString == remoteBase { triedRemote = true }
             var req = URLRequest(url: url)
             req.httpMethod = method
             if let wait = APIClient.patience(method: method, path: path) { req.timeoutInterval = wait }
@@ -129,7 +165,12 @@ public final class APIClient: @unchecked Sendable {
                 continue
             }
         }
-        throw APIError.unreachable(lastError)
+        if lastError == "no answer" && !triedLocal && !triedRemote { throw APIError.unreachable(lastError) }
+        let why: String = UnreachableReason.text(
+            atHome: store.atHome,
+            remoteBlank: store.remoteURL.trimmingCharacters(in: .whitespaces).isEmpty,
+            triedLocal: triedLocal, triedRemote: triedRemote)
+        throw APIError.unreachable(why)
     }
 
     /// How long a read may take before the app gives up on it, when that is longer than the
@@ -291,6 +332,54 @@ public final class APIClient: @unchecked Sendable {
     /// The morning check-in (`POST /checkin`), rested on the box's 0-10 scale.
     public func checkin(rested: Double) async throws {
         try await request("POST", "/checkin", json: ["rested": max(0, min(10, rested))])
+    }
+}
+
+
+// MARK: the hub (docs/HUB.md)
+
+public extension APIClient {
+    /// The daily brief (GET /brief).
+    func brief() async throws -> HubBrief {
+        try decode(HubBrief.self, try await request("GET", "/brief"))
+    }
+
+    /// Accepts the brief's action or the weekly proposal (POST /brief/actions/{id}/accept).
+    @discardableResult
+    func acceptAction(id: String) async throws -> HubAcceptReply {
+        let data = try await request("POST", "/brief/actions/\(APIClient.pathPart(id))/accept", json: [:])
+        return try decode(HubAcceptReply.self, data)
+    }
+
+    /// "Not now": the action is not offered again for `days` (POST .../decline).
+    func declineAction(id: String, days: Int = 14) async throws {
+        try await request("POST", "/brief/actions/\(APIClient.pathPart(id))/decline",
+                          json: ["days": days])
+    }
+
+    /// What was accepted, and how it turned out (GET /brief/actions).
+    func trackedActions() async throws -> [HubTracked] {
+        try decode(HubTrackedReply.self, try await request("GET", "/brief/actions")).tracked ?? []
+    }
+
+    func routines() async throws -> RoutinesReply {
+        try decode(RoutinesReply.self, try await request("GET", "/routines"))
+    }
+
+    /// Saves the whole list (PUT /routines); the reply is the saved list.
+    @discardableResult
+    func putRoutines(_ list: [Routine]) async throws -> RoutinesReply {
+        let rows: [[String: Any]] = list.map { (r: Routine) -> [String: Any] in
+            ["id": r.id, "kind": r.kind, "label": r.label, "amount": r.amount,
+             "time": r.time, "days": r.days, "on": r.on]
+        }
+        let data = try await request("PUT", "/routines", json: ["routines": rows])
+        return try decode(RoutinesReply.self, data)
+    }
+
+    static func pathPart(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)?
+            .replacingOccurrences(of: "/", with: "%2F") ?? s
     }
 }
 

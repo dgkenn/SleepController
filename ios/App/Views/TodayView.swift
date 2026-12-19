@@ -11,6 +11,7 @@ struct TodayView: View {
         let _ = PerfProbe.render("TodayView")
         NavigationStack {
             Form {
+                BriefSection()
                 Section {
                     QuickLogBar()
                 } header: { Text("Log it") } footer: {

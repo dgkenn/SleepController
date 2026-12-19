@@ -142,6 +142,77 @@ struct WeeklyReviewCard: View {
                     .controlSize(.large)
                     .disabled(started == key)
                 }
+                WeeklyHubParts(week: w)
+            }
+        }
+    }
+}
+
+/// The review's hub parts (docs/HUB.md part 7): what was learned, what the bed changed, what
+/// is still unknown, and one proposal you can take or leave (the brief's accept / decline).
+struct WeeklyHubParts: View {
+    let week: WeeklyReview
+    @State private var answered: String?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let learned: [HubLearned] = week.learned ?? []
+            let changed: [String] = week.bedChanged ?? []
+            let unknowns: [HubUnknown] = week.unknowns ?? []
+            if !learned.isEmpty {
+                Text("What we learned").font(.footnote.weight(.semibold))
+                ForEach(Array(learned.enumerated()), id: \.offset) { item in
+                    Text(item.element.text ?? "").font(.footnote)
+                }
+            }
+            if !changed.isEmpty {
+                Text("What the bed changed").font(.footnote.weight(.semibold))
+                ForEach(changed, id: \.self) { Text($0).font(.footnote) }
+            }
+            if !unknowns.isEmpty {
+                Text("Still unknown").font(.footnote.weight(.semibold))
+                ForEach(Array(unknowns.enumerated()), id: \.offset) { item in
+                    Text((item.element.label ?? "") + ": " + (item.element.needs ?? ""))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let e = error { ErrorBanner(text: e) }
+            if let p = week.proposal { proposalRow(p) }
+        }
+    }
+
+    @ViewBuilder private func proposalRow(_ p: HubAction) -> some View {
+        Text("One change to try").font(.footnote.weight(.semibold))
+        Text(p.label ?? "").font(.subheadline.weight(.medium))
+        if let d = p.detail { Text(d).font(.footnote).foregroundStyle(.secondary) }
+        if let a = answered {
+            Text(a).font(.footnote).foregroundStyle(.secondary)
+        } else {
+            HStack(spacing: 10) {
+                Button("Accept") { answer(p, accept: true) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("weekly.accept")
+                Button("Not now") { answer(p, accept: false) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("weekly.decline")
+            }
+        }
+    }
+
+    private func answer(_ p: HubAction, accept: Bool) {
+        Task {
+            do {
+                if accept {
+                    try await APIClient.shared.acceptAction(id: p.id)
+                    answered = "Started. It will be checked for you."
+                } else {
+                    try await APIClient.shared.declineAction(id: p.id, days: 14)
+                    answered = "Left for now."
+                }
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
             }
         }
     }

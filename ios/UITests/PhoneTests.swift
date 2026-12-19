@@ -25,7 +25,13 @@ final class PhoneScreensTests: CrawlTestCase {
     }
 
     func testHomeBedtime() {
-        crawl("Bed · bedtime", open: { launch(localHour: 22.75); tab("Bed") }, here: onHome)
+        // The app opens on the status it saved last: one saved while the previous test's alarm
+        // rang still shows Snooze for a moment (it is believed for 3 min, so a phone opened from
+        // a ringing alarm shows it at once). Wait for the box's own answer before pressing.
+        crawl("Bed · bedtime", open: { [unowned self] in
+            launch(localHour: 22.75); tab("Bed")
+            _ = waitUntil(15) { !self.app.buttons["alarm.snooze"].exists }
+        }, here: onHome)
     }
 
     func testHomeNight() {
@@ -192,7 +198,11 @@ final class PhoneScreensTests: CrawlTestCase {
 
     func testSystemNights() {
         crawl("Data · System · Nights", open: { [unowned self] in
-            launch(); tab("Data"); tapScrolling("data.system"); tapScrolling("system.nights")
+            launch(); tab("Data")
+            // a tap taken while the Data tab was still filling in left System or Nights unopened
+            // (2026-12-19, twice): try again from a fresh look when the screen didn't change
+            tapScrolling("data.system", opened: { self.app.navigationBars["System"].exists })
+            tapScrolling("system.nights", opened: { self.app.navigationBars["Nights"].exists })
         }, here: { [unowned self] in self.app.navigationBars["Nights"].exists })
     }
 

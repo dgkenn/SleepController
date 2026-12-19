@@ -108,6 +108,9 @@ _ = await check("Check-in status") { try await api.checkinStatus() }
 _ = await check("Evening check-in status") { try await api.eveningCheckinStatus() }
 _ = await check("Alerts") { try await api.activeAlerts() }
 _ = await check("Nudges") { try await api.nudges() }
+_ = await check("Hub · Brief") { try await api.brief() }
+_ = await check("Hub · Tracked actions") { try await api.trackedActions() }
+_ = await check("Hub · Routines") { try await api.routines() }
 _ = await check("Notification prefs") { try await api.notificationPrefs() }
 let tpls = await check("Experiments · templates") { try await api.experimentTemplates() }
 // start one from the first template (a throwaway box), so the list and its analysis have one

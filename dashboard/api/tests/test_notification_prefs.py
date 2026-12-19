@@ -163,7 +163,8 @@ def test_switches_share_the_existing_configs(auth_client):
     assert on["air"] is False and on["nap"] is False and on["illness"] is False
     assert on["daylight"] is True and on["shower"] is True
     assert auth_client.get("/nudges/config").json() == {"air": False, "daylight": True,
-                                                        "weekly": True}
+                                                        "weekly": True, "caffeine_cutoff": True,
+                                                        "wind_down": True, "easy_day": True}
     assert auth_client.get("/day/nudges/config").json()["nap"] is False
     # ...and the other way round
     auth_client.put("/nudges/config", json={"weekly": False})
