@@ -1729,10 +1729,18 @@ class LiveDashboardDaemon(AppHoldMixin):
         key = "simple_hold_night_min" if self._simple() else "user_override_hold_min"
         return float(getattr(self.cfg.tunables, key, 60.0) or 60.0)
 
+    def _waive_cold_limit(self) -> None:
+        """A Manual temperature chosen in our own app is never a stray touch or the Pod's
+        automation, so the night cold limit does not ease it back tonight (2026-12-23: 72 F
+        would have gone to 80 F). Survives a restart."""
+        self._cold_waived_night = (datetime.now() - timedelta(hours=12)).date()
+        self._persist_power_state()
+
     async def _app_manual_set(self) -> None:
         """Manual's temperature, set in our app: locked on the bed for the same window (after
         it, Manual goes on holding it as before)."""
         self._user_override = None      # set through OUR UI: an instruction to us
+        self._waive_cold_limit()
         level = int(self.cycle.controller.thermal.to_level(self.manual_target_f))
         self._start_app_hold(level, self.manual_target_f, datetime.now(), self._app_hold_minutes())
         await self._send_app_hold(self._app_hold, datetime.now())
@@ -2231,6 +2239,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                     if self.mode != was:
                         if self.mode == "manual" and self._app_hold_active():
                             self.manual_target_f = float(self._app_hold["target_f"])
+                            self._waive_cold_limit()
                         elif self.mode != "manual":
                             self._end_app_hold(f"switched to {self.mode}")
                 elif t in ("set_temp", "nudge_temp") and self._app_change_is_override(p):
@@ -2428,6 +2437,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             payload = {"power_on": bool(self.power_on), "paused": bool(self.paused),
                        "away": bool(self.away), "mode": self.mode,
                        "manual_target_f": self.manual_target_f,
+                       "cold_waived_night": str(getattr(self, "_cold_waived_night", None) or ""),
                        "ts": datetime.now().isoformat()}
             self.repo.conn.execute(
                 "INSERT INTO settings_kv (key, value) VALUES (?,?) "
@@ -2451,6 +2461,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                 self.mode = d["mode"]
             if d.get("manual_target_f") is not None:
                 self.manual_target_f = float(d["manual_target_f"])
+            if d.get("cold_waived_night"):
+                self._cold_waived_night = datetime.fromisoformat(d["cold_waived_night"]).date()
             if not self.power_on or self.paused or self.away:
                 self._log(f"restored power state after restart: power_on={self.power_on} "
                           f"paused={self.paused} away={self.away}")
@@ -4944,6 +4956,11 @@ class LiveDashboardDaemon(AppHoldMixin):
         if edge is None:
             return None
         edge = float(edge)
+        # ...and once you have cooled the bed yourself tonight, "far below your range" is
+        # measured from where that left it, not from a range learned too warm.
+        cap = getattr(self.cycle.controller, "session_ceiling_f", None)
+        if cap is not None:
+            edge = min(edge, float(cap))
         return edge - float(getattr(t, "night_cold_margin_f", 4.0) or 0.0), edge
 
     def _cold_choice_waived(self, now) -> bool:

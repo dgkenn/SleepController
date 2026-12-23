@@ -61,3 +61,6 @@ account set it). A change made on that side by hand is left alone.
 A night in which the side read off for a fifth of the session, or the bed would not take its
 temperatures, is left out of every comfort and Autopilot learner. The scan runs before every
 attach of the learned profiles (start-up, "Going to sleep", the nightly close-out).
+
+A Manual temperature set in our app stays for the night, however cold: the night cold limit
+(for the Pod's own automation and stray touches) does not ease it back, also after a restart.

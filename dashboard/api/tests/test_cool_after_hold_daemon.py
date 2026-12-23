@@ -161,3 +161,30 @@ def test_nights_on_a_switched_off_side_are_dropped_before_the_band_is_learned():
     assert rev["neutral_f"] == round(good, 2) and rev["latest_f"] == good
     assert rev["prev_neutral_f"] is None
     assert d.cycle.controller.comfort_profile["neutral_f"] < level_to_fahrenheit(30)
+
+
+def test_a_cold_manual_setting_from_our_app_is_not_eased_back():
+    import asyncio
+    d, repo = _night()
+    d.mode, d.manual_target_f = "manual", 72.0       # 8 F under the range's cool edge
+    asyncio.run(d._app_manual_set())
+    now = datetime.now()
+    for minutes in (0, 61, 180):
+        t = now + timedelta(minutes=minutes)
+        if (t - timedelta(hours=12)).date() != (now - timedelta(hours=12)).date():
+            break                                    # the choice stands for this night only
+        d._limit_night_cold_manual(t)
+        assert d.manual_target_f == 72.0
+    # ...and a restart keeps both the temperature and the choice
+    fresh, _, _ = _daemon()
+    fresh._restore_power_state()
+    assert fresh.mode == "manual" and fresh.manual_target_f == 72.0
+    assert fresh._cold_choice_waived(datetime.now())
+
+
+def test_far_below_your_range_follows_your_own_cooling_tonight():
+    d, repo = _night()
+    assert d._night_cold_threshold_f() == (76.0, 80.0)
+    d.cycle.controller.session_ceiling_f = 72.3
+    threshold, edge = d._night_cold_threshold_f()
+    assert edge == 72.3 and threshold == 68.3
