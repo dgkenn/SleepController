@@ -116,6 +116,7 @@ struct BedContent: View {
             VStack(spacing: 14) {
                 BedTopSlot(phase: phase, now: now, go: go)
                 TempControlCard()
+                NightSourceLine()
                 if model.pollTrouble { TroubleRow() }
                 if light { MorningLightRow() }
                 QuickRows(now: now, go: go)
