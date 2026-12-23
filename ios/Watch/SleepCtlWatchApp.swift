@@ -236,6 +236,7 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     /// Daytime stress breathing (Watch/WatchStressCoach.swift): notifications + HR observer.
     func applicationDidFinishLaunching() {
         Task { @MainActor in WatchStressCoach.shared.activate() }
+        Task { @MainActor in await WatchBatteryReport.shared.reportIfDue() }
     }
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {

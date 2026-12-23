@@ -141,6 +141,22 @@ class LiveState:
             return None
         return round(min(1.0, (sum(recent) / len(recent)) / MOVE_FULL), 3)
 
+    def epoch(self, now: Optional[float] = None, window_s: float = 60.0) -> Optional[dict]:
+        """The last ``window_s`` seconds as one epoch for the no-Watch detector
+        (sleepctl/controller/no_watch.py): ``n_s`` seconds of feed, ``moving_s`` of them with a
+        real movement sample (>= :data:`MOVE_SECOND`), ``active_s`` with any activity, and the mean
+        activity 0..1. None when the stream is not live. Read-only."""
+        now = time.monotonic() if now is None else now
+        if not self.fresh(now):
+            return None
+        rows = [(m, mx, f) for t, m, mx, f in self._secs if now - t <= window_s]
+        if not rows:
+            return None
+        n = len(rows)
+        return {"n_s": n, "moving_s": sum(1 for _, mx, _ in rows if mx >= MOVE_SECOND),
+                "active_s": sum(1 for _, _, f in rows if f > 0),
+                "mean": round(min(1.0, (sum(m for m, _, _ in rows) / n) / MOVE_FULL), 4)}
+
     def presence(self, now: Optional[float] = None) -> Optional[bool]:
         """True while a person-like minute was seen in the last :data:`EMPTY_AFTER_S`; False once
         the live stream has covered that long without one; None when the stream is not live, or

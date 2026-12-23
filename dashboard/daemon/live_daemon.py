@@ -4162,6 +4162,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                       "simple_control": self._simple(),
                       # No live heart rate: the night follows the learned curve.
                       "curve": self._curve_status(),
+                      # The bed's own sensors on a night with no heart rate (docs/NO_WATCH.md).
+                      "no_watch": self._no_watch_status(),
                       # Why tonight's awakenings happened (noise / phone / unexplained).
                       "wake_causes": (getattr(self.cycle.controller, "wake_causes", None)
                                       or [])[-8:],
@@ -5794,6 +5796,65 @@ class LiveDashboardDaemon(AppHoldMixin):
         except Exception as exc:
             self._skip("autopilot tick count", exc)
 
+    #: Seconds between reads of the replay gate and the mode override (both change rarely).
+    _NO_WATCH_GATE_EVERY_S = 120.0
+
+    def _no_watch_mode_gate(self):
+        """``(mode, gate)``: the mode ("auto" | "on" | "off": ``settings_kv`` ``no_watch_mode`` over
+        the ``no_watch_mode`` tunable) and the replay report's verdict (``no_watch_gate``)."""
+        mono = time.monotonic()
+        cached = getattr(self, "_nw_cfg", None)
+        if cached is not None and mono - cached[0] < self._NO_WATCH_GATE_EVERY_S:
+            return cached[1], cached[2]
+        mode = str(getattr(self.cfg.tunables, "no_watch_mode", "auto") or "auto")
+        gate = None
+        try:
+            row = self.repo.conn.execute(
+                "SELECT value FROM settings_kv WHERE key='no_watch_mode'").fetchone()
+            if row and row[0]:
+                v = json.loads(row[0])
+                if v in ("auto", "on", "off"):
+                    mode = v
+            from sleepctl.eval import no_watch_replay
+            gate = no_watch_replay.load_gate(self.repo.conn)
+        except Exception as exc:
+            self._skip("no-watch gate", exc)
+        self._nw_cfg = (mono, mode, gate)
+        return mode, gate
+
+    def _no_watch_tick(self, now) -> None:
+        """Give the controller one epoch of the bed's own live feed (movement, breathing,
+        presence) per tick, with whether the bed is shared and which parts may act
+        (sleepctl/controller/no_watch.py). Reads the feed only; never writes to the bed."""
+        try:
+            from sleepctl.controller import no_watch
+            mode, gate = self._no_watch_mode_gate()
+            mono = time.monotonic()
+            last = getattr(self, "_nw_last_mono", None)
+            ep = None
+            # one epoch about a minute: a control tick every 30 s must not make 30-second epochs
+            if last is None or mono - last >= 55.0:
+                window = 60.0 if last is None else min(90.0, mono - last)
+                live = getattr(self.client, "live", None)
+                if live is not None:
+                    ep = no_watch.epoch_from_live(live, now, window_s=window)
+                self._nw_last_mono = mono
+            shared = bool((getattr(self, "_split_out", None) or {}).get("separate"))
+            self.cycle.controller.note_pod_live(ep, shared=shared,
+                                                acting=no_watch.acting(mode, gate))
+        except Exception as exc:
+            self._skip("no-watch feed", exc)
+
+    def _no_watch_status(self) -> dict:
+        mode, gate = self._no_watch_mode_gate()
+        st = self.cycle.controller.no_watch_status()
+        st["mode"] = mode
+        st["gate"] = ({"evaluated_at": gate.get("evaluated_at"), "nights": gate.get("nights"),
+                       "onset": (gate.get("onset") or {}).get("passed"),
+                       "awake": (gate.get("awake") or {}).get("passed"),
+                       "why": (gate.get("onset") or {}).get("why")} if gate else None)
+        return st
+
     def _curve_status(self) -> dict:
         ctl = self.cycle.controller
         onset = ctl.sleep_onset_time if getattr(ctl, "onset_assumed", False) else None
@@ -6478,6 +6539,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                     night_events.recent(self.repo.conn, minutes=10))
             except Exception as exc:
                 self._skip("night events", exc)
+            self._no_watch_tick(now)
             self._stage_log_before(frame, now)
             decision = self.cycle.decide(frame, self.context, now)
             if self._session_running():

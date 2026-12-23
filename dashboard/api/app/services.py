@@ -21,6 +21,7 @@ from sleepctl.ml.phenotype import correlate_with_outcome
 from sleepctl.ml.recommend import recommend_action
 
 from app import bridge
+from app import night_source
 from app.config import settings
 
 CFG = AppConfig.default()
@@ -362,6 +363,9 @@ def build_status(repo) -> dict:
         "bed_delivery": extra.get("bed_delivery"),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
+        # What is reading tonight, in one calm object (app/night_source.py):
+        # {source, since, works, missing, line}
+        "night_source": night_source.status(repo, rt),
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
@@ -2729,18 +2733,18 @@ _WEARABLE_BATTERY_HISTORY_KEY = "wearable_battery_history"
 _WEARABLE_BATTERY_HISTORY_MAX = 40
 
 
-def _append_battery_history(repo, pct: int, ts: str) -> None:
+def _append_battery_history(repo, pct: int, ts: str,
+                            key: str = _WEARABLE_BATTERY_HISTORY_KEY) -> None:
     """Append one reading, oldest-first, capped. Never raises -- a telemetry nicety must not be
     able to fail an ingest that is otherwise carrying real physiology."""
     try:
-        hist = _kv_get_json(repo, _WEARABLE_BATTERY_HISTORY_KEY) or []
+        hist = _kv_get_json(repo, key) or []
         if not isinstance(hist, list):
             hist = []
         if hist and hist[-1].get("pct") == pct:
             return                                  # unchanged; nothing to learn from it
         hist.append({"pct": pct, "ts": ts})
-        _kv_set_json(repo, _WEARABLE_BATTERY_HISTORY_KEY,
-                     hist[-_WEARABLE_BATTERY_HISTORY_MAX:])
+        _kv_set_json(repo, key, hist[-_WEARABLE_BATTERY_HISTORY_MAX:])
     except Exception:
         pass
 
@@ -2856,8 +2860,28 @@ def ingest_hr(repo, payload: dict) -> dict:
         # to last the night" and nothing more useful. Two readings give a discharge RATE, and a
         # rate answers the question that actually matters: will it still be running at wake time.
         _append_battery_history(repo, int(batt), _now_iso)
+        if source == "apple_watch":
+            # The Watch has its own figures (app/battery_reminder.py): never mixed with the
+            # armband's, whose runtime was measured on a different device.
+            _kv_set_json(repo, "wearable_battery:apple_watch",
+                         {"pct": int(batt), "ts": _now_iso, "source": source})
+            _append_battery_history(repo, int(batt), _now_iso,
+                                    "wearable_battery_history:apple_watch")
         if not payload.get("hr") and not payload.get("rr"):
             return {"ok": True, "battery_pct": int(batt), "ingested": 0}
+
+    # THE ARMBAND AS A BACKUP (app/armband_backup.py): with the setting on "auto" its samples are
+    # used only while the Watch has no fresh heart rate. On standby they are dropped here, so the
+    # two devices are never fused into one stream and the live channel has one writer. Off (the
+    # default), nothing changes.
+    if source == "verity":
+        try:
+            from app import armband_backup
+            if not armband_backup.gate(repo, "verity")["use"]:
+                return {"ok": True, "standby": True, "ingested": 0, "usable": False,
+                        "source": source}
+        except Exception:
+            pass
 
     # BATCH RMSSD -- kept for the data-quality guards below, which are deliberately about THIS
     # batch (an implausibly low per-batch RMSSD is the not-worn signature). NOT what gets
@@ -3469,6 +3493,15 @@ def evaluate_and_sync_health_alerts(repo, recent_errors: list[str] | None = None
     Eight Sleep cloud outage now actually crosses ``health_monitor``'s repeated-error
     threshold and pushes, instead of every real caller passing ``None`` forever."""
     rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+    try:    # is something other than the Watch reading the night? (app/night_source.py)
+        from app import night_source
+        _inp = night_source.gather(repo, rt)
+        if isinstance(rt.get("extra"), dict):
+            rt["extra"]["night_fallback_ok"] = night_source.extra_fallback_ok(
+                _inp["extra"], _inp["runtime_fresh"])
+            rt["extra"]["night_watch_dropped"] = night_source.watch_dropped(_inp)
+    except Exception:
+        pass
     if recent_errors is None:
         extra = rt.get("extra") or {}
         if isinstance(extra, dict):

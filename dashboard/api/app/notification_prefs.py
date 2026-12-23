@@ -63,6 +63,10 @@ CATALOG: tuple = (
      "tags": ("sleepctl-prebed",),
      "why": "Checked before bed, while you can still fix it: no heart-rate source, or the bed "
             "can't be reached."},
+    {"key": "watch_battery", "group": "bed", "title": "Charge your Watch before bed",
+     "tags": ("sleepctl-watch-battery",),
+     "why": "About two hours before your usual bedtime, when the Watch will not last the night "
+            "(or has not reported lately). Once an evening; not in quiet hours."},
     {"key": "system_down", "group": "bed", "title": "The bed's computer needs attention",
      "urgent": True, "tags": (),
      "why": "The computer that steers your bed stopped working properly."},

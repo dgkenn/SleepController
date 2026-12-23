@@ -626,7 +626,11 @@ function Start-Web {
 # unhealthy or skip the dead-man's-switch ping. Best-effort self-heal: relaunched if it isn't
 # running. A clean no-op when SLEEPCTL_VERITY is unset or the script/bleak aren't present yet.
 function Verity-Enabled {
-    return ($env:SLEEPCTL_VERITY -and $env:SLEEPCTL_VERITY -notin @("0","false","off","no"))
+    if ($env:SLEEPCTL_VERITY -and $env:SLEEPCTL_VERITY -notin @("0","false","off","no")) { return $true }
+    # The armband as an automatic backup (Settings > armband backup = "auto"): the API keeps this
+    # file in step with the setting (app/armband_backup.py), like .run\readonly. Read at runtime,
+    # so no deploy\.env edit and no restart.
+    return [bool](Test-Path (Join-Path $run "verity.auto"))
 }
 function Verity-Running {
     try {
@@ -873,7 +877,21 @@ function Ensure-MesaModel {
 }
 
 function Ensure-Verity {
-    if (-not (Verity-Enabled)) { return }
+    if (-not (Verity-Enabled)) {
+        # The backup was switched OFF at runtime: stop the forwarder this "auto" mode launched
+        # (marker written below). One launched under SLEEPCTL_VERITY=1 is never touched here.
+        $autoMarker = Join-Path $run "verity.auto.launched"
+        if (Test-Path $autoMarker) {
+            try {
+                Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.CommandLine -and $_.CommandLine -match 'verity_forwarder\.py' } |
+                    ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch {} }
+                Remove-Item -Path $autoMarker -Force -ErrorAction SilentlyContinue
+                Log "armband backup switched off: stopped the Verity forwarder"
+            } catch { Log "WARN: could not stop the backup Verity forwarder: $_" }
+        }
+        return
+    }
     $script = Join-Path $Root "scripts\verity_forwarder.py"
     if (-not (Test-Path $script)) { return }
     # One-time self-provisioning: install the bleak BLE stack the forwarder needs, so enabling the
@@ -984,6 +1002,9 @@ function Ensure-Verity {
             -ArgumentList @($script) `
             -RedirectStandardOutput "$run\verity.log" -RedirectStandardError "$run\verity.err" | Out-Null
         Set-Content -Path $hashMarker -Value $currentHash -Encoding ASCII
+        if (-not ($env:SLEEPCTL_VERITY -and $env:SLEEPCTL_VERITY -notin @("0","false","off","no"))) {
+            Set-Content -Path (Join-Path $run "verity.auto.launched") -Value "auto" -Encoding ASCII
+        }
         Log "launched Polar Verity forwarder (verity_forwarder.py)"
     } catch {
         Log "WARN: could not launch verity_forwarder: $_"

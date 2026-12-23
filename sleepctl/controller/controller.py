@@ -135,6 +135,8 @@ class SleepController:
         self.curve_events: list = []
         self.onset_assumed = False
         self._last_live_at: Optional[datetime] = None
+        # No-Watch mode (no_watch.py): the bed's own live feed, one epoch a minute.
+        self._init_no_watch()
         self.est_sleep_min: Optional[float] = None
         # Accrued time-in-stage since onset (the realized architecture so far).
         self._arch_deep_min = 0.0
@@ -2339,6 +2341,7 @@ class SleepController:
         self.onset_assumed = False
         self.curve_active = False
         self.curve_events = []
+        self._reset_no_watch()
         self._last_live_at = None
         self._cold_since = None
         self._cold_relief_f = 0.0
@@ -2616,15 +2619,22 @@ class SleepController:
         latency = float(getattr(self, "assumed_onset_latency_min", None)
                         or self.CURVE_DEFAULT_LATENCY_MIN)
         onset_at = entry + timedelta(minutes=latency)
-        if state is ControllerState.INDUCTION and now >= onset_at:
+        leave, stamp, seen = now >= onset_at, onset_at, None
+        if state is ControllerState.INDUCTION:
+            leave, stamp, seen = self._no_watch_onset(entry, onset_at, now)
+        if state is ControllerState.INDUCTION and leave:
             if self._sleep_onset_time is None:
-                self._sleep_onset_time = onset_at
+                self._sleep_onset_time = stamp
                 self.onset_assumed = True
-                self.curve_events.append({"ts": now.isoformat(), "event": "onset_assumed",
-                                          "onset": onset_at.isoformat(),
-                                          "latency_min": round(latency, 1)})
+                self.onset_source = "bed_sensors" if seen else "assumed"
+                self.curve_events.append({
+                    "ts": now.isoformat(),
+                    "event": "onset_bed_sensors" if seen else "onset_assumed",
+                    "onset": stamp.isoformat(), "latency_min": round(latency, 1)})
             self.sm.state = ControllerState.MAINTENANCE
-            self.sm.reason = (f"sleep assumed {latency:.0f} min after getting into bed "
+            self.sm.reason = ((f"sleep seen by the bed's own sensors (still, steady breathing "
+                               f"since {stamp:%H:%M})") if seen else
+                              f"sleep assumed {latency:.0f} min after getting into bed "
                               "(your usual; no live signal)")
             state = ControllerState.MAINTENANCE
 
@@ -2653,6 +2663,7 @@ class SleepController:
             # The phone picked up with no heart rate to see it: an awakening all the same. Same
             # answer as a detected one (COLD RESCUE warmth for WAKE_RECOVERY's 20 min), and the
             # same cause bookkeeping.
+            self._no_watch_awakening(now, t)
             if self._night_event_within(now, ("pickup",), self.PICKUP_AWAKE_S):
                 until = getattr(self, "_curve_awake_until", None)
                 if until is None or now > until:
@@ -2683,6 +2694,8 @@ class SleepController:
                 except Exception:
                     phase = ""
             why = f"{phase}phase of your learned curve ({off:+.1f}F)"
+            if getattr(self, "onset_source", None) == "bed_sensors":
+                why += " (sleep seen by the bed's own sensors)"
         self.thermal.settle_additive = False
         target_f, level = self.thermal.resolve(
             intent, objective, cfg.profile.hot_sleeper, self._last_target_f, None, None, now=now)
@@ -2707,6 +2720,101 @@ class SleepController:
             f"no live heart rate for {blind_min:.0f} min: {why}", 0.5, frame, wake_signals=[])
         self._record_decision(decision)
         return decision
+
+    # ------------------------------------------------------------------ no-Watch mode
+    def _init_no_watch(self) -> None:
+        from sleepctl.controller.no_watch import NoWatchDetector
+        self.no_watch = NoWatchDetector()
+        self.no_watch_acting = {"onset": False, "awake": False}
+        self.no_watch_shared = False
+        self.onset_source: Optional[str] = None
+        self._reset_no_watch()
+
+    def _reset_no_watch(self) -> None:
+        self.onset_source = None
+        self._nw_logged: set = set()
+        self._nw_shadow: dict = {"onset": None, "awakenings": 0}
+        self._nw_handled_at: Optional[datetime] = None
+        self._nw_delayed = False
+
+    def note_pod_live(self, epoch, shared: bool = False, acting: Optional[dict] = None) -> None:
+        """One minute of the bed's own live feed (``no_watch.Epoch``; None = no live feed), set by
+        the daemon every tick. ``shared``: the other side of the bed has its own person (the
+        movement covers the whole bed). ``acting``: which parts may change what the bed does
+        (``no_watch.acting``); left alone when None. Nothing here touches a frame."""
+        try:
+            if epoch is not None:
+                self.no_watch.add(epoch)
+            self.no_watch_shared = bool(shared)
+            if isinstance(acting, dict):
+                self.no_watch_acting = {"onset": bool(acting.get("onset")),
+                                        "awake": bool(acting.get("awake"))}
+        except Exception:
+            pass
+
+    def _no_watch_onset(self, entry, onset_at, now):
+        """``(leave_induction, onset_stamp, seen_by_bed)`` for a night with no heart rate. With no
+        feed, a stale one, no clear evidence, or acting switched off, exactly the assumed onset
+        (leave at ``onset_at``). Shadow: what it WOULD have done is logged once."""
+        from sleepctl.controller.no_watch import onset_decision
+        default = (now >= onset_at, onset_at, False)
+        try:
+            call = self.no_watch.onset_call(entry, onset_at, now, shared=self.no_watch_shared)
+            acting = bool(self.no_watch_acting.get("onset"))
+            if call.status != "unknown":
+                key = (entry, call.status)
+                if key not in self._nw_logged:
+                    self._nw_logged.add(key)
+                    info = {"ts": now.isoformat(), "event": "no_watch_shadow_onset",
+                            "status": call.status, "assumed": onset_at.isoformat(),
+                            "at": call.at.isoformat() if call.at else None,
+                            "confirmed_at": (call.confirmed_at.isoformat()
+                                             if call.confirmed_at else None),
+                            "acting": acting}
+                    self.curve_events.append(info)
+                    self._nw_shadow["onset"] = info
+            if not acting:
+                return default
+            leave, stamp, seen, self._nw_delayed = onset_decision(
+                call, onset_at, now, self._nw_delayed)
+            return leave, stamp, seen
+        except Exception:
+            return default
+
+    def _no_watch_awakening(self, now, t) -> None:
+        """An awakening the bed's own feed saw (a sustained burst, or out of the bed and back):
+        the same warm rescue as a phone pickup when acting, else logged only. Never on a shared
+        bed (no_watch.awakenings). Each event is handled once."""
+        try:
+            onset = self._sleep_onset_time
+            for a in self.no_watch.awakenings(onset, shared=self.no_watch_shared):
+                if a.detected_at > now or (self._nw_handled_at is not None
+                                           and a.detected_at <= self._nw_handled_at):
+                    continue
+                self._nw_handled_at = a.detected_at
+                acting = bool(self.no_watch_acting.get("awake"))
+                self._nw_shadow["awakenings"] = int(self._nw_shadow.get("awakenings", 0)) + 1
+                self.curve_events.append({
+                    "ts": now.isoformat(), "event": "no_watch_shadow_awakening",
+                    "at": a.ts.isoformat(), "kind": a.kind, "acting": acting})
+                if not acting:
+                    continue
+                self.last_wake_cause = "unexplained"
+                self.wake_causes = (getattr(self, "wake_causes", []) + [
+                    {"ts": now.isoformat(timespec="seconds"), "cause": "unexplained",
+                     "via": "bed_sensors", "kind": a.kind}])[-50:]
+                self._curve_awake_until = now + timedelta(
+                    minutes=float(getattr(t, "wake_recovery_minutes", 20) or 20))
+        except Exception:
+            pass
+
+    def no_watch_status(self) -> dict:
+        d = self.no_watch
+        return {"acting": dict(self.no_watch_acting), "shared": bool(self.no_watch_shared),
+                "last_epoch": d.last_ts.isoformat(timespec="seconds") if d.last_ts else None,
+                "onset_source": self.onset_source,
+                "shadow": {"onset": self._nw_shadow.get("onset"),
+                           "awakenings": self._nw_shadow.get("awakenings", 0)}}
 
     def _bedtime_slew(self, prev, f, cfg):
         """The bedtime curve's own limit: the 2 F/min slew. It is exempt from the variability

@@ -71,6 +71,7 @@ struct SettingsView: View {
                 } header: { Text("Apple Watch") } footer: {
                     Text("The Watch gets the bed's address from this phone. Tap if the Watch says it isn't set up.")
                 }
+                ArmbandBackupSection()
                 Section {
                     Toggle("Sonar breathing on nights without the Watch", isOn: $sonar)
                         .onChange(of: sonar) { _, v in NightstandMonitor.sonarAllowed = v }

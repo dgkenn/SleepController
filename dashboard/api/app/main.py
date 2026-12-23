@@ -808,6 +808,25 @@ def nudges_put(body: NudgesBody, repo=Depends(repo_dep), user: str = AuthDep):
     return services.nudges_config_update(repo, body.model_dump(exclude_none=True))
 
 
+class ArmbandBackupBody(BaseModel):
+    mode: str = Field(..., pattern="^(off|auto)$")
+
+
+@app.get("/armband/backup")
+def armband_backup_get(repo=Depends(repo_dep), user: str = AuthDep):
+    """The Polar armband as an automatic backup for the Watch: ``{"mode": "off"|"auto",
+    "state": "off"|"standby"|"backup", ...}`` (app/armband_backup.py)."""
+    from app import armband_backup
+    return armband_backup.state(repo)
+
+
+@app.put("/armband/backup")
+def armband_backup_put(body: ArmbandBackupBody, repo=Depends(repo_dep), user: str = AuthDep):
+    from app import armband_backup
+    armband_backup.set_mode(repo, body.mode)
+    return armband_backup.state(repo)
+
+
 class BreathingBody(BaseModel):
     minutes: float = Field(..., ge=0.5, le=60, allow_inf_nan=False)
     rate_bpm: float = Field(default=6.0, ge=3, le=12, allow_inf_nan=False)
@@ -2375,6 +2394,41 @@ _health_watchdog_started = False
 _ML_REC_REFRESH_EVERY_N_TICKS = 5  # 5 * 60s = ~5 minutes
 
 
+_no_watch_gate_thread = None
+
+
+def _no_watch_gate_refresh(repo) -> None:
+    """Once a day (and never while a night is in session) replay the box's recorded live-feed
+    nights with the Watch hidden and store whether the bed's own sensors may act
+    (sleepctl/eval/no_watch_replay.py). Runs on its own thread: a few seconds a night."""
+    global _no_watch_gate_thread
+    t = _no_watch_gate_thread
+    if t is not None and t.is_alive():
+        return
+    from sleepctl.eval import no_watch_replay
+    from app.db import get_repo as _get_repo
+    last = (no_watch_replay.load_gate(repo.conn) or {}).get("evaluated_at")
+    if last:
+        from datetime import datetime as _dt
+        try:
+            if (_dt.now() - _dt.fromisoformat(last)).total_seconds() < \
+                    no_watch_replay.REFRESH_EVERY_H * 3600:
+                return
+        except Exception:
+            pass
+    if services._in_session(repo):
+        return
+
+    def _run():
+        r = _get_repo()
+        try:
+            no_watch_replay.refresh_gate(r, no_watch_replay.default_recordings_dir())
+        finally:
+            r.close()
+    _no_watch_gate_thread = threading.Thread(target=_run, name="no-watch-replay", daemon=True)
+    _no_watch_gate_thread.start()
+
+
 def _health_watchdog_loop() -> None:
     import time
     tick = 0
@@ -2389,6 +2443,20 @@ def _health_watchdog_loop() -> None:
                     pass
                 try:
                     _day_coach.send_day_nudges(repo)
+                except Exception:
+                    pass
+                try:    # no-Watch mode: replay the box's own nights once a day, store the gate
+                    _no_watch_gate_refresh(repo)
+                except Exception:
+                    pass
+                try:    # keep .run/verity.auto in step with the armband-backup setting
+                    from app import armband_backup
+                    armband_backup.sync_file(repo)
+                except Exception:
+                    pass
+                try:    # the evening "charge your Watch" reminder (docs/NO_WATCH.md)
+                    from app import battery_reminder
+                    battery_reminder.tick(repo)
                 except Exception:
                     pass
                 try:

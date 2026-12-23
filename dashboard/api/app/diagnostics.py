@@ -1323,7 +1323,8 @@ def _check_verity_forwarder(run_dir: str, now: float) -> dict:
     The forwarder touches ``verity.heartbeat`` every loop, INCLUDING while it is deliberately
     idle during its not-worn release backoff, so a stale file means wedged rather than resting.
     """
-    if not strap_enabled():
+    auto = os.path.exists(os.path.join(run_dir, "verity.auto"))     # the backup setting is "auto"
+    if not strap_enabled() and not auto:
         # 2026-12-13: the band was retired and the Apple Watch became the only heart-rate
         # source, but a four-day-old heartbeat file kept this check (and the verdict) at FAIL.
         return _check("verity_forwarder", "Verity forwarder process", "info",
@@ -1343,6 +1344,12 @@ def _check_verity_forwarder(run_dir: str, now: float) -> dict:
                       f"heartbeat {int(age / 60)} min stale — the bridge may be wedged",
                       "the watchdog kills a forwarder whose heartbeat passes 25 min; "
                       "check .run\\verity.log")
+    if auto and not strap_enabled():
+        # a backup that is not looping is worth saying, never worth failing the night's verdict
+        return _check("verity_forwarder", "Armband backup process", "warn",
+                      f"heartbeat {int(age / 60)} min stale — the backup armband is not "
+                      f"looping (the Watch is unaffected)",
+                      "check .run\\verity.log; or switch the armband backup off in Settings")
     return _check("verity_forwarder", "Verity forwarder process", "fail",
                   f"heartbeat {int(age / 60)} min stale — the bridge is not looping",
                   "check .run\\verity.log and that SLEEPCTL_VERITY=1; the watchdog should be "
@@ -2559,12 +2566,30 @@ def _check_watch_hr(repo, s: dict | None, watch: dict) -> dict:
         return _c("info", f"Apple Watch not streaming ({ago}); heart rate is coming from "
                   "another source", WATCH_STREAM_REMEDY, in_session=True)
     if in_session:
+        # A night without the Watch is not "steering blind" while something else is reading the
+        # night (the armband, the bed's own sensors, the learned curve): app/night_source.py says
+        # which, in one calm line. It stays a FAIL when nothing works, or when a Watch that was
+        # worn and charged stopped sending.
+        from app import night_source
+        h = night_source.health(night_source.gather(repo))
+        if h["level"] == "info":
+            return _c("info", f"{h['detail']} (Watch: {ago})", WATCH_STREAM_REMEDY, in_session=True)
+        if night_source.watch_dropped(night_source.gather(repo)):
+            return _c("fail", f"{h['detail']} ({ago})", WATCH_STREAM_REMEDY, in_session=True)
         return _c("fail",
                   f"Apple Watch stream NOT RUNNING during an active {state} session ({ago}) — "
                   "the controller is steering blind: no stage, HR or movement",
                   WATCH_STREAM_REMEDY, in_session=True)
-    return _c("info", f"Apple Watch stream idle ({ago}) — expected outside a night; it starts "
-              "with tonight's session", None)
+    idle = (f"Apple Watch stream idle ({ago}) — expected outside a night; it starts "
+            "with tonight's session")
+    try:
+        from app import night_source
+        d = night_source.decide(night_source.gather(repo))
+        if d["source"] not in (None, night_source.WATCH):
+            idle += f". {d['line']}"
+    except Exception:
+        pass
+    return _c("info", idle, None)
 
 
 #: A gap shorter than this is an ordinary day out of bed, not a fault.
