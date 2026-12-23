@@ -470,9 +470,19 @@ public enum BedReadout {
     /// Who is in control: "Yours until 11:04 pm, then Auto", "Auto: …", "Manual: holds steady
     /// at 85.2°F" (the measured surface, from /status `hold`), view-only, or off.
     /// `holdUntil` is the time an app change is held until in Auto, already written out.
+    ///
+    /// A window the box reports (`appHold`, Auto or Manual) comes first and speaks for itself:
+    /// "Holding 84°F until 11:40 pm", "Setting 84°F…", "On its way to 84°F · held until 11:40 pm".
     public static func ownerLine(mode: String, powerOn: Bool, holdUntil: String?,
-                                 hold: HoldInfo?) -> String {
+                                 hold: HoldInfo?, appHold: AppHold? = nil,
+                                 deviceLevel: Double? = nil, now: Date = Date(),
+                                 phoneUntil: Date? = nil) -> String {
         if !powerOn { return "Bed off · turn it on under Control" }
+        if mode != "view",
+           let line = HeldTemp.ownerLine(appHold, deviceLevel: deviceLevel, now: now,
+                                        phoneUntil: phoneUntil) {
+            return line
+        }
         let steady: String? = hold?.holdingF.map { (f: Double) -> String in deg(f) }
         let fixing: Bool = hold?.correcting == true && steady != nil
         switch mode {

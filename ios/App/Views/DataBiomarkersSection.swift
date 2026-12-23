@@ -18,7 +18,7 @@ struct DataBiomarkersSection: View {
             DCFreshnessLine(section: "biomarkers")
             DCLoadNote(load: store.state("biomarkers"), hasData: store.biomarkers != nil,
                        collecting: "Biomarkers aren't on the bed's computer yet. Each one needs a few weeks of nights with the Watch before it has a personal range.",
-                       section: "biomarkers")
+                       section: "biomarkers", savedKey: "biomarkers")
             if store.biomarkers != nil && markers.isEmpty {
                 let w = store.waiting("biomarkers",
                                       fallback: "No biomarkers yet. Wear the Watch to bed: heart rate, HRV and breathing need about two weeks of nights for your own range.")

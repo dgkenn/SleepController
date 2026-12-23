@@ -38,6 +38,15 @@ def brief_view(repo, now: Optional[datetime] = None) -> dict:
     return brief.build(repo, now or datetime.now())
 
 
+def _brief_changed(repo) -> None:
+    """The owner just did something the brief shows: its next read is rebuilt, not stored."""
+    try:
+        from app import ready_reply
+        ready_reply.mark_dirty(repo, "brief")
+    except Exception:
+        pass
+
+
 def _action_id(raw: str) -> str:
     from sleepctl.insight import feed
     clean = feed.clean_id(raw)
@@ -52,7 +61,8 @@ class DeclineBody(BaseModel):
 
 @router.get("/brief")
 def brief_get(repo=Depends(_repo), user: str = AuthDep):
-    return brief_view(repo)
+    from app import data_replies, ready_reply
+    return ready_reply.serve(repo, data_replies.BRIEF)
 
 
 @router.get("/brief/actions")
@@ -69,7 +79,9 @@ def brief_accept(action_id: str, repo=Depends(_repo), user: str = AuthDep):
     from sleepctl.hub import actions
     aid = _action_id(action_id)
     try:
-        return {"ok": True, "tracked": actions.accept(repo, aid)}
+        out = {"ok": True, "tracked": actions.accept(repo, aid)}
+        _brief_changed(repo)
+        return out
     except actions.UnknownAction:
         raise HTTPException(status_code=404, detail="no such action")
     except actions.Conflict as exc:
@@ -82,6 +94,8 @@ def brief_decline(action_id: str, body: DeclineBody | None = None, repo=Depends(
     from sleepctl.hub import actions
     aid = _action_id(action_id)
     try:
-        return actions.decline(repo, aid, body.days if body else None)
+        out = actions.decline(repo, aid, body.days if body else None)
+        _brief_changed(repo)
+        return out
     except actions.UnknownAction:
         raise HTTPException(status_code=404, detail="no such action")

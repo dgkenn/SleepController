@@ -51,9 +51,29 @@ final class AppModel {
     var dialAppliedAt: Date?
     /// Bumped each time the bed confirms a dial change (the success haptic).
     var dialApplies = 0
-    /// Why the last dial change failed (SendLine); `failedSteps` go again on Retry.
+    /// Why the last dial change failed (SendLine); `failedTarget` is where Retry goes.
     var dialFailure: String?
-    private var failedSteps = 0
+    /// Where the dial was taken to when a send failed: Retry goes there from where the bed is
+    /// now (counted then, so a send that did arrive is not counted twice).
+    private var failedTarget: Double?
+    /// Send loops running (a request, or the wait before its next try).
+    private var sendActive = 0
+    /// A request is on its way right now: newer taps wait for its answer, then go.
+    private var requestOut = false
+    private var flushWaiting = false
+    /// The newest send; an older one that fails stops trying (its target is inside the newer).
+    private var sendGen = 0
+    private var settleTask: Task<Void, Never>?
+    private var settleStart = Date.distantPast
+    /// The bed's split-sides card (GET / PUT /bed/sides).
+    let sides = SidesModel()
+
+    /// While the box has your change and is putting it on the bed, the line under the dial says
+    /// so ("Setting 84°F…") instead of "Sent"; nil on an older box.
+    var dialSentLine: String? {
+        guard let want = optimisticLevel, !sending, batch.pending == 0 else { return nil }
+        return HeldTemp.sentLine(status: status, wanted: want)
+    }
 
     /// The dial's state line: "+2 · Sending…" → "Sending…" → "Sent" → "Bed applied ✓".
     var dialPhase: SendPhase {
@@ -516,7 +536,7 @@ final class AppModel {
             dialNote = nil
             dialFailure = nil
             dialAppliedAt = nil
-            failedSteps = 0
+            failedTarget = nil
             // Only the 0.7 s wait is cancelled by the next tap, never a request already on its
             // way: cancelling that one made the dial snap back with "can't reach the bed" while
             // the bed had in fact taken the change (a tap a second after the last one).
@@ -540,55 +560,119 @@ final class AppModel {
     }
 
     private func sendBatch() async {
+        // One request at a time: taps that come while one is out wait for its answer, then
+        // go on top of it (two requests could arrive in the other order).
+        guard !requestOut else { flushWaiting = true; return }
         let base = optimisticLevel ?? status?.headingLevel ?? -40
         let (steps, deltaF) = batch.take(fromLevel: base, now: Date())
         guard steps != 0, abs(deltaF) > 0.01 else { return }
-        optimisticLevel = max(-100, min(100, base + Double(steps) * 10))
+        let target: Double = max(-100, min(100, base + Double(steps) * 10))
+        optimisticLevel = target
         optimisticAt = Date()
+        sendGen += 1
+        let gen: Int = sendGen
         sendsInFlight += 1
+        sendActive += 1
         sending = true
         var failure: Error?
-        do {
-            try await api.nudge(deltaF: max(-60, min(60, deltaF)), fromLevel: base)
-        } catch {
-            failure = error
+        var attempt = 0
+        // The body is relative to `base` (an absolute level), so the same body sent twice
+        // lands on the same level: a send that timed out may have arrived, and is safe to
+        // repeat. Newer taps never repeat an older send: theirs starts from this target.
+        while true {
+            requestOut = true
+            do {
+                try await api.nudge(deltaF: max(-60, min(60, deltaF)), fromLevel: base)
+                requestOut = false
+                failure = nil
+                break
+            } catch {
+                requestOut = false
+                failure = error
+                if flushWaiting || batch.pending != 0 || gen != sendGen { break }
+                guard NudgeRetry.retry(after: error, attempt: attempt) else { break }
+                try? await Task.sleep(nanoseconds: UInt64(NudgeRetry.waitsS[attempt] * 1_000_000_000))
+                attempt += 1
+                if gen != sendGen || batch.pending != 0 { break }
+            }
         }
         sendsInFlight -= 1
+        sendActive -= 1
         sending = sendsInFlight > 0
+        let superseded: Bool = gen != sendGen || flushWaiting || batch.pending != 0
+        if flushWaiting {
+            flushWaiting = false
+            flushDial()
+        }
         if let e = failure {
-            // the dial goes back to what the bed has; the line offers the same steps again
+            // newer taps are on their way and start from this target: nothing to roll back
+            if superseded { return }
+            // the dial goes back to what the bed has; the line offers the same change again
             optimisticLevel = nil
             optimisticAt = nil
-            failedSteps += steps
+            failedTarget = target
             dialFailure = SendLine.reason(e)
             dialRefusals += 1
             self.error = e.localizedDescription
             return
         }
         error = nil
+        // the wait for the bed starts now that the box has it
+        if optimisticLevel != nil { optimisticAt = Date() }
         if (status?.mode ?? "auto") == "auto" {
             let until = SleepWindow.holdUntil(changedAt: Date())
             holdUntil = until
             Store.shared.defaults.set(until, forKey: "hold.until")
         }
-        try? await Task.sleep(nanoseconds: 1_500_000_000)   // the daemon applies within ~1 s
-        await refresh()
+        startSettling()
     }
 
-    /// "Didn't reach the bed · Retry": the same steps again.
+    /// While a change is being set, look at the bed every 3 s for up to a minute (the box says
+    /// "setting" → "on" within seconds), then back to the ordinary 5 s poll. Never in the
+    /// background.
+    func startSettling() {
+        guard UIApplication.shared.applicationState != .background else { return }
+        settleStart = Date()
+        guard settleTask == nil else { return }
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)   // the daemon applies within ~1 s
+            while !Task.isCancelled {
+                guard let me = self else { return }
+                await me.refresh()
+                let foreground: Bool = UIApplication.shared.applicationState == .active
+                let set: Bool = SettlePoll.beingSet(awaitingBed: me.optimisticLevel != nil,
+                                                    status: me.status, now: Date())
+                let again: Bool = SettlePoll.shouldContinue(
+                    elapsedS: Date().timeIntervalSince(me.settleStart),
+                    beingSet: set, foreground: foreground)
+                if !again { break }
+                try? await Task.sleep(nanoseconds: UInt64(SettlePoll.everyS * 1_000_000_000))
+            }
+            self?.settleTask = nil
+        }
+    }
+
+    /// "Didn't reach the bed · Retry": the dial goes where it was taken, from where the bed is.
     func retryDial() {
-        let n = failedSteps
-        failedSteps = 0
+        let target: Double? = failedTarget
+        failedTarget = nil
         dialFailure = nil
+        guard let t = target else { return }
+        let n: Int = NudgeRetry.stepsToReach(target: t, heading: status?.headingLevel)
         guard n != 0 else { return }
-        let step = n > 0 ? 1 : -1
+        let step: Int = n > 0 ? 1 : -1
         for _ in 0..<abs(n) { tapDial(step) }
     }
 
     /// Clear the expected level once the box reports it, or say so if it never does.
     private func confirmOptimistic(_ s: BedStatus) {
         guard let want = optimisticLevel, let at = optimisticAt else { return }
-        if let h = s.headingLevel, abs(h - want) <= 5 {
+        // The box says whether it has your change (`app_hold`): then the dial stays on it while
+        // it is put on the bed. An older box says nothing: the old 12 s rule.
+        let verdict: HeldTemp.Verdict = HeldTemp.verdict(status: s, wanted: want,
+                                                         age: Date().timeIntervalSince(at),
+                                                         sending: sendActive > 0)
+        if verdict == .applied {
             optimisticLevel = nil
             optimisticAt = nil
             dialNote = nil
@@ -600,9 +684,8 @@ final class AppModel {
                 guard let self, self.dialAppliedAt == now else { return }
                 self.dialAppliedAt = nil
             }
-        } else if Date().timeIntervalSince(at) > 12 {
-            let have = s.headingLevel ?? want
-            failedSteps = Int(((want - have) / 10).rounded())
+        } else if verdict == .notTaken {
+            failedTarget = want
             optimisticLevel = nil
             optimisticAt = nil
             dialFailure = SendLine.notTaken

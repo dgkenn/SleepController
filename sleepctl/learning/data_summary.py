@@ -577,6 +577,12 @@ def build(repo_or_conn, now: Optional[datetime] = None,
     """The summary (docs/DATA_TAB_V2.md A). ``repo_or_conn``: a Repo (its ``.conn``) or a
     connection. ``last_night``: the last-night report the caller already built (else built
     here). Never raises: a part that fails is ``None``."""
+    from sleepctl.learning import night_metrics
+    with night_metrics.shared():
+        return _build(repo_or_conn, now, last_night)
+
+
+def _build(repo_or_conn, now: Optional[datetime], last_night: Optional[dict]) -> dict:
     conn = getattr(repo_or_conn, "conn", repo_or_conn)
     now = (now or datetime.now()).replace(second=0, microsecond=0)
     ctx = _Ctx(conn, now, last_night)

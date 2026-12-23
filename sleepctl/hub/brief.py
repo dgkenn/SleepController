@@ -322,6 +322,12 @@ def _public(c: Optional[dict]) -> Optional[dict]:
 
 def build(conn_or_repo, now: Optional[datetime] = None) -> dict:
     """The ``GET /brief`` body (see docs/HUB.md). Never raises."""
+    from sleepctl.learning import night_metrics
+    with night_metrics.shared():           # the night table is read once, not once per part
+        return _build(conn_or_repo, now)
+
+
+def _build(conn_or_repo, now: Optional[datetime] = None) -> dict:
     now = now or datetime.now()
     repo = conn_or_repo if hasattr(conn_or_repo, "conn") else None
     conn = getattr(conn_or_repo, "conn", conn_or_repo)

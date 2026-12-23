@@ -810,6 +810,14 @@ def _controller_block(repo) -> dict:
             "online", "has_water", "priming", "needs_priming", "sensor_connected",
             "firmware_version", "external_schedule", "device_level", "device_target_level")}
             if isinstance(dev, dict) else None)
+        # Did the bed take the last temperature sent? And the split-sides state (a word only:
+        # whether anyone is on the other side is not published).
+        dv = (rt.get("extra") or {}).get("bed_delivery")
+        out["bed_delivery"] = dv if isinstance(dv, dict) else None
+        out["app_hold"] = (rt.get("extra") or {}).get("app_hold")
+        sd = (rt.get("extra") or {}).get("sides")
+        out["split_sides"] = sd.get("state") if isinstance(sd, dict) and \
+            sd.get("state") not in ("needs_person", "unused") else None
         wk = (rt.get("extra") or {}).get("wake")
         out["wake_armed"] = wk if isinstance(wk, dict) else ({"set": bool(wk)} if wk else None)
     except Exception as exc:

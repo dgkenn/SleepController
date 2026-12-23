@@ -826,6 +826,18 @@ def test_a_retired_band_is_off_not_failing_however_stale_its_last_heartbeat(run_
     assert diagnostics._check_verity_forwarder(run_dir, time.time())["status"] == "fail"
 
 
+def test_an_armband_backup_that_is_not_looping_warns_and_never_fails(run_dir, monkeypatch):
+    """The armband as an automatic backup (settings: auto, .run/verity.auto): a dead backup is
+    worth a line, not a failed verdict -- the Watch is the driver."""
+    monkeypatch.delenv("SLEEPCTL_VERITY", raising=False)
+    _touch(os.path.join(run_dir, "verity.auto"))
+    _touch(os.path.join(run_dir, "verity.heartbeat"), age_s=45 * 60)
+    c = diagnostics._check_verity_forwarder(run_dir, time.time())
+    assert c["status"] == "warn" and "backup" in c["detail"]
+    _touch(os.path.join(run_dir, "verity.heartbeat"))
+    assert diagnostics._check_verity_forwarder(run_dir, time.time())["status"] == "ok"
+
+
 # ------------------------------- prevention-timing recency (2026-08-27 stale-warning fix)
 def _timing_report(verdict="timing_limited", last_failure_days_ago=1.0):
     from datetime import datetime, timedelta

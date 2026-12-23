@@ -395,6 +395,94 @@ final class PhoneFlowTests: CrawlTestCase {
         step(flow, "twelve fast taps: no crash", app.state == .runningForeground)
     }
 
+    /// A dial change shows the held temperature: "Setting 84°F…", then "Holding 84°F until
+    /// 11:40 pm" (the box's `app_hold`: the dial does not snap back, the line says what the bed
+    /// is doing). The simulated bed's daemon is the real one, so the box reports it.
+    func testDialChangeShowsTheHoldingLine() {
+        let flow = "Flow · held temperature"
+        box.scenario("idle")
+        box.settle()
+        launch(localHour: 13)
+        tab("Bed")
+        let plus = app.buttons["dial.plus"]
+        guard plus.waitForExistence(timeout: 20) else { return step(flow, "dial on Bed", false) }
+        _ = waitUntil(15) { plus.isEnabled }
+        plus.tap()
+        let owner = app.descendants(matching: .any).matching(identifier: "bed.owner").firstMatch
+        let words = ["Holding", "Setting", "On its way", "isn't taking it yet"]
+        let shown = waitUntil(40) {
+            owner.exists && words.contains { owner.label.contains($0) }
+        }
+        step(flow, "the line says what the bed is doing with it", shown,
+             "owner line: \(owner.exists ? owner.label : "(none)"); " + dialLine())
+        // the dial stays where it was taken: no "didn't take that", no Retry
+        Thread.sleep(forTimeInterval: 15)
+        let notTaken = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "didn't take that")).firstMatch
+        step(flow, "the dial does not snap back after 12 s", !notTaken.exists, dialLine())
+        // the simulated Pod's water level moves slowly (or not at all): "On its way to … · held
+        // until …" is as good as "Holding … until …" there; both name the end of the window
+        let held = waitUntil(30) {
+            owner.exists && owner.label.contains("until")
+                && (owner.label.contains("Holding") || owner.label.contains("On its way"))
+        }
+        let state = (box.status()["app_hold"] as? [String: Any])?["state"] as? String ?? "none"
+        step(flow, "it ends on a line with the end of the window (box app_hold: \(state))", held,
+             "owner line: \(owner.exists ? owner.label : "(none)")")
+    }
+
+    /// Split sides: the switch is on the Bed tab; turned on, it asks which side you sleep on,
+    /// the other side's temperature is stored on the box, and the state is said in words (the
+    /// simulated bed has one side, so the other side waits for its own profile).
+    func testSplitSidesStoresTheOtherSidesTemperature() {
+        let flow = "Flow · split sides"
+        launch(localHour: 13)
+        tab("Bed")
+        guard app.buttons["dial.plus"].waitForExistence(timeout: 20) else {
+            return step(flow, "Bed opens", false, describeScreen())
+        }
+        let r0 = box.requestMark, c0 = box.commandMark
+        guard tapScrolling("sides.split") else {
+            return step(flow, "the Split sides switch is on the Bed tab", false, describeScreen())
+        }
+        step(flow, "the Split sides switch is on the Bed tab", true)
+        let split = app.switches["sides.split"]
+        step(flow, "Split sides shows on at once", waitUntil(2) { (split.value as? String) == "1" })
+        let put = waitCall(Call(method: "PUT", path: "/bed/sides", command: "set_sides", body: ["split": "*"]),
+                           since: r0, cmdSince: c0)
+        step(flow, "turning it on reaches the box", put == nil, put ?? "")
+        step(flow, "the box stored split on", box.waitSides { ($0["split"] as? Bool) == true }, "\(box.sides())")
+        // the side you sleep on is asked, never guessed
+        let left = app.buttons["sides.side.left"]
+        step(flow, "it asks which side you sleep on", left.waitForExistence(timeout: 10), describeScreen())
+        left.tap()
+        step(flow, "the box stored left as yours", box.waitSides { ($0["chosen_side"] as? String) == "left" },
+             "\(box.sides())")
+        // the other side's temperature, on the dial's own steps
+        _ = scrollTo("sides.on", swipes: 8)
+        scrollUp()
+        let before = (box.sides()["temp_f"] as? Double) ?? 0
+        let stepper = app.steppers["sides.temp"]
+        guard stepper.waitForExistence(timeout: 10) else {
+            return step(flow, "the other side has a temperature control", false, describeScreen())
+        }
+        let warmer = before < 100
+        stepper.buttons.element(boundBy: warmer ? 1 : 0).tap()
+        let stored = box.waitSides { s in
+            guard let t = s["temp_f"] as? Double else { return false }
+            return warmer ? t > before + 0.5 : t < before - 0.5
+        }
+        step(flow, "the box stored the other side's new temperature", stored,
+             "was \(before), now \((box.sides()["temp_f"] as? Double) ?? -1)")
+        let state = app.descendants(matching: .any).matching(identifier: "sides.state").firstMatch
+        step(flow, "the card says in words what that side is doing",
+             state.exists && state.label.trimmingCharacters(in: .whitespaces).count > 10,
+             state.exists ? state.label : describeScreen())
+        // put it back: the other tests share this bed
+        if tapScrolling("sides.split") {
+            step(flow, "Split off again: the box follows", box.waitSides { ($0["split"] as? Bool) == false })
+        }
+    }
+
     /// The alarm from ringing to up: Snooze, Lights off, Alarm off, I'm awake.
     func testAlarmFromRingingToUp() {
         let flow = "Flow · alarm"

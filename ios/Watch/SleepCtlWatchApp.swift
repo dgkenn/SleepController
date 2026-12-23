@@ -135,6 +135,10 @@ struct WatchDial: View {
             } else if pending != 0 {
                 Text(pending > 0 ? "hotter \(pending)" : "colder \(-pending)")
                     .font(.caption2).foregroundStyle(.secondary)
+            } else if let held = HeldTemp.ownerLine(s?.appHold, deviceLevel: s?.deviceLevel, now: Date()) {
+                Text(held).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("watch.held")
             } else if canChange && !focused {
                 Text("Tap the number, then turn the Crown").font(.system(size: 10)).foregroundStyle(.secondary)
             }
@@ -232,6 +236,7 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     /// Daytime stress breathing (Watch/WatchStressCoach.swift): notifications + HR observer.
     func applicationDidFinishLaunching() {
         Task { @MainActor in WatchStressCoach.shared.activate() }
+        Task { @MainActor in await WatchBatteryReport.shared.reportIfDue() }
     }
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {

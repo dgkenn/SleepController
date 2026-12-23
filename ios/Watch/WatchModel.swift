@@ -54,42 +54,122 @@ final class WatchModel: NSObject, WCSessionDelegate {
         sendTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
-            await self?.sendBatch()
+            // a task of its own: the next tap cancels only the wait above, never a request
+            // already on its way (a cancelled request is a failed one)
+            self?.flushDial()
         }
         return true
     }
 
+    private var requestOut = false
+    private var flushWaiting = false
+    private var sendGen = 0
+    private var sendActive = 0
+    private var settleTask: Task<Void, Never>?
+    private var settleStart = Date.distantPast
+
+    private func flushDial() {
+        Task { [weak self] in await self?.sendBatch() }
+    }
+
     private func sendBatch() async {
+        // One request at a time: taps that come while one is out wait for its answer.
+        guard !requestOut else { flushWaiting = true; return }
         let base = optimisticLevel ?? status?.headingLevel ?? -40
         let (steps, deltaF) = batch.take(fromLevel: base, now: Date())
         guard steps != 0, abs(deltaF) > 0.01 else { return }
         optimisticLevel = max(-100, min(100, base + Double(steps) * 10))
         optimisticAt = Date()
+        sendGen += 1
+        let gen: Int = sendGen
+        sendActive += 1
         busy = true
-        defer { busy = false }
-        do {
-            try await api.nudge(deltaF: max(-60, min(60, deltaF)), fromLevel: base)
-            error = nil
-            WKInterfaceDevice.current().play(.success)
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await refresh()
-        } catch {
+        var failure: Error?
+        var attempt = 0
+        // The same body each time: it is relative to `base`, an absolute level, so a send that
+        // timed out but arrived is harmless to repeat. Newer taps start from this send's level.
+        while true {
+            requestOut = true
+            do {
+                try await api.nudge(deltaF: max(-60, min(60, deltaF)), fromLevel: base)
+                requestOut = false
+                failure = nil
+                break
+            } catch {
+                requestOut = false
+                failure = error
+                if flushWaiting || batch.pending != 0 || gen != sendGen { break }
+                guard NudgeRetry.retry(after: error, attempt: attempt) else { break }
+                try? await Task.sleep(nanoseconds: UInt64(NudgeRetry.waitsS[attempt] * 1_000_000_000))
+                attempt += 1
+                if gen != sendGen || batch.pending != 0 { break }
+            }
+        }
+        sendActive -= 1
+        busy = sendActive > 0
+        let superseded: Bool = gen != sendGen || flushWaiting || batch.pending != 0
+        if flushWaiting {
+            flushWaiting = false
+            flushDial()
+        }
+        if let e = failure {
+            if superseded { return }
             optimisticLevel = nil
             optimisticAt = nil
-            self.error = error.localizedDescription
+            self.error = e.localizedDescription
             WKInterfaceDevice.current().play(.failure)
+            return
+        }
+        error = nil
+        if optimisticLevel != nil { optimisticAt = Date() }
+        WKInterfaceDevice.current().play(.success)
+        startSettling()
+    }
+
+    /// While a change is being set, look at the bed every 3 s for up to a minute, only with
+    /// the app in front.
+    private func startSettling() {
+        guard WKApplication.shared().applicationState == .active else { return }
+        settleStart = Date()
+        guard settleTask == nil else { return }
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)   // the daemon applies within ~1 s
+            while !Task.isCancelled {
+                guard let me = self else { return }
+                await me.refresh()
+                let foreground: Bool = WKApplication.shared().applicationState == .active
+                let set: Bool = SettlePoll.beingSet(awaitingBed: me.optimisticLevel != nil,
+                                                    status: me.status, now: Date())
+                let again: Bool = SettlePoll.shouldContinue(
+                    elapsedS: Date().timeIntervalSince(me.settleStart),
+                    beingSet: set, foreground: foreground)
+                if !again { break }
+                try? await Task.sleep(nanoseconds: UInt64(SettlePoll.everyS * 1_000_000_000))
+            }
+            self?.settleTask = nil
         }
     }
 
+    /// The box says whether it has your change (`app_hold`): then the dial stays on it while it
+    /// is put on the bed. An older box says nothing: the old 12 s rule.
     private func confirmOptimistic(_ s: BedStatus) {
         guard let want = optimisticLevel, let at = optimisticAt else { return }
-        if let h = s.headingLevel, abs(h - want) <= 5 {
+        let verdict: HeldTemp.Verdict = HeldTemp.verdict(status: s, wanted: want,
+                                                         age: Date().timeIntervalSince(at),
+                                                         sending: sendActive > 0)
+        switch verdict {
+        case .applied:
             optimisticLevel = nil
             optimisticAt = nil
-        } else if Date().timeIntervalSince(at) > 12 {
+            dialNote = nil
+        case .setting, .notFollowing:
+            dialNote = HeldTemp.sentLine(status: s, wanted: want)
+        case .notTaken:
             optimisticLevel = nil
             optimisticAt = nil
             dialNote = "The bed didn't take it"
+        case .waiting:
+            break
         }
     }
 

@@ -41,7 +41,7 @@ struct DataTrendsSection: View {
             }
             DCLoadNote(load: store.state(store.trendsKey), hasData: store.trendsDays == days && !metrics.isEmpty,
                        collecting: "Long-term trends aren't on the bed's computer yet. The nightly charts below come from your recent nights.",
-                       section: "trends")
+                       section: "trends", savedKey: store.trendsKey)
             ForEach(metrics.indices, id: \.self) { (i: Int) in
                 TrendMetricRow(metric: metrics[i], points: store.trendPoints[metrics[i].id] ?? [],
                                spark: store.trendSparks[metrics[i].id],

@@ -19,6 +19,8 @@ VALID_COMMANDS = {
     "set_mode", "set_temp", "nudge_temp", "set_wake", "clear_wake",
     # Eight Sleep app parity
     "power_on", "power_off", "away_on", "away_off", "prime",
+    # The other side of the bed's own temperature (settings_kv, applied by the daemon)
+    "set_sides",
     # On-demand onset induction + nap sessions
     "induce_sleep", "start_nap", "end_session",
     # The alarm turned off entirely while it rings; the night goes on

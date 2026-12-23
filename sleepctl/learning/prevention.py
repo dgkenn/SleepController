@@ -35,11 +35,13 @@ HORIZON_MIN = 45.0
 
 def _rows(conn) -> list:
     try:
-        marks = ",".join("?" * len(VOID_NIGHTS))
+        from sleepctl.learning import bed_faults
+        void = tuple(sorted(set(VOID_NIGHTS) | bed_faults.nights(conn)))
+        marks = ",".join("?" * len(void))
         return conn.execute(
             "SELECT applied, caused_wake, dose_f, ts FROM steer_events "
             f"WHERE maneuver = 'preempt' AND resolved = 1 AND "
-            f"COALESCE(night_date, '') NOT IN ({marks})", VOID_NIGHTS).fetchall()
+            f"COALESCE(night_date, '') NOT IN ({marks})", void).fetchall()
     except Exception:
         try:
             return [(r[0], r[1], None, r[2]) for r in conn.execute(

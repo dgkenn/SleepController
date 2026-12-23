@@ -32,6 +32,14 @@ func check<T>(_ name: String, _ body: () async throws -> T) async -> T? {
 }
 
 _ = await check("GET /status") { try await api.status() }
+_ = await check("GET /status night_source") {
+    let data = try await api.request("GET", "/status")
+    guard NightSourceStatus.parse(statusBody: data) != nil else { throw APIError.http(0, "no night_source line") }
+}
+_ = await check("GET /armband/backup") {
+    let data = try await api.request("GET", "/armband/backup")
+    guard ArmbandBackup.parse(data) != nil else { throw APIError.http(0, "unreadable") }
+}
 _ = await check("GET /coverage") { try await api.coverage() }
 let nights = await check("GET /nights (recent)") { try await api.nights() }
 _ = await check("GET /nights (history)") { try await api.nightHistory() }
@@ -73,6 +81,25 @@ for d in [7, 30, 90, 365] {
 _ = await check("Data · What moves you") { try await api.driversReport() }
 _ = await check("Data · Records") { try await api.recordsReport() }
 _ = await check("Data · Summary") { try await api.dataSummary() }
+// the saved copy: every reply the Data tab keeps on disk decodes from the bytes it was kept as,
+// and none is the box's "still computing" placeholder (the box is seeded)
+for key in DataCacheKey.allCases where key != .trends {
+    _ = await check("Data · saved copy of \(key.rawValue)") { () -> Bool in
+        switch key {
+        case .summary: _ = try await api.savedRead(DataSummary.self, path: key.path)
+        case .lastNight: _ = try await api.savedRead(LastNightReport.self, path: key.path)
+        case .biomarkers: _ = try await api.savedRead(BiomarkersReport.self, path: key.path)
+        case .drivers: _ = try await api.savedRead(DriversReport.self, path: key.path)
+        case .trends: break
+        }
+        return true
+    }
+}
+_ = await check("Data · saved copy of trends (90 days, not a placeholder)") { () -> Bool in
+    let got = try await api.savedRead(TrendsReport.self, path: DataCacheKey.trends.path + "?days=90")
+    guard !DataCache.isPlaceholder(got.raw) else { throw APIError.decoding("placeholder") }
+    return true
+}
 for d in [14, 30, 90] {
     _ = await check("Data · Rhythms \(d) days") { try await api.profiles(days: d) }
 }
@@ -124,6 +151,17 @@ if let id = exps?.first?.id {
 _ = await check("Bed · insight now") { try await api.insightNow().raw }
 _ = await check("Bed · insight feed") { try await api.insightFeed(limit: 20).feed }
 _ = await check("Watch · today") { try await api.watchToday() }
+// split sides: read, then a partial change (a throwaway box) that the box stores and answers with
+_ = await check("Bed · sides") { try await api.sides() }
+_ = await check("Bed · sides (change stored)") { () -> String in
+    let r = try await api.putSides(SidesPatch(split: false, tempF: 71.5))
+    guard r.tempF == 71.5, r.split == false else {
+        throw Empty(description: "asked temp 71.5 / split off, the box says \(String(describing: r.tempF)) / \(String(describing: r.split))")
+    }
+    let again = try await api.sides()
+    guard again.tempF == 71.5 else { throw Empty(description: "a second read says \(String(describing: again.tempF))") }
+    return "stored"
+}
 
 print("")
 print("\(passes) passed, \(failures.count) failed")

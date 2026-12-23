@@ -754,11 +754,13 @@ def update(conn, lag_min: Optional[float] = None) -> dict:
     # Once per scoring change, every night is rescored whatever its age, so the fit never mixes
     # two scales (2: awakenings weighted by time awake).
     rescore_all = int(_kv_get(conn, KV_SCORE_VERSION, 1) or 1) < SCORE_VERSION
-    for nd in VOID_NIGHTS:
+    from sleepctl.learning import bed_faults
+    void = VOID_NIGHTS | bed_faults.nights(conn)
+    for nd in void:
         conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (nd,))
     conn.commit()
     for nd, rec in sorted(hist.items()):
-        if nd in VOID_NIGHTS or not _plan_ran(rec):
+        if nd in void or not _plan_ran(rec):
             conn.execute("DELETE FROM autopilot_nights WHERE night_date = ?", (nd,))
             conn.commit()
             continue

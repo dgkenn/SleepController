@@ -26,7 +26,11 @@ Read-only; private (login-gated; the health snapshot carries counts only).
 
 from __future__ import annotations
 
+import contextvars
+import json
+import logging
 import math
+import os
 import statistics
 import threading
 import time
@@ -35,6 +39,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from sleepctl.learning import night_metrics as nm
 from sleepctl.learning import smalln
+
+log = logging.getLogger(__name__)
 
 FDR_Q = 0.05
 MIN_D = 0.3
@@ -156,6 +162,11 @@ def _daytime_outcomes(conn, rows: List[dict], today: date) -> None:
 
 def frame(conn, today: Optional[date] = None, days: Optional[int] = None) -> List[dict]:
     """One row per night: the outcomes, the dose factors and ``disruptors``' yes/no factors."""
+    today = today or datetime.now().date()
+    return nm.memo(("frame", id(conn), today, days), lambda: _frame(conn, today, days))
+
+
+def _frame(conn, today: date, days: Optional[int] = None) -> List[dict]:
     from sleepctl.learning import disruptors
     today = today or datetime.now().date()
     tab = nm.table(conn, days=days, today=today)
@@ -280,35 +291,271 @@ def _sentence(when: str, olabel: str, unit: str, diff: float, lo: float, hi: flo
             f"(95% CI {lo:+.1f} to {hi:+.1f}{(' ' + unit) if unit else ''}; n={n1} vs {n0}).")
 
 
+#: The findings are about FINISHED nights, so the cache follows the finished-night tables (and
+#: the day), never the raw samples the bed writes every tick or the Health rows the phone syncs
+#: all day (that made the old cache stale on every read: 21 s, 2026-12-22).
+_NIGHT_TABLES = ("night_reference", "nightly_summaries", "eight_nights", "wake_review")
+#: Late-arriving Health data for past days is picked up by recomputing in the BACKGROUND this
+#: often; a reader is never made to wait for it.
+REFRESH_S = 2700.0
+#: Never start two background refreshes of the same analysis closer than this (a failing one
+#: must not spin).
+MIN_GAP_S = 60.0
+#: A reader that finds nothing stored waits at most this long for a first result, then answers
+#: with the "collecting" shape while the computation carries on.
+FIRST_WAIT_S = float(os.environ.get("SLEEPCTL_FIRST_WAIT_S", "2.5"))
+KV_KEY = "drivers_analysis_v1"
+
+#: True while serving an HTTP read (set by the API's read middleware): ``analyse`` then never
+#: computes on the reader's time. Background threads and tests leave it False.
+READER: contextvars.ContextVar = contextvars.ContextVar("drivers_reader", default=False)
+
+_flights: dict = {}
+_last_kick: dict = {}
+
+
+class _Flight:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: Optional[dict] = None
+        self.error: Optional[BaseException] = None
+
+
+# A connection is one thread's in production; a test (or a script) may share one, and two
+# threads inside one connection's short queries can make either fail.
+_conn_lock = threading.RLock()
+
+
 def _signature(conn, today: date) -> tuple:
+    with _conn_lock:
+        return _signature_locked(conn, today)
+
+
+def _signature_locked(conn, today: date) -> tuple:
     sig = [today.isoformat()]
-    for t in ("night_reference", "nightly_summaries", "eight_nights", "apple_health", "context",
-              "raw_samples", "events", "wake_review"):
+    for t in _NIGHT_TABLES + ("context",):
         try:
-            r = conn.execute(f"SELECT MAX(rowid) FROM {t}").fetchone()   # O(1), not a scan
-            sig.append((t, r[0]))
+            if t == "context":     # check-ins: one row a day, cheap and O(1)
+                r = conn.execute("SELECT MAX(rowid), 0 FROM context").fetchone()
+            else:                  # a few hundred rows at most
+                r = conn.execute(f"SELECT MAX(rowid), COUNT(*) FROM {t}").fetchone()
+            sig.append((t, r[0], r[1]))
         except Exception:
-            sig.append((t, None))
+            sig.append((t, None, None))
     return tuple(sig)
+
+
+def _db_path(conn) -> str:
+    try:
+        with _conn_lock:
+            rows = conn.execute("PRAGMA database_list").fetchall()
+        for r in rows:
+            if r[1] == "main":
+                return r[2] or ""
+    except Exception:
+        pass
+    return ""
+
+
+def collecting() -> dict:
+    """The answer while nothing has ever been computed (the shape of 'not enough data')."""
+    return {"nights": 0, "min_n": smalln.MIN_N, "fdr_q": FDR_Q, "min_d": MIN_D,
+            "method": "", "outcomes": [{"key": k, "label": v[0], "unit": v[1], "better": v[2]}
+                                       for k, v in OUTCOMES.items()],
+            "matrix": [], "findings": [], "not_enough": [], "comparisons": 0,
+            "summary": "Still working out your patterns (collecting data).",
+            "computed": False, "computing": True, "computed_at": None}
+
+
+def _stamp() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _kv_load(conn, days) -> Optional[dict]:
+    if days is not None:
+        return None
+    try:
+        row = conn.execute("SELECT value FROM settings_kv WHERE key = ?", (KV_KEY,)).fetchone()
+        if not row or not row[0]:
+            return None
+        got = json.loads(row[0])
+        if isinstance(got, dict) and isinstance(got.get("out"), dict) and got.get("sig"):
+            return got
+    except Exception:
+        pass
+    return None
+
+
+def _kv_save(conn, days, sig: tuple, computed_at: str, out: dict) -> None:
+    if days is not None:
+        return
+    try:
+        body = json.dumps({"sig": [list(x) if isinstance(x, tuple) else x for x in sig],
+                           "computed_at": computed_at, "out": out}, default=str)
+        conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (KV_KEY, body))
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _sig_list(sig: tuple) -> list:
+    return [list(x) if isinstance(x, tuple) else x for x in sig]
+
+
+def _entry(conn, days) -> Optional[tuple]:
+    """The newest stored analysis: ``(monotonic, out, sig_list, computed_at)`` from memory, else
+    from settings_kv (a restarted process serves it at once). None when never computed."""
+    ck = (_db_path(conn), days)
+    with _cache_lock:
+        hit = _cache.get(ck)
+    if hit:
+        return hit
+    got = _kv_load(conn, days)
+    if not got:
+        return None
+    out = dict(got["out"])
+    out.setdefault("computed_at", got.get("computed_at"))
+    # a loaded result is as old as it says it is
+    try:
+        age = max(0.0, (datetime.now() - datetime.fromisoformat(got["computed_at"])
+                        ).total_seconds())
+    except Exception:
+        age = REFRESH_S
+    hit = (time.monotonic() - age, out, got["sig"], got.get("computed_at"))
+    with _cache_lock:
+        _cache.setdefault(ck, hit)
+        return _cache[ck]
+
+
+def _is_fresh(hit: tuple, sig: tuple) -> bool:
+    return hit[2] == _sig_list(sig) and time.monotonic() - hit[0] < REFRESH_S
+
+
+def _compute_and_store(conn, today: date, days, sig: tuple) -> dict:
+    out = _analyse(conn, today, days)
+    at = _stamp()
+    out["computed_at"] = at
+    out.setdefault("computed", True)
+    with _cache_lock:
+        _cache[(_db_path(conn), days)] = (time.monotonic(), out, _sig_list(sig), at)
+    _kv_save(conn, days, sig, at, out)
+    return out
+
+
+def _single_flight(conn, today: date, days, sig: tuple) -> dict:
+    """One computation per analysis, however many callers ask at once; the rest share it."""
+    key = (_db_path(conn) or id(conn), days)
+    with _cache_lock:
+        fl = _flights.get(key)
+        leader = fl is None
+        if leader:
+            fl = _flights[key] = _Flight()
+    if not leader:
+        fl.done.wait()
+        if fl.error is not None:
+            raise fl.error
+        return fl.result
+    try:
+        hit = _entry(conn, days)          # someone may have finished while we queued
+        if hit and _is_fresh(hit, sig):
+            fl.result = hit[1]
+        else:
+            fl.result = _compute_and_store(conn, today, days, sig)
+        return fl.result
+    except BaseException as exc:
+        fl.error = exc
+        raise
+    finally:
+        with _cache_lock:
+            _flights.pop(key, None)
+        fl.done.set()
+
+
+def refresh_async(conn, today: Optional[date] = None, days: Optional[int] = None,
+                  force: bool = False) -> Optional[threading.Thread]:
+    """Recompute in a background thread (its own connection), unless one is already running or
+    one started a moment ago. Never blocks. Returns the thread it started, else None."""
+    today = today or datetime.now().date()
+    path = _db_path(conn)
+    if not path:
+        return None                        # an in-memory database cannot be shared with a thread
+    key = (path, days)
+    with _cache_lock:
+        if key in _flights:
+            return None
+        if not force and time.monotonic() - _last_kick.get(key, -1e9) < MIN_GAP_S:
+            return None
+        _last_kick[key] = time.monotonic()
+
+    def run() -> None:
+        from sleepctl.learning.heavy import HEAVY
+        from sleepctl.storage import schema
+        c = None
+        try:
+            with HEAVY:
+                c = schema.connect_light(path, check_same_thread=False)
+                analyse(c, today=today, days=days, use_cache=True, block=True)
+        except Exception as exc:
+            log.warning("drivers refresh failed: %s", type(exc).__name__)
+        finally:
+            try:
+                if c is not None:
+                    c.close()
+            except Exception:
+                pass
+    th = threading.Thread(target=run, name="drivers-refresh", daemon=True)
+    th.start()
+    return th
+
+
+def stored(conn, today: Optional[date] = None, days: Optional[int] = None) -> Optional[dict]:
+    """What is stored, with ``computed_at`` and ``fresh``; None when never computed. Never
+    computes."""
+    today = today or datetime.now().date()
+    hit = _entry(conn, days)
+    if not hit:
+        return None
+    return {"out": hit[1], "computed_at": hit[3], "fresh": _is_fresh(hit, _signature(conn, today))}
 
 
 # ------------------------------------------------------------------ analysis
 def analyse(conn, today: Optional[date] = None, days: Optional[int] = None,
-            use_cache: bool = True) -> dict:
+            use_cache: bool = True, block: Optional[bool] = None) -> dict:
+    """The analysis.
+
+    ``use_cache=False``: compute now, store nothing (tests, one-off callers).
+    ``block=True`` (default outside an HTTP read): the stored result while it is fresh, else compute it here; callers
+    that ask at the same time share one computation. For background work.
+    ``block=False`` (default inside an HTTP read, see ``READER``): for a request path. Returns what is stored AT ONCE (even if stale; a
+    background refresh is started), and only when nothing was ever stored waits up to
+    ``FIRST_WAIT_S`` for the first result, then returns :func:`collecting`.
+    """
     today = today or datetime.now().date()
-    key = None
-    if use_cache:
-        key = (_signature(conn, today), days)
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit and time.monotonic() - hit[0] < CACHE_TTL_S:
-                return hit[1]
-    out = _analyse(conn, today, days)
-    if key is not None:
-        with _cache_lock:
-            _cache.clear()
-            _cache[key] = (time.monotonic(), out)
-    return out
+    if not use_cache:
+        return _analyse(conn, today, days)
+    if block is None:
+        block = not READER.get()
+    sig = _signature(conn, today)
+    hit = _entry(conn, days)
+    if hit and _is_fresh(hit, sig):
+        return hit[1]
+    if block:
+        return _single_flight(conn, today, days, sig)
+    if hit:                                    # stale: serve it, refresh behind it
+        refresh_async(conn, today, days)
+        return hit[1]
+    if not _db_path(conn):
+        return _single_flight(conn, today, days, sig)
+    th = refresh_async(conn, today, days, force=True)
+    if th is None:
+        # nothing can run in the background here (in-memory database, or a refresh is already
+        # on its way): join the single flight only for a short time
+        hit = _entry(conn, days)
+        return hit[1] if hit else collecting()
+    th.join(FIRST_WAIT_S)
+    hit = _entry(conn, days)
+    return hit[1] if hit else collecting()
 
 
 def _analyse(conn, today: date, days: Optional[int]) -> dict:

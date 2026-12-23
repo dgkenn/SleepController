@@ -16,15 +16,14 @@ struct BedControlSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Control", selection: Binding<String>(
-                        get: { model.shownMode },
-                        set: { (m: String) in Task { await model.setMode(m) } })) {
-                        Text("Auto").tag("auto")
-                        Text("Manual").tag("manual")
-                        Text("View").tag("view")
-                    }
-                    .pickerStyle(.segmented)
+                    ModePicker(mode: mode)
                     SendStateLine(phase: model.phase("mode"), idle: modeLine(mode), retry: { retryMode() })
+                    if let note = HeldTemp.defendedNote(model.status?.appHold, now: Date()) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("control.held.note")
+                    }
                     if mode == "manual" {
                         Stepper(value: $manualDial, in: -10...10, step: 1) {
                             HStack {
@@ -93,5 +92,24 @@ struct BedControlSheet: View {
         guard !loaded, let s = model.status else { return }
         loaded = true
         if let lvl = s.headingLevel { manualDial = (lvl / 10).rounded() }
+    }
+}
+
+/// Auto / Manual / View. A view of its own that reads nothing but the mode it is given: the sheet
+/// redraws with every status (each few seconds), and a redraw between touching a segment and
+/// letting go put the control back, so the OLD choice was sent again and the tap was lost.
+private struct ModePicker: View {
+    @Environment(AppModel.self) private var model
+    let mode: String
+
+    var body: some View {
+        Picker("Control", selection: Binding<String>(
+            get: { mode },
+            set: { (m: String) in Task { await model.setMode(m) } })) {
+            Text("Auto").tag("auto")
+            Text("Manual").tag("manual")
+            Text("View").tag("view")
+        }
+        .pickerStyle(.segmented)
     }
 }

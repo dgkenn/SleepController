@@ -13,11 +13,15 @@ struct SendStateLine: View {
     /// Night colours (warm and dim).
     var night = false
     var retry: (() -> Void)? = nil
+    /// What the line says in place of "Sent" while the box has the change and is putting it on
+    /// the bed ("Setting 84°F…").
+    var sentNote: String? = nil
 
     var body: some View {
         let _ = PerfProbe.render("SendStateLine")
         let failed: Bool = phase.isFailed
-        let text: String = phase == .idle ? idle : SendLine.text(phase)
+        let sent: String = sentNote ?? SendLine.text(phase)
+        let text: String = phase == .idle ? idle : (phase == .sent ? sent : SendLine.text(phase))
         HStack(spacing: 6) {
             if phase == .sending {
                 // a still icon, not a spinner: nothing on this screen animates without end

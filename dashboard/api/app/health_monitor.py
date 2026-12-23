@@ -147,7 +147,11 @@ def evaluate_health(
     # band not being worn is not blindness (2026-12-03, a false "steering blind" alert).
     hr_age = extra.get("hr_age_s")
     hr_flowing = isinstance(hr_age, (int, float)) and hr_age < 300
-    if (in_session and not hr_flowing and isinstance(cardiac_age, (int, float))
+    # ...nor while something else is reading the night (the bed's own sensors, the learned curve:
+    # app/night_source.py sets ``night_fallback_ok``), unless a Watch that was worn and charged
+    # stopped sending (``night_watch_dropped``), which stays loud.
+    fallback_ok = bool(extra.get("night_fallback_ok")) and not extra.get("night_watch_dropped")
+    if (in_session and not hr_flowing and not fallback_ok and isinstance(cardiac_age, (int, float))
             and cardiac_age >= _CARDIAC_LOST_S):
         mins = int(cardiac_age // 60)
         issues.append({

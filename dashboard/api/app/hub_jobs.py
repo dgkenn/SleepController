@@ -5,6 +5,10 @@ Each minute (cheap: a few small reads):
 * today's due routines are written into Health (``learning.routines.materialise``);
 * the calendar's minutes for today and, overnight, whether you are home are noted for the
   passive factors (``learning.passive_factors``), only when they changed.
+Keeps the Data tab's and the brief's replies READY (``app/ready_reply.py``): when what they are
+made from changed (and not more often than their gap: 5 min by day, 15 min while a night runs)
+it rebuilds them in a background thread, one heavy job at a time, so a read is answered from the
+stored copy at once, also on a restarted API and at night. The drivers analysis the same.
 Between 05:00 and 12:00, once per day and once no night session is running: warms
 ``drivers.analyse`` (and ``hub.brief.build`` where that exists) so findings are ready before the
 app asks. Never raises; the dict says what ran.
@@ -69,6 +73,35 @@ def _notes(repo, now: datetime, out: dict) -> None:
         pass
 
 
+NIGHT_DRIVERS_GAP_S = 900.0
+
+
+def keep_ready(repo, now: datetime, out: dict) -> None:
+    """Start the background rebuild of whatever is due. Never blocks, never raises."""
+    if abs((datetime.now() - now).total_seconds()) > 300:
+        return                           # a replayed clock (tests): nothing real to keep ready
+    from app import data_replies, ready_reply
+    from sleepctl.learning import drivers
+    night = _night_running(repo)
+    ready_reply.set_night(night)
+    try:
+        st = drivers.stored(repo.conn, now.date())
+        due = st is None or not st["fresh"]
+        if due and st is not None and night:
+            try:
+                age = (datetime.now() - datetime.fromisoformat(st["computed_at"])).total_seconds()
+            except Exception:
+                age = 1e9
+            due = age >= NIGHT_DRIVERS_GAP_S
+        if due and drivers.refresh_async(repo.conn, now.date()) is not None:
+            out["drivers_refresh"] = True
+    except Exception as e:
+        log.warning("drivers refresh failed: %s", type(e).__name__)
+    started = data_replies.refresh_due(repo)
+    if started:
+        out["ready"] = started
+
+
 def _warm(repo, now: datetime, out: dict) -> None:
     today = now.date().isoformat()
     if not (WARM_FROM <= now.hour < WARM_TO) or _kv_get(repo, KV_WARM) == today:
@@ -108,6 +141,10 @@ def tick(repo, now: datetime | None = None) -> dict:
         _notes(repo, now, out)
     except Exception:
         pass
+    try:
+        keep_ready(repo, now, out)
+    except Exception as e:
+        log.warning("hub ready replies failed: %s", type(e).__name__)
     try:
         _warm(repo, now, out)
     except Exception as e:

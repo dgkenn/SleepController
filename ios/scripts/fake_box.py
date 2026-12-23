@@ -472,6 +472,10 @@ BUTTON_CALLS = [
     ("Set alarm", "POST", "/tonight/wake", {"wake_time": "07:15", "window_min": 30,
                                             "vibration_power": 50}, "set_wake",
      lambda s: (s.get("wake") or {}).get("wake_time") == "07:15"),
+    # Split sides. The simulated Pod has ONE side (LiveDashboardDaemon on SimulatedLiveClient):
+    # the other side's state stays needs_person / waiting, but its settings are stored and read back.
+    ("Split sides on", "PUT", "/bed/sides", {"split": True, "temp_f": 76.0}, "set_sides", None),
+    ("Split sides off", "PUT", "/bed/sides", {"split": False}, "set_sides", None),
     ("Going to sleep", "POST", "/tonight/induce", None, "induce_sleep", None),
     ("Night: why awake (noise)", "POST", "/night/awake", {"reason": "noise"}, "declared_awake", None),
     ("Snooze", "POST", "/tonight/snooze", {"minutes": 9}, "snooze", None),

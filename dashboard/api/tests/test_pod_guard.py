@@ -215,10 +215,15 @@ def test_a_cooler_override_lowers_tonights_ceiling():
     _schedule(d, -60, activity="temperatureControl")
     _run(d._guard_pod(_frame(-20), datetime.now()))
     from sleepctl.controller.thermal import default_level_to_f
-    assert d.cycle.controller.session_ceiling_f == default_level_to_f(-20) - 1.0
+    # Changed 2026-12-23: was a degree under the temperature fled. That left the bed almost
+    # where the sleeper had fled from; now halfway to what they chose (never under the floor).
+    fled, chosen = default_level_to_f(-20), default_level_to_f(-60)
+    floor = d.cfg.tunables.maintenance_floor_f
+    assert d.cycle.controller.session_ceiling_f == max(floor, min(fled - 1.0,
+                                                                  (fled + chosen) / 2.0))
 
 
-def test_a_cooler_override_stops_the_ceiling_at_the_cool_edge():
+def test_a_cooler_override_is_not_stopped_at_the_cool_edge():
     """2026-12-06: six cooler steps walked tonight's ceiling to 58 F."""
     d, repo, writes = _armed(commanded=-5, ago_s=600)     # ~79.6 F
     _in_session(d)
@@ -226,7 +231,12 @@ def test_a_cooler_override_stops_the_ceiling_at_the_cool_edge():
     _schedule(d, -20, activity="temperatureControl")      # ~76.3 F: honoured (inside margin)
     _run(d._guard_pod(_frame(-5), datetime.now()))
     assert d._user_override["level"] == -20
-    assert d.cycle.controller.session_ceiling_f == 79.0   # not 78.6
+    # Changed 2026-12-23: the ceiling stopped at the cool edge (79.0). With a band learned too
+    # warm that cancelled deliberate cooling; halfway (below) is what now limits the walk down.
+    from sleepctl.controller.thermal import default_level_to_f
+    fled, chosen = default_level_to_f(-5), default_level_to_f(-20)
+    assert d.cycle.controller.session_ceiling_f == min(fled - 1.0, (fled + chosen) / 2.0)
+    assert d.cycle.controller.session_ceiling_f < 79.0
 
 
 def test_the_accepted_target_moving_with_no_schedule_is_also_the_user():

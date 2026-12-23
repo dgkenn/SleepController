@@ -15,7 +15,7 @@ struct DataDriversSection: View {
             DCFreshnessLine(section: "drivers")
             DCLoadNote(load: store.state("drivers"), hasData: store.drivers != nil,
                        collecting: "The full analysis isn't on the bed's computer yet. What the disruptor analysis found is below.",
-                       section: "drivers")
+                       section: "drivers", savedKey: "drivers")
             if !findings.isEmpty {
                 Card {
                     SectionLabel(text: "What your data shows")
