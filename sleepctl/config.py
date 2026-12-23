@@ -903,6 +903,12 @@ class Tunables:
     #: latency, then Autopilot's early/middle/late offsets -- instead of holding the last
     #: command (SleepController._curve_tick, docs/NO_SIGNAL_CURVE.md).
     curve_when_blind: bool = True
+    #: NO-WATCH MODE (docs/NO_WATCH.md): the bed's own live feed (movement, breathing, presence)
+    #: detects sleep onset and awakenings on a night with no heart rate. "auto": shadow (logging
+    #: only) until the replay report on the box's own nights has beaten the assumed-onset
+    #: baseline by its stated margin, then it acts by itself; "on": always acts; "off": never
+    #: (the learned curve exactly as before). A runtime override: settings_kv ``no_watch_mode``.
+    no_watch_mode: str = "auto"
     #: YOUR BEDTIME CURVE, on the Eight Sleep dial (2026-12-07: "-2 cold when I get into it,
     #: then approaches 3+ when trying to get me to sleep"). The bed is held at
     #: ``bedtime_get_in_dial`` in the evening until you get in (from ``bedtime_ready_from_hour``),
