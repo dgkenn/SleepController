@@ -289,3 +289,16 @@ def test_an_hour_of_everything_at_once(monkeypatch, seed):
     w.run(60)
     assert w.bed.target == lv and not w.bed.off
     assert set(w.bed.writes) == {lv}
+
+
+def test_the_window_is_reported_with_its_time_zone(monkeypatch):
+    """A phone in another zone read a bare local time as its own and took the window for over
+    (the iPhone lane, 2026-12-23: Manual, held, and the phone did not say so)."""
+    from datetime import datetime as real
+    w = World(monkeypatch)
+    w.tap(20)
+    said = w.d._app_hold_summary()
+    for k in ("at", "until"):
+        t = real.fromisoformat(said[k])
+        assert t.utcoffset() is not None
+        assert t.replace(tzinfo=None) == w.d._app_hold[k]

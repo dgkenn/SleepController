@@ -17,6 +17,8 @@ final class SidesModel {
     private var failedPatch = SidesPatch()
     private var inFlight = false
     private var again = false
+    /// Counts your changes and the box's answers to them: a poll that began before one is old news.
+    private var changes = 0
     private var debounce: Task<Void, Never>?
     private let api = APIClient.shared
 
@@ -26,10 +28,13 @@ final class SidesModel {
     var sending: Bool { inFlight || !pending.isEmpty }
 
     func refresh() async {
+        let began: Int = changes
         do {
             let r = try await api.sides()
             missing = false
-            reply = r
+            // asked before your change, answered after it: it would show the old setting again
+            guard began == changes, !inFlight else { return }
+            if r != reply { reply = r }
         } catch let e as APIError {
             if case .http(let code, _) = e, code == 404 { missing = true }
         } catch {
@@ -40,6 +45,7 @@ final class SidesModel {
     /// A change: shown at once, sent after a short wait for more taps.
     func change(_ p: SidesPatch) {
         guard !p.isEmpty else { return }
+        changes += 1
         pending = pending.merged(with: p)
         failure = nil
         debounce?.cancel()
@@ -69,6 +75,7 @@ final class SidesModel {
             let sent: SidesPatch = pending
             do {
                 let r = try await api.putSides(sent)
+                changes += 1
                 reply = r
                 missing = false
                 pending = pending.removing(sent)

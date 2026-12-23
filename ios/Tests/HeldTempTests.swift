@@ -107,6 +107,13 @@ final class HeldTempTests: XCTestCase {
         XCTAssertEqual(HeldTemp.parse("2026-12-23T23:40"), local(23, 40, 0))
         XCTAssertEqual(HeldTemp.parse("2026-12-23T23:40:00Z"),
                        Date(timeIntervalSince1970: 1_798_069_200 + 0) .addingTimeInterval(0))
+        // the box's own offset wins over the phone's zone: away from home the window still runs
+        let box = HeldTemp.parse("2026-12-23T01:07:22.105180-05:00")
+        XCTAssertEqual(box, HeldTemp.parse("2026-12-23T06:07:22Z"))
+        let hold = AppHold(level: -30, targetF: 74.4, state: "on", until: "2026-12-23T01:07:22.105180-05:00")
+        let during: Date = (box ?? Date()).addingTimeInterval(-3000)
+        XCTAssertNotNil(HeldTemp.active(hold, now: during))
+        XCTAssertNil(HeldTemp.active(hold, now: during.addingTimeInterval(3600)))
         XCTAssertNil(HeldTemp.parse(nil))
         XCTAssertNil(HeldTemp.parse("soon"))
     }

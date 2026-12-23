@@ -95,8 +95,12 @@ class AppHoldMixin:
         h = self._app_hold
         if h is None or not self._app_hold_active():
             return None
+        # With this computer's UTC offset: a phone in another time zone read a bare local time as
+        # its own, took the window for over and said nothing about the held temperature.
+        def zoned(t):
+            return t.astimezone().isoformat()
         return {"level": h["level"], "target_f": h["target_f"], "state": h["state"],
-                "at": h["at"].isoformat(), "until": h["until"].isoformat(),
+                "at": zoned(h["at"]), "until": zoned(h["until"]),
                 "tries": h["tries"], "defended": h["defended"], "taken_s": h["taken_s"]}
 
     # -- on the bed -------------------------------------------------------------------
