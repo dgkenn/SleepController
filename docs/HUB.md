@@ -158,3 +158,33 @@ Engine: `tests/test_passive_factors.py`, `tests/test_routines.py`, `tests/test_h
 `tests/test_hub_actions.py`. API: `dashboard/api/tests/test_routines_api.py`,
 `dashboard/api/tests/test_hub_api.py`, `dashboard/api/tests/test_hub_nudges.py`. App: decoding
 and wording tests in `ios/Tests/HubTests.swift`; every new read in `ios/ContractCheck/main.swift`.
+
+## Ready replies: the Data tab and the brief never wait for the analysis (2026-12-23)
+
+Measured on a night: `/datacenter/summary` 39 s (the drivers analysis 21 s, `last_night` 9 s,
+`trends` 6 s), `/brief` 47 s, `/status` 16 s (9.3 s queued). Causes and what changed:
+
+* `drivers.analyse` keyed its cache on every raw sample, Health row and event, so the bed's
+  ticks made it stale on every read; nothing stopped five callers computing it at once.
+  Now: the cache follows the finished-night tables (`night_reference`, `nightly_summaries`,
+  `eight_nights`, `wake_review`, check-ins) and the day; late Health rows are picked up by a
+  background recompute at most every 45 min. Callers that ask at once share one computation
+  (single flight). The result is stored in `settings_kv` (`drivers_analysis_v1`, with
+  `computed_at`), so a restarted API serves it at once. `analyse(..., block=)`: inside an HTTP
+  read (`drivers.READER`, set by the read middleware) it answers from what is stored and
+  refreshes behind it; with nothing ever stored it waits at most 2.5 s, then answers
+  `drivers.collecting()`. `use_cache=False` is unchanged (compute now, store nothing).
+* `app/ready_reply.py` + `app/data_replies.py`: the same for `/datacenter/summary`,
+  `/datacenter/last-night` (no `date`), `/datacenter/trends?days=30|90` and `/brief`: the stored
+  JSON (`ready_reply:<name>:` in `settings_kv`) is returned at once; when what it is made from
+  changed, the day rolled over or it is old, one background thread rebuilds it (one heavy job
+  at a time, `learning/heavy.HEAVY`). Summary / last night / trends carry an additive
+  `computed_at`; the brief keeps its shape (`generated` is its age). The brief is rebuilt on the
+  request when something the owner did changed (actions, routines, reminders, check-ins,
+  events, the phase or the day) and after accept / decline; a night rollover forces a rebuild.
+  `hub_jobs.tick` keeps them ready each minute (5 min apart by day, 15 min while a night runs).
+* `read_queue.py`: `/status`, `/health`, `/checkin/status`, `/watch/today`, `/tonight*` have
+  their own lane and never wait behind the Data tab's reads.
+* `night_metrics.shared()`: inside it the night table, a Health metric's days and the drivers'
+  frame are read once, not two or three times (brief, last night, trends, summary).
+* The app keeps the last good replies on disk (`ios/Shared/DataCache.swift`).

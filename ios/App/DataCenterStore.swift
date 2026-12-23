@@ -128,6 +128,15 @@ final class DataCenterStore {
     private var loadedAt: [String: Date] = [:]
     private let maxAge: TimeInterval = 300
 
+    /// When what a section shows was saved, while it is still the copy kept on this phone from
+    /// an earlier visit (by section key: "summary", "lastNight", "trends.90", "biomarkers",
+    /// "drivers"). Removed the moment the box's own reply lands.
+    private(set) var savedFrom: [String: Date] = [:]
+    private var restored = false
+    private var diskFile = DataCacheFile()
+    private var writeTask: Task<Void, Never>?
+    private var retries: [String: Int] = [:]
+
     private init() {}
 
     func state(_ key: String) -> Load { states[key] ?? .idle }
@@ -160,7 +169,89 @@ final class DataCenterStore {
             loadedAt[key] = Date()
             return
         }
-        states[key] = .failed(error.localizedDescription)
+        // the saved copy (or what was loaded earlier) stays on screen: say how old it is
+        states[key] = .failed(DataCache.failureLine(reason: error.localizedDescription,
+                                                    since: savedFrom[key], now: Date()))
+    }
+
+    // MARK: the saved copy
+
+    private static var cachingOn: Bool { Store.testBox == nil }
+
+    /// Show what the box sent last time, at once: reads the file and decodes it off the main
+    /// actor, and fills only what has not been loaded since. The loads that follow refresh it.
+    func restore() async {
+        guard !restored, Self.cachingOn else { return }
+        restored = true
+        let url: URL? = DataCache.fileURL()
+        let file: DataCacheFile? = await Task.detached(priority: .userInitiated) { () -> DataCacheFile? in
+            DataCache.load(from: url)
+        }.value
+        guard let file else { return }
+        diskFile = file
+        let part: Restored = await Self.decodeSaved(file, days: trendDays, now: Date())
+        if summary == nil, let r = part.summary {
+            summary = r
+            savedFrom["summary"] = part.at["summary"]
+        }
+        if lastNight == nil, let r = part.lastNight {
+            lastNight = r
+            lastNightSegments = part.segments
+            savedFrom["lastNight"] = part.at["lastNight"]
+        }
+        if trends == nil, let r = part.trends {
+            trends = r
+            trendPoints = part.points
+            trendSparks = part.sparks
+            trendMarks = part.marks
+            trendsDays = trendDays
+            usuals = MetricGrammar.usuals(records: records, trends: r)
+            savedFrom["trends.\(trendDays)"] = part.at["trends"]
+        }
+        if biomarkers == nil, let r = part.biomarkers {
+            biomarkers = r
+            markersOutside = part.split.outside
+            markersInRange = part.split.inRange
+            markersWaiting = part.split.waiting
+            savedFrom["biomarkers"] = part.at["biomarkers"]
+        }
+        if drivers == nil, let r = part.drivers {
+            drivers = r
+            driverLayouts = part.dots
+            savedFrom["drivers"] = part.at["drivers"]
+        }
+    }
+
+    /// Keep a reply the box just sent, for the next launch (written after a short pause, off the
+    /// main actor). The box's "still computing" placeholder is never kept.
+    private func keep(_ key: DataCacheKey, raw: Data, days: Int? = nil) {
+        guard Self.cachingOn,
+              DataCache.put(&diskFile, key: key, body: raw, at: Date(), days: days) else { return }
+        let snapshot: DataCacheFile = diskFile
+        let url: URL? = DataCache.fileURL()
+        writeTask?.cancel()
+        writeTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if Task.isCancelled { return }
+            DataCache.write(snapshot, to: url)
+        }
+    }
+
+    /// The box answered "still working on it" while something good is on screen: keep that and
+    /// ask again in a few seconds (a few times). True when the reply was such a placeholder.
+    private func keepsOnScreen(_ raw: Data, have: Bool, key: String,
+                               again: @escaping @MainActor () async -> Void) -> Bool {
+        guard have, DataCache.isPlaceholder(raw) else { return false }
+        states[key] = .idle
+        let n: Int = retries[key] ?? 0
+        if n < 4 {
+            retries[key] = n + 1
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                await again()
+            }
+        }
+        return true
     }
 
     // MARK: loads
@@ -168,7 +259,13 @@ final class DataCenterStore {
     func loadSummary(force: Bool = false) async {
         guard begin("summary", force: force) else { return }
         do {
-            summary = try await APIClient.shared.dataSummary()
+            let got = try await APIClient.shared.savedRead(DataSummary.self, path: DataCacheKey.summary.path)
+            if keepsOnScreen(got.raw, have: summary != nil, key: "summary",
+                             again: { await self.loadSummary(force: true) }) { return }
+            summary = got.value
+            savedFrom["summary"] = nil
+            retries["summary"] = nil
+            keep(.summary, raw: got.raw)
             finish("summary", nil)
         } catch {
             finish("summary", error)
@@ -213,10 +310,17 @@ final class DataCenterStore {
     func loadLastNight(force: Bool = false) async {
         if begin("lastNight", force: force) {
             do {
-                let r = try await APIClient.shared.lastNightReport(date: nil)
+                let got = try await APIClient.shared.savedRead(LastNightReport.self,
+                                                               path: DataCacheKey.lastNight.path)
+                if keepsOnScreen(got.raw, have: lastNight != nil, key: "lastNight",
+                                 again: { await self.loadLastNight(force: true) }) { return }
+                let r = got.value
                 let segs = await DataCenterMath.segmentsAsync(r)
                 lastNight = r
                 lastNightSegments = segs
+                savedFrom["lastNight"] = nil
+                retries["lastNight"] = nil
+                keep(.lastNight, raw: got.raw)
                 finish("lastNight", nil)
             } catch {
                 finish("lastNight", error)
@@ -322,7 +426,11 @@ final class DataCenterStore {
         // one span is kept: coming back to another span fetches it again
         guard begin(key, force: force || trendsDays != days) else { return }
         do {
-            let r = try await APIClient.shared.trendsReport(days: days)
+            let got = try await APIClient.shared.savedRead(
+                TrendsReport.self, path: DataCacheKey.trends.path + "?days=\(days)")
+            if keepsOnScreen(got.raw, have: trends != nil && trendsDays == days, key: key,
+                             again: { await self.loadTrends(force: true) }) { return }
+            let r = got.value
             let pts = await Self.points(of: r)
             let sparks = await Self.sparks(of: r, points: pts)
             let marks = await Self.marks(of: r)
@@ -332,6 +440,9 @@ final class DataCenterStore {
             trendMarks = marks
             trendsDays = days
             usuals = MetricGrammar.usuals(records: records, trends: r)
+            savedFrom[key] = nil
+            retries[key] = nil
+            keep(.trends, raw: got.raw, days: days)
             finish(key, nil)
         } catch {
             finish(key, error)
@@ -382,12 +493,16 @@ final class DataCenterStore {
     func loadBiomarkers(force: Bool = false) async {
         guard begin("biomarkers", force: force) else { return }
         do {
-            let r = try await APIClient.shared.biomarkers()
+            let got = try await APIClient.shared.savedRead(BiomarkersReport.self,
+                                                           path: DataCacheKey.biomarkers.path)
+            let r = got.value
             let split = await Self.buckets(of: r.markers ?? [])
             biomarkers = r
             markersOutside = split.outside
             markersInRange = split.inRange
             markersWaiting = split.waiting
+            savedFrom["biomarkers"] = nil
+            keep(.biomarkers, raw: got.raw)
             finish("biomarkers", nil)
         } catch {
             finish("biomarkers", error)
@@ -411,10 +526,17 @@ final class DataCenterStore {
     func loadDrivers(force: Bool = false) async {
         guard begin("drivers", force: force) else { return }
         do {
-            let r = try await APIClient.shared.driversReport()
+            let got = try await APIClient.shared.savedRead(DriversReport.self,
+                                                           path: DataCacheKey.drivers.path)
+            if keepsOnScreen(got.raw, have: drivers != nil, key: "drivers",
+                             again: { await self.loadDrivers(force: true) }) { return }
+            let r = got.value
             let dots = await Self.dotLayouts(of: r)
             drivers = r
             driverLayouts = dots
+            savedFrom["drivers"] = nil
+            retries["drivers"] = nil
+            keep(.drivers, raw: got.raw)
             finish("drivers", nil)
         } catch {
             finish("drivers", error)
@@ -476,6 +598,60 @@ final class DataCenterStore {
     }
 
     // MARK: off the main actor
+
+    /// Everything the saved copy holds, decoded and laid out.
+    private struct Restored {
+        var summary: DataSummary?
+        var lastNight: LastNightReport?
+        var segments: [StageSegment] = []
+        var trends: TrendsReport?
+        var points: [String: [DayPoint]] = [:]
+        var sparks: [String: SparkLayout] = [:]
+        var marks: [String: [TrendMark]] = [:]
+        var biomarkers: BiomarkersReport?
+        var split: (outside: [Biomarker], inRange: [Biomarker], waiting: [Biomarker]) = ([], [], [])
+        var drivers: DriversReport?
+        var dots: [Int: DriverDotsLayout] = [:]
+        var at: [String: Date] = [:]
+    }
+
+    nonisolated private static func decodeSaved(_ file: DataCacheFile, days: Int, now: Date) async
+        -> Restored {
+        var out = Restored()
+        let api = APIClient.shared
+        if let r = DataCache.usable(file, key: .summary, now: now),
+           let v = try? api.decode(DataSummary.self, r.body) {
+            out.summary = v
+            out.at["summary"] = r.savedAt
+        }
+        if let r = DataCache.usable(file, key: .lastNight, now: now),
+           let v = try? api.decode(LastNightReport.self, r.body) {
+            out.lastNight = v
+            out.segments = await DataCenterMath.segmentsAsync(v)
+            out.at["lastNight"] = r.savedAt
+        }
+        if let r = DataCache.usable(file, key: .trends, now: now, days: days),
+           let v = try? api.decode(TrendsReport.self, r.body) {
+            out.trends = v
+            out.points = await Self.points(of: v)
+            out.sparks = await Self.sparks(of: v, points: out.points)
+            out.marks = await Self.marks(of: v)
+            out.at["trends"] = r.savedAt
+        }
+        if let r = DataCache.usable(file, key: .biomarkers, now: now),
+           let v = try? api.decode(BiomarkersReport.self, r.body) {
+            out.biomarkers = v
+            out.split = await Self.buckets(of: v.markers ?? [])
+            out.at["biomarkers"] = r.savedAt
+        }
+        if let r = DataCache.usable(file, key: .drivers, now: now),
+           let v = try? api.decode(DriversReport.self, r.body) {
+            out.drivers = v
+            out.dots = await Self.dotLayouts(of: v)
+            out.at["drivers"] = r.savedAt
+        }
+        return out
+    }
 
     nonisolated private static func points(of r: TrendsReport) async -> [String: [DayPoint]] {
         var out: [String: [DayPoint]] = [:]

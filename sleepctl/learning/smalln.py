@@ -62,9 +62,14 @@ def bootstrap_diff_ci(a: Sequence[float], b: Sequence[float], iters: int = BOOTS
     rng = random.Random(seed)
     na, nb = len(a), len(b)
     diffs = []
+    # the same draws as ``rng.randrange(n)`` (so every result is unchanged), without its
+    # argument checks: this loop ran ~800k draws per analysis and held the interpreter for
+    # seconds; ``fsum(...) / n`` is what ``fmean`` computes
+    below = rng._randbelow
+    fsum = math.fsum
     for _ in range(iters):
-        ra = statistics.fmean(a[rng.randrange(na)] for _ in range(na))
-        rb = statistics.fmean(b[rng.randrange(nb)] for _ in range(nb))
+        ra = fsum([a[below(na)] for _ in range(na)]) / na
+        rb = fsum([b[below(nb)] for _ in range(nb)]) / nb
         diffs.append(ra - rb)
     diffs.sort()
     lo = diffs[max(0, int((alpha / 2) * iters) - 1)]

@@ -98,6 +98,14 @@ def _same_state_for_every_test(_baseline_db):
     # writing while the next tests ran, and no later upload did: which test that was depended
     # on the order. Here one always "ran recently"; a pass a test forces is waited for below.
     apple_health._consensus_last = time.monotonic()
+    # what a ready reply / the drivers analysis keeps in memory (2026-12-23) belongs to the
+    # database as it was when it was built: every test starts from none, as a fresh process
+    from app import ready_reply
+    from sleepctl.learning import drivers
+    ready_reply.clear()
+    drivers._cache.clear()
+    drivers._flights.clear()
+    drivers._last_kick.clear()
     before = live.execute("PRAGMA data_version").fetchone()[0]
     yield
     deadline = time.monotonic() + 30.0
@@ -106,6 +114,8 @@ def _same_state_for_every_test(_baseline_db):
     # data_version moves when any OTHER connection commits; most tests never write here.
     if live.execute("PRAGMA data_version").fetchone()[0] != before:
         _restore(live, snap)
+    ready_reply.clear()
+    drivers._cache.clear()
     # ...and the same for the files next to it: .run/ (session.state, the black-box dumps, the
     # heartbeat) is where bridge.run_dir() points every daemon and /diag endpoint under test.
     shutil.rmtree(os.path.join(_TMP, ".run"), ignore_errors=True)

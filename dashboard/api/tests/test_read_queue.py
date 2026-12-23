@@ -185,3 +185,74 @@ def test_zero_turns_the_queue_off():
 def test_the_api_has_the_queue():
     from app.main import app
     assert any(m.cls is OneReadAtATime for m in app.user_middleware)
+
+
+# ---- the control lane (2026-12-23): /status waited 9.3 s behind a Data tab read
+
+def test_status_is_not_held_up_by_a_slow_data_read():
+    order = []
+
+    async def app(scope, receive, send):
+        order.append("in " + scope["path"])
+        if scope["path"] == "/datacenter/summary":
+            await asyncio.sleep(0.4)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        order.append("out " + scope["path"])
+
+    q = OneReadAtATime(app, turn_s=5)
+
+    async def go():
+        async def sink(_):
+            return None
+        s = asyncio.create_task(q({**_scope(), "path": "/datacenter/summary"}, _nothing, sink))
+        await asyncio.sleep(0.02)
+        for p in ("/status", "/health", "/checkin/status", "/watch/today", "/tonight",
+                  "/tonight/context"):
+            await asyncio.wait_for(q({**_scope(), "path": p}, _nothing, sink), 0.3)
+        await s
+
+    _run(go())
+    assert order.index("out /watch/today") < order.index("out /datacenter/summary")
+
+
+def test_heavy_reads_still_take_turns_beside_the_control_lane():
+    running, most = [], []
+
+    async def app(scope, receive, send):
+        running.append(scope["path"])
+        most.append(sum(1 for p in running if p.startswith("/datacenter")))
+        await asyncio.sleep(0.05)
+        running.remove(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    q = OneReadAtATime(app, turn_s=5)
+
+    async def go():
+        async def sink(_):
+            return None
+        await asyncio.gather(*[q({**_scope(), "path": f"/datacenter/{i}"}, _nothing, sink)
+                               for i in range(5)], q({**_scope(), "path": "/status"}, _nothing,
+                                                     sink))
+
+    _run(go())
+    assert max(most) == 1
+
+
+def test_a_served_read_is_marked_as_a_reader_for_the_analyses():
+    from sleepctl.learning import drivers
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(drivers.READER.get())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    q = OneReadAtATime(app, turn_s=5)
+
+    async def go():
+        async def sink(_):
+            return None
+        await q(_scope(), _nothing, sink)
+        await q(_scope("POST"), _nothing, sink)
+
+    _run(go())
+    assert seen == [True, False] and drivers.READER.get() is False

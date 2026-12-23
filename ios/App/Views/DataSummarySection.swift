@@ -14,7 +14,8 @@ struct DataSummarySection: View {
         let waiting: [SummaryWaiting] = s?.waiting ?? []
         VStack(alignment: .leading, spacing: 16) {
             DCLoadNote(load: store.state("summary"), hasData: s != nil,
-                       collecting: "The summary isn't on the bed's computer yet. The other sections work on their own.")
+                       collecting: "The summary isn't on the bed's computer yet. The other sections work on their own.",
+                       savedKey: "summary")
             if let s {
                 SummaryVerdictCard(verdict: s.verdict, night: s.night)
                 if !notable.isEmpty {

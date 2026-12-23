@@ -108,7 +108,10 @@ def last_night_get(date: str = "", repo=Depends(_repo), user: str = AuthDep):
             datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(400, "date must be YYYY-MM-DD")
-    return last_night(repo, date or None)
+    if date:                                   # a named night: as it was, on this thread
+        return last_night(repo, date)
+    from app import data_replies, ready_reply
+    return ready_reply.serve(repo, data_replies.LAST_NIGHT)
 
 
 # ------------------------------------------------------------------ today
@@ -210,9 +213,13 @@ def today_get(repo=Depends(_repo), user: str = AuthDep):
 # ------------------------------------------------------------------ trends / drivers / records
 @router.get("/datacenter/trends")
 def trends_get(days: int = 30, repo=Depends(_repo), user: str = AuthDep):
+    from app import data_replies, ready_reply
     from sleepctl.learning import trends
     if days not in trends.WINDOWS:
         raise HTTPException(400, "days must be 7, 30, 90 or 365")
+    spec = data_replies.TRENDS_SPECS.get(days)
+    if spec is not None:                        # the app's spans: stored, at once
+        return ready_reply.serve(repo, spec)
     return app_trends(trends.build(repo.conn, days=days))
 
 
@@ -254,7 +261,8 @@ def summary(repo, now: Optional[datetime] = None) -> dict:
 
 @router.get("/datacenter/summary")
 def summary_get(repo=Depends(_repo), user: str = AuthDep):
-    return summary(repo)
+    from app import data_replies, ready_reply
+    return ready_reply.serve(repo, data_replies.SUMMARY)
 
 
 @router.get("/datacenter/profiles")

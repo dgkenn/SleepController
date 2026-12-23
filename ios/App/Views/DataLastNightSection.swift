@@ -17,7 +17,7 @@ struct DataLastNightSection: View {
             DCFreshnessLine(section: "lastNight")
             DCLoadNote(load: load, hasData: r != nil,
                        collecting: "Last night's full report isn't on the bed's computer yet. Your recent nights are below.",
-                       section: "lastNight")
+                       section: "lastNight", savedKey: "lastNight")
             if let r, !r.isEmpty {
                 LastNightVerdictCard(verdict: r.verdict ?? store.summary?.verdict, showAll: showAll)
                 NightReportContent(report: r, segments: store.lastNightSegments, onlyUnusual: !showAll)

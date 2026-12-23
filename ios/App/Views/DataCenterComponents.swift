@@ -27,6 +27,9 @@ struct DCLoadNote: View {
     let hasData: Bool
     let collecting: String
     var section: String? = nil
+    /// the store's key for what this note is about ("summary", "trends.90", ...): while the
+    /// section shows the copy saved on this phone, a line says how old it is
+    var savedKey: String? = nil
 
     var body: some View {
         let _ = PerfProbe.render("DCLoadNote")
@@ -40,6 +43,13 @@ struct DCLoadNote: View {
         case .failed(let failure):
             ErrorBanner(text: failure)
         default:
+            if let k = savedKey, hasData, let since = DataCenterStore.shared.savedFrom[k] {
+                Text(DataCache.savedLine(since: since, now: Date()))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("data.savedCopy")
+            }
             if let r = reason, status?.isFailed == true {
                 ErrorBanner(text: r)
             } else if let r = reason, status?.isPending == true {

@@ -2093,7 +2093,9 @@ def get_settings(repo=Depends(repo_dep), user: str = AuthDep):
     # hue_config.token, calendar_config.ics_url, phone_alarm_config's ntfy topic and Pushover
     # keys, ...). Those have their own masked views (/wake/plug/config etc.); here every secret-looking key is masked at any depth, so this
     # endpoint never hands a stored credential to the browser.
-    rows = repo.conn.execute("SELECT key, value FROM settings_kv").fetchall()
+    # Stored results (whole Data tab replies, app/ready_reply.py) live there too: not settings.
+    rows = repo.conn.execute("SELECT key, value FROM settings_kv WHERE key NOT LIKE 'ready_reply:%' "
+                             "AND key != 'drivers_analysis_v1'").fetchall()
     stored = {}
     for r in rows:
         try:

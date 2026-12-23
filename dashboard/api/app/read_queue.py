@@ -13,6 +13,12 @@ turn to the next one, so one slow or stuck read cannot hold the others. 0 turns 
 Writes (POST, PUT, DELETE) are not queued. Each read's time (queued and in all, with the steps
 code under it timed through ``sleepctl.timing``) goes to ``app/slow_reads.py`` when it is slow.
 
+Two lanes (2026-12-23): the control reads (``CONTROL_PATHS``: /status, /health, the check-in
+status, the Watch's today, /tonight*) queue only behind each other, never behind the Data tab's
+heavy reads: /status waited 9.3 s of its 16 s behind a Data read. Heavy reads keep the single
+turn (the anti-stampede protection above). While a GET is served ``drivers.READER`` is set, so
+the analyses answer from what is stored and refresh behind the reader.
+
 (The first cut let each WAITING read give up after 4 s instead. On a slow machine that released
 the whole queue at once, which is the stampede this is here to prevent.)
 """
@@ -24,7 +30,20 @@ import os
 import time
 
 from app import slow_reads
+from sleepctl.learning.drivers import READER
 from sleepctl.timing import PARTS
+
+
+#: Exact paths, and prefixes, of the reads that must answer quickly whatever the Data tab is doing.
+CONTROL_PATHS = ("/status", "/health", "/checkin/status", "/watch/today")
+CONTROL_PREFIXES = ("/tonight",)
+
+
+def lane_of(path: str) -> str:
+    p = (path or "").rstrip("/") or "/"
+    if p in CONTROL_PATHS or p.startswith(CONTROL_PREFIXES):
+        return "control"
+    return "heavy"
 
 
 def _turn_s() -> float:
@@ -38,23 +57,35 @@ class OneReadAtATime:
     def __init__(self, app, turn_s: float | None = None) -> None:
         self.app = app
         self.turn_s = _turn_s() if turn_s is None else max(0.0, float(turn_s))
-        self._lock: asyncio.Lock | None = None
+        self._locks: dict = {}
         self._loop = None
         #: for tests: how many reads took a turn, and how many outstayed theirs
         self.queued = 0
         self.outstayed = 0
 
-    def _lock_here(self) -> asyncio.Lock:
+    def _lock_here(self, lane: str = "heavy") -> asyncio.Lock:
         loop = asyncio.get_running_loop()
-        if self._lock is None or self._loop is not loop:
-            self._lock, self._loop = asyncio.Lock(), loop
-        return self._lock
+        if self._loop is not loop:
+            self._locks, self._loop = {}, loop
+        if lane not in self._locks:
+            self._locks[lane] = asyncio.Lock()
+        return self._locks[lane]
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope.get("type") != "http" or scope.get("method") != "GET" or self.turn_s <= 0:
+        if scope.get("type") != "http" or scope.get("method") != "GET":
             await self.app(scope, receive, send)
             return
-        lock = self._lock_here()
+        reader = READER.set(True)
+        try:
+            if self.turn_s <= 0:
+                await self.app(scope, receive, send)
+            else:
+                await self._turn(scope, receive, send)
+        finally:
+            READER.reset(reader)
+
+    async def _turn(self, scope, receive, send) -> None:
+        lock = self._lock_here(lane_of(scope.get("path") or ""))
         t0 = time.monotonic()
         await lock.acquire()
         waited = time.monotonic() - t0
