@@ -32,6 +32,14 @@ func check<T>(_ name: String, _ body: () async throws -> T) async -> T? {
 }
 
 _ = await check("GET /status") { try await api.status() }
+_ = await check("GET /status night_source") {
+    let data = try await api.request("GET", "/status")
+    guard NightSourceStatus.parse(statusBody: data) != nil else { throw APIError.http(0, "no night_source line") }
+}
+_ = await check("GET /armband/backup") {
+    let data = try await api.request("GET", "/armband/backup")
+    guard ArmbandBackup.parse(data) != nil else { throw APIError.http(0, "unreadable") }
+}
 _ = await check("GET /coverage") { try await api.coverage() }
 let nights = await check("GET /nights (recent)") { try await api.nights() }
 _ = await check("GET /nights (history)") { try await api.nightHistory() }

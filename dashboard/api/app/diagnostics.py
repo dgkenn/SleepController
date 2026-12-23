@@ -2566,12 +2566,30 @@ def _check_watch_hr(repo, s: dict | None, watch: dict) -> dict:
         return _c("info", f"Apple Watch not streaming ({ago}); heart rate is coming from "
                   "another source", WATCH_STREAM_REMEDY, in_session=True)
     if in_session:
+        # A night without the Watch is not "steering blind" while something else is reading the
+        # night (the armband, the bed's own sensors, the learned curve): app/night_source.py says
+        # which, in one calm line. It stays a FAIL when nothing works, or when a Watch that was
+        # worn and charged stopped sending.
+        from app import night_source
+        h = night_source.health(night_source.gather(repo))
+        if h["level"] == "info":
+            return _c("info", f"{h['detail']} (Watch: {ago})", WATCH_STREAM_REMEDY, in_session=True)
+        if night_source.watch_dropped(night_source.gather(repo)):
+            return _c("fail", f"{h['detail']} ({ago})", WATCH_STREAM_REMEDY, in_session=True)
         return _c("fail",
                   f"Apple Watch stream NOT RUNNING during an active {state} session ({ago}) — "
                   "the controller is steering blind: no stage, HR or movement",
                   WATCH_STREAM_REMEDY, in_session=True)
-    return _c("info", f"Apple Watch stream idle ({ago}) — expected outside a night; it starts "
-              "with tonight's session", None)
+    idle = (f"Apple Watch stream idle ({ago}) — expected outside a night; it starts "
+            "with tonight's session")
+    try:
+        from app import night_source
+        d = night_source.decide(night_source.gather(repo))
+        if d["source"] not in (None, night_source.WATCH):
+            idle += f". {d['line']}"
+    except Exception:
+        pass
+    return _c("info", idle, None)
 
 
 #: A gap shorter than this is an ordinary day out of bed, not a fault.

@@ -21,6 +21,7 @@ from sleepctl.ml.phenotype import correlate_with_outcome
 from sleepctl.ml.recommend import recommend_action
 
 from app import bridge
+from app import night_source
 from app.config import settings
 
 CFG = AppConfig.default()
@@ -362,6 +363,9 @@ def build_status(repo) -> dict:
         "bed_delivery": extra.get("bed_delivery"),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
+        # What is reading tonight, in one calm object (app/night_source.py):
+        # {source, since, works, missing, line}
+        "night_source": night_source.status(repo, rt),
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
@@ -3489,6 +3493,15 @@ def evaluate_and_sync_health_alerts(repo, recent_errors: list[str] | None = None
     Eight Sleep cloud outage now actually crosses ``health_monitor``'s repeated-error
     threshold and pushes, instead of every real caller passing ``None`` forever."""
     rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
+    try:    # is something other than the Watch reading the night? (app/night_source.py)
+        from app import night_source
+        _inp = night_source.gather(repo, rt)
+        if isinstance(rt.get("extra"), dict):
+            rt["extra"]["night_fallback_ok"] = night_source.extra_fallback_ok(
+                _inp["extra"], _inp["runtime_fresh"])
+            rt["extra"]["night_watch_dropped"] = night_source.watch_dropped(_inp)
+    except Exception:
+        pass
     if recent_errors is None:
         extra = rt.get("extra") or {}
         if isinstance(extra, dict):
