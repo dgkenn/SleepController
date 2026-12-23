@@ -49,6 +49,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if HealthSync.shared.available {
             Task.detached(priority: .utility) { HealthSync.shared.enableBackgroundDelivery() }
         }
+        // the Data tab's last replies from disk, so it shows something the moment it opens
+        Task { await DataCenterStore.shared.restore() }
         MovementCoach.shared.start()        // new steps re-plan the movement breaks
         RemotePush.register()
         HomePresence.shared.activate()     // region events relaunch the app: catch them

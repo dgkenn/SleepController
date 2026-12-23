@@ -140,6 +140,18 @@ def _measured(conn, rows: List[dict]) -> None:
 
 
 def _health_by_day(conn, metric: str, from_hour: int = 0) -> Dict[str, float]:
+    from sleepctl.learning import night_metrics
+    return night_metrics.memo(("hbd", id(conn), metric, from_hour),
+                              lambda: _health_by_day_raw(conn, metric, from_hour))
+
+
+def _health_mean_by_day(conn, metric: str) -> Dict[str, float]:
+    from sleepctl.learning import night_metrics
+    return night_metrics.memo(("hmd", id(conn), metric),
+                              lambda: _health_mean_by_day_raw(conn, metric))
+
+
+def _health_by_day_raw(conn, metric: str, from_hour: int = 0) -> Dict[str, float]:
     """Sum of a Health metric per local day, counting samples from ``from_hour`` on."""
     out: Dict[str, float] = {}
     try:
@@ -158,7 +170,7 @@ def _health_by_day(conn, metric: str, from_hour: int = 0) -> Dict[str, float]:
     return out
 
 
-def _health_mean_by_day(conn, metric: str) -> Dict[str, float]:
+def _health_mean_by_day_raw(conn, metric: str) -> Dict[str, float]:
     """Mean of a Health metric per local day."""
     sums: Dict[str, List[float]] = {}
     try:

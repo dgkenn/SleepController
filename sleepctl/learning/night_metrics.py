@@ -22,6 +22,9 @@ endpoints only; the health snapshot carries counts, never values).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import copy
 import json
 import math
 import statistics
@@ -245,7 +248,41 @@ def steps_daily(conn, lo: Optional[str] = None) -> Dict[str, float]:
 
 
 # ------------------------------------------------------------------ the table
+_SHARED: contextvars.ContextVar = contextvars.ContextVar("night_metrics_shared", default=None)
+
+
+@contextlib.contextmanager
+def shared():
+    """Inside this block the same big read (``table``, a Health metric's days, the drivers'
+    frame) is done once and shared: the brief, last night, the trends and the summary each
+    asked for the same 0.4 s table two or three times. Nothing outlives the block, so nothing
+    can be stale; each caller gets its own copy."""
+    if _SHARED.get() is not None:
+        yield
+        return
+    tok = _SHARED.set({})
+    try:
+        yield
+    finally:
+        _SHARED.reset(tok)
+
+
+def memo(key: tuple, fn):
+    """``fn()`` once per ``key`` while a ``shared()`` block is open (a copy each time)."""
+    box = _SHARED.get()
+    if box is None:
+        return fn()
+    if key not in box:
+        box[key] = fn()
+    return copy.deepcopy(box[key])
+
+
 def table(conn, days: Optional[int] = None, today: Optional[date] = None) -> Dict[str, dict]:
+    today = today or datetime.now().date()
+    return memo(("table", id(conn), days, today), lambda: _table(conn, days, today))
+
+
+def _table(conn, days: Optional[int] = None, today: Optional[date] = None) -> Dict[str, dict]:
     """``{night_date: {metric: value, ..., "src": {metric: source}}}`` for the last ``days``
     nights (all when None), oldest first. Night metrics: ``NIGHT_METRICS`` plus
     ``light_min``, ``awakenings``, ``waso_min``, ``onset_latency_min``, ``bedtime_min``

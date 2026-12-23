@@ -73,6 +73,25 @@ for d in [7, 30, 90, 365] {
 _ = await check("Data · What moves you") { try await api.driversReport() }
 _ = await check("Data · Records") { try await api.recordsReport() }
 _ = await check("Data · Summary") { try await api.dataSummary() }
+// the saved copy: every reply the Data tab keeps on disk decodes from the bytes it was kept as,
+// and none is the box's "still computing" placeholder (the box is seeded)
+for key in DataCacheKey.allCases where key != .trends {
+    _ = await check("Data · saved copy of \(key.rawValue)") { () -> Bool in
+        switch key {
+        case .summary: _ = try await api.savedRead(DataSummary.self, path: key.path)
+        case .lastNight: _ = try await api.savedRead(LastNightReport.self, path: key.path)
+        case .biomarkers: _ = try await api.savedRead(BiomarkersReport.self, path: key.path)
+        case .drivers: _ = try await api.savedRead(DriversReport.self, path: key.path)
+        case .trends: break
+        }
+        return true
+    }
+}
+_ = await check("Data · saved copy of trends (90 days, not a placeholder)") { () -> Bool in
+    let got = try await api.savedRead(TrendsReport.self, path: DataCacheKey.trends.path + "?days=90")
+    guard !DataCache.isPlaceholder(got.raw) else { throw APIError.decoding("placeholder") }
+    return true
+}
 for d in [14, 30, 90] {
     _ = await check("Data · Rhythms \(d) days") { try await api.profiles(days: d) }
 }
