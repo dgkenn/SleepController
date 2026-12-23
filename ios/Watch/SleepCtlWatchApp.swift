@@ -135,6 +135,10 @@ struct WatchDial: View {
             } else if pending != 0 {
                 Text(pending > 0 ? "hotter \(pending)" : "colder \(-pending)")
                     .font(.caption2).foregroundStyle(.secondary)
+            } else if let held = HeldTemp.ownerLine(s?.appHold, deviceLevel: s?.deviceLevel, now: Date()) {
+                Text(held).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("watch.held")
             } else if canChange && !focused {
                 Text("Tap the number, then turn the Crown").font(.system(size: 10)).foregroundStyle(.secondary)
             }

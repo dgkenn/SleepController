@@ -98,6 +98,24 @@ final class FakeBox {
         (send("GET", "/status") as? [String: Any]) ?? [:]
     }
 
+    /// GET /bed/sides: what the box stored for the two sides (ios/scripts/fake_box.py has the real
+    /// API on a simulated Pod with ONE side: the other side's state stays needs_person/waiting,
+    /// but its settings -- split, temperature, times -- are stored and read back).
+    func sides() -> [String: Any] {
+        (send("GET", "/bed/sides") as? [String: Any]) ?? [:]
+    }
+
+    /// Waits for /bed/sides to satisfy `check`.
+    @discardableResult
+    func waitSides(timeout: TimeInterval = 20, _ check: ([String: Any]) -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if check(sides()) { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+
     // MARK: setting the scene
 
     /// "idle" | "night" | "ringing" | "checkin_due" | "alert" | "clear" | "manual"

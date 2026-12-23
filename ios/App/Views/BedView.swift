@@ -119,6 +119,7 @@ struct BedContent: View {
                 if model.pollTrouble { TroubleRow() }
                 if light { MorningLightRow() }
                 QuickRows(now: now, go: go)
+                SplitSidesCard()
                 InsightFeedSection(go: go)
                 MoreList(phase: phase)
                 if phase == .night {

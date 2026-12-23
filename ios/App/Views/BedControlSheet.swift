@@ -25,6 +25,12 @@ struct BedControlSheet: View {
                     }
                     .pickerStyle(.segmented)
                     SendStateLine(phase: model.phase("mode"), idle: modeLine(mode), retry: { retryMode() })
+                    if let note = HeldTemp.defendedNote(model.status?.appHold, now: Date()) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("control.held.note")
+                    }
                     if mode == "manual" {
                         Stepper(value: $manualDial, in: -10...10, step: 1) {
                             HStack {
