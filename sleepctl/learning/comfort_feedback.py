@@ -114,7 +114,12 @@ def _night_votes(repo, now: datetime,
             if night not in votes:
                 votes[night] = ("note", REVIEW_STEP_F[vote] * NOTE_WEIGHT)
                 break
-    return [(n, src, step) for n, (src, step) in sorted(votes.items()) if n >= since]
+    # A morning's verdict on a night the bed was not following its controller is about the
+    # fault, not about the temperature it was asked for.
+    from sleepctl.learning import bed_faults
+    faulty = bed_faults.nights(repo.conn)
+    return [(n, src, step) for n, (src, step) in sorted(votes.items())
+            if n >= since and n not in faulty]
 
 
 def comfort_anchor(repo, cfg, measured_neutral_f: float,

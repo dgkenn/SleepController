@@ -71,7 +71,7 @@ NON_VERDICT_IDS = {"remote_access"}
 # Rendering/aggregation order (stable, readable; doesn't affect verdict logic).
 _CHECK_ORDER = [
     "daemon_heartbeat", "watchdog_heartbeat", "watchdog_code", "api", "web", "runtime_state_fresh",
-    "device_water", "device_online", "priming", "thermal_response",
+    "device_water", "device_online", "bed_follows", "priming", "thermal_response",
     "thermal_capacity", "external_conflict", "frozen_telemetry", "recent_errors",
     "cloud_errors", "live_mode", "phone_sensor", "cardiac_sensor", "wearable_reachable",
     "actigraphy", "wearable_receivers", "thermal_trial",
@@ -1676,6 +1676,27 @@ def _check_device_online(extra: dict) -> dict:
     return _check("device_online", "Device online", "ok", "device reports online", None)
 
 
+def _check_bed_follows(extra: dict) -> dict:
+    """Did the bed take the last temperature we sent it, on the side we are reading?"""
+    name = "Bed takes its temperatures"
+    dv = extra.get("bed_delivery")
+    if not isinstance(dv, dict) or not dv.get("state"):
+        return _check("bed_follows", name, "info", "not reported yet", None)
+    side = ((extra.get("eight_sensors") or {}).get("assigned_side")
+            if isinstance(extra.get("eight_sensors"), dict) else None)
+    where = f" (account on: {side})" if side else ""
+    reads = "off" if dv.get("side_off") else dv.get("bed_target_level")
+    if dv["state"] == "failed":
+        return _check("bed_follows", name, "fail",
+                      f"asked for {dv.get('asked_level')}, the bed reads {reads}{where}",
+                      "in the Eight Sleep app: check the side is on and that you are set to the "
+                      "side you sleep on (or both)")
+    if dv["state"] == "pending":
+        return _check("bed_follows", name, "info",
+                      f"waiting for the bed to show {dv.get('asked_level')} (reads {reads})", None)
+    return _check("bed_follows", name, "ok", f"the last temperature was taken{where}", None)
+
+
 def _check_priming(extra: dict) -> dict:
     device = extra.get("device") or {}
     if not isinstance(device, dict):
@@ -2834,6 +2855,7 @@ def run_diagnostics(repo, run_dir: str | None = None) -> dict:
         lambda: _check_runtime_state_fresh(rt, stale_seconds))
     add("device_water", "Water reservoir", lambda: _check_device_water(extra))
     add("device_online", "Device online", lambda: _check_device_online(extra))
+    add("bed_follows", "Bed takes its temperatures", lambda: _check_bed_follows(extra))
     add("priming", "Priming state", lambda: _check_priming(extra))
     add("thermal_response", "Thermal response", lambda: _check_thermal_response(extra))
     # thermal_capacity/external_conflict/frozen_telemetry all read the same state_history window;

@@ -4228,3 +4228,7 @@ app.include_router(routines_api.router)
 from app import hub_api  # noqa: E402
 
 app.include_router(hub_api.router)
+
+from app import bed_sides  # noqa: E402
+
+app.include_router(bed_sides.router)

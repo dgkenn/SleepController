@@ -357,6 +357,9 @@ def build_status(repo) -> dict:
         # your chosen level held steady on the measured surface: "holding 85.2 F"
         # (docs/THERMAL_STRATEGY.md, steady hold)
         "hold": extra.get("hold"),
+        # Your own temperature: sending | on | not_following, until when (daemon app_hold.py)
+        "app_hold": extra.get("app_hold"),
+        "bed_delivery": extra.get("bed_delivery"),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
@@ -3949,7 +3952,7 @@ _NIGHT_WINDOW_END_HOUR = 9           # bed presence isn't (yet) known, e.g. righ
 # 3am comfort issue, so they alert whenever the bed is actively being driven, not only at
 # night/with confirmed presence (see ``check_and_alert_failures``).
 _THERMAL_FAILURE_CODES = {"stuck_prime", "reduced_capacity", "low_water", "frozen_telemetry"}
-_NIGHT_FAILURE_CODES = ({"device_offline", "reservoir_empty", "stuck_commands",
+_NIGHT_FAILURE_CODES = ({"device_offline", "reservoir_empty", "stuck_commands", "bed_not_following",
                         "data_stale_at_night"} | _THERMAL_FAILURE_CODES)
 _NIGHT_FAILURE_LAST_SENT_PREFIX = "night_failure_last_sent__"  # + code -> settings_kv: ISO ts
 # Night INFORMATION pushes (not failures): the bed is coping, but you'd want to know. Their
@@ -4017,6 +4020,23 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
             "code": "reservoir_empty", "severity": "critical",
             "title": "Bed alert: water reservoir empty",
             "body": "The water reservoir is empty — the bed can't heat/cool. Refill and prime.",
+        })
+
+    # The bed is online but does not take its temperatures (sleepctl.controller.bed_delivery):
+    # on 2026-12-21/22 that went two nights without a word. Not said twice when it is offline.
+    dv = extra.get("bed_delivery")
+    ah = extra.get("app_hold")
+    lost = ((isinstance(dv, dict) and dv.get("state") == "failed")
+            or (isinstance(ah, dict) and ah.get("state") == "not_following"))
+    if lost and not out:
+        off = isinstance(dv, dict) and dv.get("side_off") is True
+        out.append({
+            "code": "bed_not_following", "severity": "critical",
+            "title": "Bed alert: temperature not changing",
+            "body": ("The bed has not taken its temperature after several tries"
+                     + (" — your side reads switched off" if off else "")
+                     + ". In the Eight Sleep app, check that your side is on and that you are "
+                       "set to the side you sleep on."),
         })
 
     stuck_age = _oldest_pending_command_age_s(repo, now)

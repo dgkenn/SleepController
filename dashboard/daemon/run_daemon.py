@@ -265,6 +265,8 @@ class DashboardDaemon:
             elif t == "prime":
                 # simulator: no-op (water priming is a device routine); live client primes.
                 pass
+            elif t == "set_sides":
+                pass        # one simulated side; the live client sets the other one
             elif t == "safe_default":
                 cs.apply_safe_default_state(self)
                 self.repo.save_setpoints(self.cfg.default_setpoints())

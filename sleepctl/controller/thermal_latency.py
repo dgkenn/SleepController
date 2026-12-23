@@ -190,11 +190,16 @@ class ThermalLatencyModel:
         heat_rates: list[float] = []
         cool_rates: list[float] = []
         prev_t = prev_lvl = None
+        try:
+            from sleepctl.learning import bed_faults
+            faulty = bed_faults.nights(conn)
+        except Exception:
+            faulty = set()
         for row in rows:
             ts = row["ts"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
             lvl = row["device_level"] if (isinstance(row, dict) or hasattr(row, "keys")) else row[1]
             t = _parse(ts)
-            if t is None or lvl is None:
+            if t is None or lvl is None or (faulty and bed_faults.night_of(t) in faulty):
                 prev_t, prev_lvl = None, None
                 continue
             lvl = float(lvl)

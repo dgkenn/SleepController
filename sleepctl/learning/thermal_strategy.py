@@ -223,11 +223,14 @@ def mark_fever(conn, night_date: str, signals: Sequence[str]) -> None:
 
 
 def excluded_nights(conn) -> set:
-    """Nights kept out of comfort learning (fever nights). Never raises."""
+    """Nights kept out of comfort learning: fever nights, and nights the bed did not do what it
+    was told (``bed_faults``). Never raises."""
+    from sleepctl.learning import bed_faults
     try:
-        return {str(k) for k in (_kv_get(conn, KV_FEVER, {}) or {})}
+        fever = {str(k) for k in (_kv_get(conn, KV_FEVER, {}) or {})}
     except Exception:
-        return set()
+        fever = set()
+    return fever | bed_faults.nights(conn)
 
 
 # --------------------------------------------------------------------------- room trend
@@ -413,7 +416,7 @@ def report(conn) -> dict:
     nights and the personal model's fitted terms."""
     from sleepctl.controller import surface_loop
     from sleepctl.controller import steady_hold
-    out = {"nights": night_values(conn), "fever_nights": sorted(excluded_nights(conn)),
+    out = {"nights": night_values(conn), "fever_nights": sorted(str(k) for k in (_kv_get(conn, KV_FEVER, {}) or {})),
            "steady_hold": steady_hold.nights(conn),
            "steady_hold_aggregate": steady_hold.aggregate(conn),
            "shadow": surface_loop.nights(conn), "shadow_aggregate": surface_loop.aggregate(conn),

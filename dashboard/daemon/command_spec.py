@@ -39,7 +39,7 @@ except Exception:  # pragma: no cover - bridge always importable in practice
     VALID_COMMANDS = {
         "start", "pause", "resume", "stop", "safe_default",
         "set_mode", "set_temp", "nudge_temp", "set_wake", "clear_wake",
-        "power_on", "power_off", "away_on", "away_off", "prime",
+        "power_on", "power_off", "away_on", "away_off", "prime", "set_sides",
         "induce_sleep", "start_nap", "end_session", "alarm_off",
         "arrived_home", "wind_down_now",
         "self_test", "self_test_cancel",

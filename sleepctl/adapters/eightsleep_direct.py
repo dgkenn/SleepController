@@ -342,6 +342,10 @@ class _TokenState:
             return None
 
 
+class SideNotSeparateError(RuntimeError):
+    """The other side of the bed has no user of its own, so it cannot be set on its own."""
+
+
 class EightSleepDirectClient:
     """Bespoke async client for the Eight Sleep cloud API (Pod 2), talking directly to the
     documented endpoints instead of going through pyEight. Drop-in for
@@ -367,6 +371,9 @@ class EightSleepDirectClient:
         self.password = password
         self.timezone = timezone
         self.side = side
+        # The side you sleep on (a setting), used while the account holds BOTH sides.
+        self.sleep_side: Optional[str] = None
+        self._room_est_side: Optional[str] = None
         self.client_id = client_id or KNOWN_CLIENT_ID
         self.client_secret = client_secret or KNOWN_CLIENT_SECRET
 
@@ -652,9 +659,72 @@ class EightSleepDirectClient:
         those verbatim makes every read target a key that does not exist
         (``awayTargetHeatingLevel`` -> ``None``), silently blinding the whole
         controller. Anything that is not ``left``/``right`` collapses to ``left``
-        (the primary key on a solo pod)."""
-        s = (self.side or "").lower()
+        (the primary key on a solo pod).
+
+        The device's own record of who is on each side comes first: writes are user-scoped and
+        land there, so a read from anywhere else describes somebody else's side. Until
+        2026-12-22 the side was fixed at start-up; the account moved from both sides to "left"
+        and the controller watched a switched-off right side for two nights."""
+        assigned = self.assigned_side()
+        if assigned in ("left", "right"):
+            return assigned
+        if assigned == "both":
+            mine = (getattr(self, "sleep_side", None) or "").lower()
+            if mine in ("left", "right"):
+                return mine
+        s = (getattr(self, "side", None) or "").lower()
         return s if s in ("left", "right") else "left"
+
+    def assigned_side(self) -> Optional[str]:
+        """Which side this account is on, from the newest device read: ``left``, ``right``,
+        ``both`` (in "solo" mode the Pod lists the same user twice), or None when unknown."""
+        d = getattr(self, "_device", None) or {}
+        uid = str(getattr(self, "_user_id", None) or "")
+        mine = [sd for sd in ("left", "right") if uid and str(d.get(f"{sd}UserId") or "") == uid]
+        return "both" if len(mine) == 2 else (mine[0] if mine else None)
+
+    # ------------------------------------------------------------------ the other side
+    def _other_side(self) -> tuple:
+        """``(side, user_id)`` of the other half of the bed; ``user_id`` is None unless a second
+        person is on it (the API sets temperatures per user, so only then is it separate)."""
+        other = "right" if self._corrected_side() == "left" else "left"
+        if self.assigned_side() not in ("left", "right"):
+            return other, None
+        uid = str((self._device or {}).get(f"{other}UserId") or "")
+        return other, (uid if uid and uid != str(self._user_id or "") else None)
+
+    def other_side_status(self) -> dict:
+        d = self._device or {}
+        side, uid = self._other_side()
+        on = d.get(f"{side}NowHeating")
+        return {"side": side, "separate": uid is not None,
+                "level": d.get(f"{side}HeatingLevel"),
+                "target_level": d.get(f"{side}TargetHeatingLevel"),
+                "on": on if isinstance(on, bool) else None}
+
+    async def set_other_side_level(self, level: int, duration_s: int = 0) -> None:
+        """Set the other side's level through ITS user. Raises ``SideNotSeparateError`` when
+        nobody else is on that side: the same write would move your own side instead."""
+        side, uid = self._other_side()
+        if uid is None:
+            raise SideNotSeparateError(f"no separate Eight Sleep user on the {side} side")
+        level = self._clamp(level)
+        url = f"{APP_API_URL}/users/{uid}/temperature"
+        await self._request("PUT", url, json_body={"currentState": {"type": "smart"}})
+        await self._request("PUT", url, json_body={"currentLevel": level})
+        await self._request("PUT", url, json_body={
+            "timeBased": {"level": level, "durationSeconds": int(duration_s)}})
+
+    async def turn_off_other_side(self) -> None:
+        side, uid = self._other_side()
+        if uid is None:
+            raise SideNotSeparateError(f"no separate Eight Sleep user on the {side} side")
+        await self._request("PUT", f"{APP_API_URL}/users/{uid}/temperature",
+                            json_body={"currentState": {"type": "off"}})
+
+    def _note_sides(self) -> None:
+        self.sensor_inventory["assigned_side"] = self.assigned_side()
+        self.sensor_inventory["reading_side"] = self._corrected_side()
 
     async def _pick_device(self) -> None:
         """With several Pods on the account, drive the one that is plugged in (choose_device)."""
@@ -724,6 +794,7 @@ class EightSleepDirectClient:
             return
         self._device = result
         self._device_ts = datetime.now()
+        self._note_sides()
         model = device_model(result)
         if model:
             self.sensor_inventory["device_model"] = model
@@ -864,13 +935,7 @@ class EightSleepDirectClient:
                 "keys": sorted({k for x in sessions[:3] for k in ((x or {}).get("timeseries") or {})})}
         except Exception as exc:
             self.sensor_inventory["intervals"] = {"error": str(exc)[:160]}
-        d = self._device or {}
-        uid = str(self._user_id or "")
-        # Each side separately: in "solo" mode the Pod can list the same user on both.
-        mine = [sd for sd in ("left", "right") if uid and str(d.get(f"{sd}UserId") or "") == uid]
-        self.sensor_inventory["assigned_side"] = (
-            "both" if len(mine) == 2 else (mine[0] if mine else None))
-        self.sensor_inventory["reading_side"] = self._corrected_side()
+        self._note_sides()
         try:
             self.sensor_inventory["away"] = await self.is_away()
         except Exception:
@@ -1144,6 +1209,10 @@ class EightSleepDirectClient:
         target_level = device.get(f"{side}TargetHeatingLevel")
         # The hub's water, settled after hours switched off, is the room (room_from_water).
         side_on = device.get(f"{side}NowHeating")
+        if self._room_est_side not in (None, side):
+            from sleepctl.controller.room_from_water import RoomFromWater
+            self._room_est = RoomFromWater()    # that history was the other side's water
+        self._room_est_side = side
         self._room_est.observe(now, device_level, side_on if isinstance(side_on, bool) else None)
 
         sample_dt = _parse_iso(phys.get("sample_time"))
@@ -1210,6 +1279,8 @@ class EightSleepDirectClient:
         kelvin = d.get(f"{side}Kelvin") or {}
         sensor_info = d.get("sensorInfo") or {}
         return {
+            "side": side,
+            "assigned_side": self.assigned_side(),
             "online": d.get("online"),
             "has_water": d.get("hasWater"),
             "priming": d.get("priming"),
