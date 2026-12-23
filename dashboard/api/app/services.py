@@ -2866,6 +2866,19 @@ def ingest_hr(repo, payload: dict) -> dict:
         if not payload.get("hr") and not payload.get("rr"):
             return {"ok": True, "battery_pct": int(batt), "ingested": 0}
 
+    # THE ARMBAND AS A BACKUP (app/armband_backup.py): with the setting on "auto" its samples are
+    # used only while the Watch has no fresh heart rate. On standby they are dropped here, so the
+    # two devices are never fused into one stream and the live channel has one writer. Off (the
+    # default), nothing changes.
+    if source == "verity":
+        try:
+            from app import armband_backup
+            if not armband_backup.gate(repo, "verity")["use"]:
+                return {"ok": True, "standby": True, "ingested": 0, "usable": False,
+                        "source": source}
+        except Exception:
+            pass
+
     # BATCH RMSSD -- kept for the data-quality guards below, which are deliberately about THIS
     # batch (an implausibly low per-batch RMSSD is the not-worn signature). NOT what gets
     # published as the HRV the controller consumes; see the windowed value after the insert.

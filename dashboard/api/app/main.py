@@ -808,6 +808,25 @@ def nudges_put(body: NudgesBody, repo=Depends(repo_dep), user: str = AuthDep):
     return services.nudges_config_update(repo, body.model_dump(exclude_none=True))
 
 
+class ArmbandBackupBody(BaseModel):
+    mode: str = Field(..., pattern="^(off|auto)$")
+
+
+@app.get("/armband/backup")
+def armband_backup_get(repo=Depends(repo_dep), user: str = AuthDep):
+    """The Polar armband as an automatic backup for the Watch: ``{"mode": "off"|"auto",
+    "state": "off"|"standby"|"backup", ...}`` (app/armband_backup.py)."""
+    from app import armband_backup
+    return armband_backup.state(repo)
+
+
+@app.put("/armband/backup")
+def armband_backup_put(body: ArmbandBackupBody, repo=Depends(repo_dep), user: str = AuthDep):
+    from app import armband_backup
+    armband_backup.set_mode(repo, body.mode)
+    return armband_backup.state(repo)
+
+
 class BreathingBody(BaseModel):
     minutes: float = Field(..., ge=0.5, le=60, allow_inf_nan=False)
     rate_bpm: float = Field(default=6.0, ge=3, le=12, allow_inf_nan=False)
@@ -2387,6 +2406,11 @@ def _health_watchdog_loop() -> None:
                     pass
                 try:
                     _day_coach.send_day_nudges(repo)
+                except Exception:
+                    pass
+                try:    # keep .run/verity.auto in step with the armband-backup setting
+                    from app import armband_backup
+                    armband_backup.sync_file(repo)
                 except Exception:
                     pass
                 try:    # the evening "charge your Watch" reminder (docs/NO_WATCH.md)

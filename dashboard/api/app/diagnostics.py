@@ -1323,7 +1323,8 @@ def _check_verity_forwarder(run_dir: str, now: float) -> dict:
     The forwarder touches ``verity.heartbeat`` every loop, INCLUDING while it is deliberately
     idle during its not-worn release backoff, so a stale file means wedged rather than resting.
     """
-    if not strap_enabled():
+    auto = os.path.exists(os.path.join(run_dir, "verity.auto"))     # the backup setting is "auto"
+    if not strap_enabled() and not auto:
         # 2026-12-13: the band was retired and the Apple Watch became the only heart-rate
         # source, but a four-day-old heartbeat file kept this check (and the verdict) at FAIL.
         return _check("verity_forwarder", "Verity forwarder process", "info",
@@ -1343,6 +1344,12 @@ def _check_verity_forwarder(run_dir: str, now: float) -> dict:
                       f"heartbeat {int(age / 60)} min stale — the bridge may be wedged",
                       "the watchdog kills a forwarder whose heartbeat passes 25 min; "
                       "check .run\\verity.log")
+    if auto and not strap_enabled():
+        # a backup that is not looping is worth saying, never worth failing the night's verdict
+        return _check("verity_forwarder", "Armband backup process", "warn",
+                      f"heartbeat {int(age / 60)} min stale — the backup armband is not "
+                      f"looping (the Watch is unaffected)",
+                      "check .run\\verity.log; or switch the armband backup off in Settings")
     return _check("verity_forwarder", "Verity forwarder process", "fail",
                   f"heartbeat {int(age / 60)} min stale — the bridge is not looping",
                   "check .run\\verity.log and that SLEEPCTL_VERITY=1; the watchdog should be "
