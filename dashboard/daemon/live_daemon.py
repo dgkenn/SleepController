@@ -551,7 +551,18 @@ class LiveDashboardDaemon(AppHoldMixin):
         nt = (getattr(self.context, "night_type", None) or "").lower()
         return nt if nt in ("constrained", "recovery", "normal") else None
 
+    def _scan_bed_faults(self) -> None:
+        """Mark recent nights the bed did not do what it was told. Never raises."""
+        try:
+            from sleepctl.learning import bed_faults
+            for nd in bed_faults.scan(self.repo.conn):
+                self._log(f"night {nd}: {bed_faults.records(self.repo.conn).get(nd)} -- "
+                          "left out of what the bed learns")
+        except Exception as exc:
+            self._skip("faulty nights scan", exc)
+
     def _attach_profiles(self, controller: SleepController) -> None:
+        self._scan_bed_faults()      # before anything below learns from those nights
         try:
             from sleepctl.learning.lead_time import build_lead_time_profile
             from sleepctl.learning.settle import learn_settle_nudge
@@ -1478,9 +1489,11 @@ class LiveDashboardDaemon(AppHoldMixin):
             bounds = bool(bounds) and self._session_running()
             if bounds:
                 try:
-                    self.cycle.controller.note_user_override(prior_f, warmer, level=observed)
-                except Exception:
-                    pass
+                    self.cycle.controller.note_user_override(prior_f, warmer, level=observed,
+                                                             now=now)
+                    self._save_session_bounds()
+                except Exception as exc:
+                    self._skip("tonight's bounds", exc)
             if bounds and not first_look:
                 self._note_night_hand(observed, warmer, now, action_logged)
             if first_look:
@@ -1491,9 +1504,14 @@ class LiveDashboardDaemon(AppHoldMixin):
             log.append({"at": now, "level": observed, "prior_level": ours, "warmer": warmer,
                         "bounds": bounds})
             self._user_override_log = log[-100:]
-            tail = (f"tonight's {'floor' if warmer else 'ceiling'} moves to "
-                    f"{prior_f + 1.0 if warmer else prior_f - 1.0:.1f}F" if bounds
-                    else "no session running, so tonight's bounds are untouched")
+            if bounds:
+                # the value really in force, not a guess at it
+                name = "floor" if warmer else "ceiling"
+                value = getattr(self.cycle.controller, f"session_{name}_f", None)
+                tail = (f"tonight's {name} moves to {value:.1f}F" if value is not None
+                        else f"tonight's {name} is unchanged")
+            else:
+                tail = "no session running, so tonight's bounds are untouched"
             self._log(f"pod guard: the bed was set to {observed} by hand (ours was {ours}, "
                       f"{'warmer' if warmer else 'cooler'}) -- honouring it for {hold:.0f} min; {tail}")
             self._emit_event("device", "info", "user_override_adopted",
@@ -1812,6 +1830,42 @@ class LiveDashboardDaemon(AppHoldMixin):
                     source="manual", applied=True))
             except Exception as exc:
                 self._skip("manual override action", exc)
+
+    # --- tonight's floor and ceiling survive a restart ------------------------------------
+    BOUNDS_KV_KEY = "session_bounds"
+
+    def _save_session_bounds(self) -> None:
+        """Written when they change (and emptied when the session ends)."""
+        try:
+            state = self.cycle.controller.bounds_state()
+            blob = json.dumps(state) if state else ""
+            if blob == self.__dict__.get("_bounds_saved"):
+                return
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.BOUNDS_KV_KEY, json.dumps(
+                    {"at": datetime.now().isoformat(), "bounds": state}) if state else ""))
+            self.repo.conn.commit()
+            self.__dict__["_bounds_saved"] = blob
+        except Exception as exc:
+            self._skip("save tonight's bounds", exc)
+
+    def _restore_session_bounds(self) -> None:
+        """Only into a session that was itself restored."""
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.BOUNDS_KV_KEY,)).fetchone()
+            rec = json.loads(row[0]) if row and row[0] else None
+            if not rec or not self._session_running():
+                return
+            age_h = (datetime.now() - datetime.fromisoformat(rec["at"])).total_seconds() / 3600.0
+            if age_h > self._SESSION_MAX_AGE_H:
+                return
+            self.cycle.controller.restore_bounds(rec["bounds"])
+            self._log("restored tonight's bounds from your changes by hand")
+        except Exception as exc:
+            self._skip("restore tonight's bounds", exc)
 
     def _user_override_active(self, now) -> bool:
         uo = getattr(self, "_user_override", None)
@@ -2986,6 +3040,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                     target = ts.offset_target(today, cur, band.get("cool_edge_f"), hi,
                                               getattr(ctl, "session_floor_f", None))
                     why = f"thermal strategy {target - today:+.1f}F"
+            cap = ctl.ceiling_in_force(decision.state, decision.thermal_intent)
+            if cap is not None and target > max(cap, today):
+                # tonight's ceiling (your cooler change) is the last word: no offset above it
+                target = max(cap, today)
+                self._strategy_applied_f = round(target - today, 3)
             self._strategy_last_f = target
             if abs(target - today) < 1e-9:
                 return decision
@@ -3195,7 +3254,16 @@ class LiveDashboardDaemon(AppHoldMixin):
         if (sh is None or not bool(getattr(self.cfg.tunables, "surface_hold_live", True))
                 or sh.owner_level is None or int(sh.owner_level) != int(level)):
             return int(level)
-        return int(sh._level())
+        return self._cap_hold_level(int(sh._level()), int(level))
+
+    def _cap_hold_level(self, desired, level):
+        """The steady hold's correction may not warm past tonight's ceiling (your own level
+        stands, whatever it is)."""
+        cap = getattr(self.cycle.controller, "session_ceiling_f", None)
+        if desired is None or level is None or cap is None:
+            return desired
+        return min(int(desired),
+                   max(int(level), int(self.cycle.controller.thermal.to_level(float(cap)))))
 
     def _hold_occupied(self, frame) -> Optional[bool]:
         pres = getattr(frame, "presence", None) if frame is not None else None
@@ -3236,7 +3304,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             if mono - getattr(self, "_hold_saved_mono", -1e9) >= self.STRATEGY_RECORD_S:
                 self._hold_saved_mono = mono
                 sh.save(self.repo.conn)
-            desired = out.get("level")
+            desired = self._cap_hold_level(out.get("level"), level)
             cmd = getattr(self, "_last_commanded_level", None)
             if level is None or desired is None or cmd is None or int(desired) == int(cmd):
                 return
@@ -4928,6 +4996,13 @@ class LiveDashboardDaemon(AppHoldMixin):
             if (now - since).total_seconds() / 60.0 < hold:
                 return
             self._manual_cold_since = None
+            # After a deliberate cooler change tonight it eases back to that ceiling, not to
+            # the cool edge of the range (which may be the very temperature you fled).
+            cap = getattr(self.cycle.controller, "session_ceiling_f", None)
+            if cap is not None:
+                edge = float(cap)
+                if edge <= cur + 0.05:
+                    return                      # nothing to ease: never made colder
             self._user_override = None          # not re-adopted from the Pod next tick
             self.manual_target_f = round(edge, 1)
             # the limit's own setting: not a comfort choice (learning.comfort_revealed skips it)
@@ -4935,7 +5010,8 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._cold_restored_night = (now - timedelta(hours=12)).date()
             self._persist_power_state()
             self._log(f"night cold limit: {cur:.1f}F held {hold:.0f} min -- back to "
-                      f"{edge:.1f}F, the cool edge of your range")
+                      f"{edge:.1f}F, " + ("tonight's ceiling from your cooler change"
+                                          if cap is not None else "the cool edge of your range"))
             self._emit_event("thermal", "info", "night_cold_limit",
                              f"cold setting {cur:.1f}F eased back to {edge:.1f}F after "
                              f"{hold:.0f} min", {"from_f": cur, "to_f": edge})
@@ -6542,6 +6618,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._no_watch_tick(now)
             self._stage_log_before(frame, now)
             decision = self.cycle.decide(frame, self.context, now)
+            self._save_session_bounds()
             if self._session_running():
                 self._last_session_seen_at = now
             # the thermal strategy's offset rides on the command (the controller keeps its own)
@@ -6942,13 +7019,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                                            daemon=True)
         self._hb_thread.start()
         await self.client.connect()
-        try:
-            from sleepctl.learning import bed_faults
-            for nd in bed_faults.scan(self.repo.conn):
-                self._log(f"night {nd}: {bed_faults.records(self.repo.conn).get(nd)} -- "
-                          "left out of what the bed learns")
-        except Exception as exc:
-            self._skip("faulty nights scan", exc)
+        self._scan_bed_faults()
         # Take exclusive thermal control: disable Eight Sleep's Autopilot so its dynamic
         # bedtime engine stops overriding our commands (verified live -- Autopilot re-writes
         # currentLevel to its own escalating targets within ~45s, and away mode idles the pod).
@@ -7035,6 +7106,7 @@ class LiveDashboardDaemon(AppHoldMixin):
         # if the previous process was already past sleep onset, resume MAINTENANCE with the
         # recorded onset and architecture instead of running the warm opener on a sleeper.
         self._restore_session_state()
+        self._restore_session_bounds()
         self._restore_app_hold()
         # ...and tonight's Autopilot curve. Only night-type planning and "induce" applied it, so
         # a restart mid-night (a deploy) left the rest of the night on the fixed schedule

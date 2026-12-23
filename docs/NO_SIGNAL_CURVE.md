@@ -67,6 +67,9 @@ range's cool edge, from any source and in Auto or Manual, is honoured for
 choice inside that margin is left alone. Off by day. Switch: `night_cold_limit_enabled`.
 Code: daemon `_limit_night_cold_manual`, `_adopt_user_override`.
 
+2026-12-23: after a cooler change tonight, it eases back to tonight's ceiling instead of the cool
+edge, never above it and never downwards (`docs/BED_CONTROL.md`).
+
 ## Outside cold changes at night; rescues are not your temperature (2026-12-06 evening)
 
 The user did not make the 03:34-03:46 cold steps (they woke cold and turned it warmer). The Pod

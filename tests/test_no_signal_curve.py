@@ -109,12 +109,15 @@ def test_curve_stays_inside_the_comfort_band_and_slew():
     assert asleep and min(asleep) >= 79.0 - 0.5 - 1e-6 and max(asleep) <= 84.5 + 1e-6
 
 
-def test_a_cooler_change_cannot_drag_tonights_ceiling_below_the_cool_edge():
+def test_a_chain_of_cooler_changes_cannot_drag_tonights_ceiling_to_the_cold():
     """2026-12-06: six cooler steps off a 97 F bed walked the ceiling to 58 F."""
     c = _ctl()
     for prior in (96.7, 65.0, 64.0, 62.0, 61.0, 59.0):
         c.note_user_override(prior, warmer=False)
-    assert c.session_ceiling_f == 79.0
+    # Changed 2026-12-23: was == 79.0 (the cool edge). The band can be learned too warm and then
+    # undid deliberate cooling; the ceiling is now halfway from the first temperature fled to
+    # the coldest chosen: (96.7 + 58) / 2.
+    assert abs(c.session_ceiling_f - 77.35) < 1e-9
 
 
 # ------------------------------------------------------------------- the morning's learning

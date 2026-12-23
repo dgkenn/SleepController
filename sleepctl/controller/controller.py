@@ -1914,7 +1914,7 @@ class SleepController:
                 # ...unless a sound woke them: then the bed was not the cause. And not when they
                 # woke too WARM and turned the bed down themselves: warming that awakening, or
                 # raising tonight's floor for it, would undo the very change they made.
-                if getattr(self, "last_wake_cause", None) == "too_warm":
+                if getattr(self, "last_wake_cause", None) == "too_warm" or self._hand_cooled():
                     self._recovery_warm = 0.0
                 elif getattr(self, "last_wake_cause", None) not in self.NOT_COLD_CAUSES:
                     self._note_cold_awakening()
@@ -2676,7 +2676,7 @@ class SleepController:
                 self._curve_awake_until = now + timedelta(
                     minutes=float(getattr(t, "wake_recovery_minutes", 20) or 20))
             until = getattr(self, "_curve_awake_until", None)
-            if (until is not None and now <= until
+            if (until is not None and now <= until and not self._hand_cooled()
                     and not bool(getattr(t, "settle_cooling_allowed", True))):
                 self.thermal.phase_offset_f = max(
                     self.thermal.phase_offset_f,
@@ -3003,6 +3003,7 @@ class SleepController:
             # from the day must not carry a floor or ceiling into this one.
             self.session_floor_f = None
             self.session_ceiling_f = None
+            self._cool_chain = None
             self.user_overrides = []
             # Restart the onset cascade clock so cold-settle begins NOW on every press, even if
             # already in INDUCTION or lying awake in bed for a while.
@@ -3336,30 +3337,46 @@ class SleepController:
         control schedule). False = a control/observe night: judge + shadow-log, but don't cool."""
         self.steer_actuate = bool(actuate)
 
-    def note_user_override(self, prior_target_f: float, warmer: bool, level: int | None = None) -> None:
-        """The user changed the bed from the phone. Treat it as an instruction and as evidence.
+    #: Cooler changes this close together, each from the last one's temperature, are one chain.
+    COOL_CHAIN_GAP_MIN = 120.0
+
+    def note_user_override(self, prior_target_f: float, warmer: bool, level: int | None = None,
+                           now: Optional[datetime] = None) -> None:
+        """The user changed the bed by hand. Treat it as an instruction and as evidence.
 
         2026-09-20 01:03: the bed was at 68.3F, the user woke cold and set 80F by hand. That
         move says "68 is too cold for me tonight"; it does not say "80 is right". So a WARMER
-        override raises tonight's floor to a degree above the temperature they fled, a COOLER
-        one lowers tonight's ceiling the same way, and the record keeps the event for the
-        comfort learners. Cleared when the session ends."""
+        change raises tonight's floor to at least a degree above what they fled and halfway to
+        what they chose.
+
+        A COOLER change lowers tonight's ceiling HALFWAY between the temperature the first change
+        of the chain fled and the coldest one chosen in it, at least a degree under what was
+        fled and never under the maintenance floor. Until 2026-12-23 the ceiling stopped at the
+        comfort band's cool edge: with a band learned too warm (80 F), four deliberate cooler
+        changes down to 64.6 F counted for nothing once their hour was up, and the heat woke the
+        sleeper again. Halfway also keeps 2026-12-06 fixed (six cooler steps off a 97 F bed
+        walked a ceiling of "a degree under the last one" to 58 F): it now lands near 77 F.
+
+        The latest hand wins: a cooler change drops a floor above the new ceiling, a warmer one
+        lifts a ceiling under the new floor. Cleared when the session ends."""
+        from sleepctl.controller.calibration import level_to_fahrenheit
         try:
             prior = float(prior_target_f)
         except Exception:
             return
+        now = now or datetime.now()
+        chosen = None
+        if level is not None:
+            try:
+                chosen = float(level_to_fahrenheit(int(level)))
+            except Exception:
+                chosen = None
         if warmer:
             new_floor = prior + 1.0
             # ...and at least HALFWAY to what they chose: 2026-12-03 the user went from ~70 F
             # to 76.5 F; a floor of 71 F let the bed fall straight back to cold after the hold.
-            if level is not None:
-                try:
-                    from sleepctl.controller.calibration import level_to_fahrenheit
-                    chosen = float(level_to_fahrenheit(int(level)))
-                    if chosen > prior:
-                        new_floor = max(new_floor, prior + 0.5 * (chosen - prior))
-                except Exception:
-                    pass
+            if chosen is not None and chosen > prior:
+                new_floor = max(new_floor, prior + 0.5 * (chosen - prior))
             # ...but never above the warm edge of the comfort range: 2026-12-05 a burst of
             # accidental taps to 99 F put the floor at 96.8 F.
             warm_edge = (getattr(self, "comfort_profile", None) or {}).get("warm_edge_f")
@@ -3367,24 +3384,79 @@ class SleepController:
                 new_floor = min(new_floor, float(warm_edge))
             cur = getattr(self, "session_floor_f", None)
             self.session_floor_f = new_floor if cur is None else max(cur, new_floor)
+            self._cool_chain = None
+            ceiling = getattr(self, "session_ceiling_f", None)
+            if ceiling is not None and ceiling < self.session_floor_f:
+                self.session_ceiling_f = max(self.session_floor_f, chosen or 0.0)
         else:
-            new_ceiling = prior - 1.0
-            # ...and never below the cool edge of the comfort range: 2026-12-06 six cooler steps
-            # off a 97 F bed walked the ceiling to 58 F, and the bed sat at 56 F for two hours
-            # after the hour each change is honoured for. The change itself is still honoured.
-            cool_edge = (getattr(self, "comfort_profile", None) or {}).get("cool_edge_f")
-            if cool_edge is not None:
-                new_ceiling = max(new_ceiling, float(cool_edge))
+            if chosen is None or chosen > prior - 1.0:
+                chosen = prior - 1.0
+            chain = getattr(self, "_cool_chain", None)
+            fled, coldest = prior, chosen
+            # The same chain only while the bed is still where the last change left it (or
+            # colder): once it has been warmed again, what is fled now is a new temperature.
+            if chain:
+                try:
+                    age = (now - datetime.fromisoformat(chain["at"])).total_seconds() / 60.0
+                    if age <= self.COOL_CHAIN_GAP_MIN and prior <= float(chain["last_f"]) + 1.0:
+                        fled, coldest = float(chain["fled_f"]), min(float(chain["coldest_f"]),
+                                                                    chosen)
+                except Exception:
+                    pass
+            self._cool_chain = {"fled_f": fled, "coldest_f": coldest, "last_f": chosen,
+                                "at": now.isoformat()}
+            low = float(getattr(self.cfg.tunables, "maintenance_floor_f", 0.0) or 0.0)
+            new_ceiling = max(low, min(fled - 1.0, (fled + coldest) / 2.0))
             cur = getattr(self, "session_ceiling_f", None)
             self.session_ceiling_f = new_ceiling if cur is None else min(cur, new_ceiling)
-        self.user_overrides = getattr(self, "user_overrides", []) + [{
+            floor = getattr(self, "session_floor_f", None)
+            if floor is not None and floor > self.session_ceiling_f:
+                self.session_floor_f = None
+        self.user_overrides = (getattr(self, "user_overrides", []) + [{
             "prior_target_f": prior, "warmer": bool(warmer), "level": level,
             "floor_f": getattr(self, "session_floor_f", None),
-            "ceiling_f": getattr(self, "session_ceiling_f", None)}]
+            "ceiling_f": getattr(self, "session_ceiling_f", None)}])[-50:]
+
+    def _hand_cooled(self) -> bool:
+        """Was the latest change by hand tonight a cooler one?"""
+        o = getattr(self, "user_overrides", None)
+        return bool(o) and not o[-1].get("warmer")
+
+    def ceiling_in_force(self, state, intent=None) -> Optional[float]:
+        """Tonight's ceiling where it binds: asleep, and the wake window before its warm ramp
+        (which then starts from the ceiling and is exempt)."""
+        cap = getattr(self, "session_ceiling_f", None)
+        if cap is None:
+            return None
+        if state in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY):
+            return float(cap)
+        if (state is ControllerState.WAKE_WINDOW and intent is ThermalIntent.NEUTRAL
+                and not bool(getattr(self.cfg.tunables, "simple_control", False))):
+            return float(cap)
+        return None
+
+    def bounds_state(self) -> Optional[dict]:
+        """Tonight's hand-made bounds, for the daemon to keep across a restart."""
+        floor = getattr(self, "session_floor_f", None)
+        ceiling = getattr(self, "session_ceiling_f", None)
+        overrides = getattr(self, "user_overrides", [])
+        if floor is None and ceiling is None and not overrides:
+            return None
+        return {"floor_f": floor, "ceiling_f": ceiling,
+                "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides)}
+
+    def restore_bounds(self, saved: dict) -> None:
+        self.session_floor_f = saved.get("floor_f")
+        self.session_ceiling_f = saved.get("ceiling_f")
+        self._cool_chain = saved.get("chain")
+        self.user_overrides = list(saved.get("overrides") or [])
 
     def _note_cold_awakening(self) -> None:
         """An awakening on a bed at or below neutral counts as a cold one: tonight's floor rises
-        to neutral for the rest of the night (COLD RESCUE; docs/THERMAL_SCHEDULE.md)."""
+        to neutral for the rest of the night (COLD RESCUE; docs/THERMAL_SCHEDULE.md). Never
+        when the latest change by hand was a cooler one: that sleeper is not cold."""
+        if self._hand_cooled():
+            return
         try:
             neutral = float(self.thermal.profile.neutral_f)
             last = self._last_target_f
@@ -3457,6 +3529,7 @@ class SleepController:
         cold (note_user_override) vanished at 02:00 with the night still running."""
         self.session_floor_f = None
         self.session_ceiling_f = None
+        self._cool_chain = None
         self.user_overrides = []
 
     def _reset_architecture(self) -> None:
@@ -3789,6 +3862,18 @@ class SleepController:
         # Data-quality gate (Feature #6) + decision guardrail (Feature #8): surfaced on every
         # Decision (and, from there, in runtime_state) so the score/findings are visible even
         # when they didn't change the outcome this tick.
+        # TONIGHT'S CEILING IS THE LAST WORD (ceiling_in_force): applied here because every
+        # path -- clamps, holds, the guardrail, the blind curve -- ends in a Decision, and
+        # several of them warm after _apply_session_bounds (the comfort band's cool edge).
+        cap = self.ceiling_in_force(state, intent)
+        if cap is not None and target_f > cap + 1e-9:
+            prev = (self._recent_decisions[-1].target_temp_f
+                    if self._recent_decisions else target_f)
+            reason = f"{reason}; held at tonight's ceiling {cap:.1f}F (was {target_f:.1f}F)"
+            target_f, level = cap, self.thermal.to_level(cap)
+            action = self._action_for(prev, cap)
+            self._last_target_f = cap
+            self.thermal.note_override(cap, now=now)
         dq = data_quality or self.last_data_quality
         gr = guardrail or self.last_guardrail
         # NEVER UNKNOWN IN SESSION, on the early-return paths too (the no-heart-rate curve, the
