@@ -112,6 +112,14 @@ for anything added to Bed (`App/Views/BedView.swift`):
   holds its space with a placeholder (`.redacted`) and is cached for the next launch
   (`AppModel.cachedNow/Feed/Today`). A line that can be empty is still drawn (`" "`). Anything
   that comes and goes sits BELOW the control. UI check: `testTemperatureControlNeverMoves`.
+- **A change you make is held, and the app says the truth about it (2026-12-23).** The box locks
+  a temperature you set for its window and reports it as `/status` `app_hold`. While `app_hold`
+  holds (about) your level the dial STAYS on it ("Setting 84°F…"; only `not_following` says
+  "The bed isn't taking it yet. Still trying."); the old "didn't take that after 12 s" applies
+  only to an older box. A nudge that fails is sent again with the same body (it is relative to an
+  absolute `from_f`), newer taps wait for the request in flight and start from its target.
+  Split sides: `/bed/sides`; the simulated box (`fake_box.py`: the real daemon on a one-sided
+  simulated Pod) stores the other side's settings but its state stays needs_person / waiting.
 - **Every tap is confirmed.** Send through `model.run(name, confirm:)` (or the dial's batch) and
   show `SendStateLine(phase: model.phase(name), retry:)`: "Sending…" → "Sent" → "Bed applied ✓"
   (the status passed `confirm`), or "Didn't reach the bed · Retry" inline. No error banners on
@@ -157,6 +165,8 @@ ios/
     Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case); HoldInfo (/status `hold`: your level held steady on the measured surface, never fails the status)
     InsightFeed.swift         the Bed tab's box contract: GET /insights/now, GET /insights/feed, POST /insights/feed/{id}/dismiss; read field by field through JSONValue; APIError.endpointMissing (404 = hide)
     BedLogic.swift            Bed tab logic (pure, tested): BedTab / BedScreen, InsightRouter (where a button leads), Hero (the one card: box "now" over the day's own), BedTop, BedReadout ("Bed now … → heading to … · ~12 min", who is in control), SendPhase / SendLine (every tap confirmed), ConnectionStatus (the pill), NightMode, BedMore (the "More" rows)
+    HeldTemp.swift            a temperature you set is held (pure, tested): /status `app_hold` + `bed_delivery` decoded (never throwing), the dial stays on a change the box has (verdict: applied / setting / not following / old 12 s rule on an older box), "Setting 84°F…" / "Holding 84°F until 11:40 pm" / "On its way to 84°F · held until 11:40 pm", NudgeRetry (a send that may not have arrived is repeated with the SAME body: 2 s, 5 s), SettlePoll (look every 3 s for up to 60 s, foreground only)
+    SplitSides.swift          GET / PUT /bed/sides (pure, tested): the reply decoded field by field, SidesPatch (partial body, latest wins), SidesShown (reply + unconfirmed changes), the other side's temperature on the main dial's scale, every state in plain words
     Store.swift               box addresses, token (Keychain + App Group copy), last status cache
     APIClient.swift           every box endpoint the app uses; tries last-good / home / away address in turn
     Actigraphy.swift          movement counts (pim/zcm/mad/std/pmax/n), identical to scripts/polar_pmd.py
@@ -184,6 +194,7 @@ ios/
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions (`run(name, confirm:)` marks each one sending / sent / applied / failed); the dial's batch and its state line; the selected tab; the hero + insight feed (cached for the next launch, 404 = hidden); night-mode return
     DataCenterStore.swift     the Data tab's replies cached in memory (5 min); each section loads when first shown; 404 = "collecting data"; pull-to-refresh; also a night's report + timeline by date (last 6 opened), your usual ranges, trend sparklines, the System read, the nights history; also the summary, the rhythm profiles with their chart geometry, and the biomarker buckets (all worked out off the main actor)
+    SidesModel.swift          the Bed tab's Split sides card state: shown at once, sent 0.7 s after the last tap (latest wins), retried with the same values, put back on failure (`AppModel.sides`); Views/SplitSidesCard.swift is the row + card under Alarm / Control
     AlarmNotifications.swift  local wake/snooze notifications with Snooze / I'm awake buttons (no APNs on a free account); registers every notification category (the check-ins' too) and routes their buttons
     CrashReporter.swift       MetricKit crash reports on next launch -> Settings > About + POST /app/crash (docs/ios/CRASHES.md)
     RemotePush.swift          Apple push: registers, sends the device token to POST /push/apns/register (TestFlight build only)

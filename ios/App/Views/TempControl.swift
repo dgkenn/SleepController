@@ -32,7 +32,8 @@ struct TempControlCard: View {
             .sensoryFeedback(.selection, trigger: model.batch.pending)
             .sensoryFeedback(.error, trigger: model.dialRefusals)
             .sensoryFeedback(.success, trigger: model.dialApplies)
-            SendStateLine(phase: phase, idle: model.dialNote ?? "", retry: { model.retryDial() })
+            SendStateLine(phase: phase, idle: model.dialNote ?? "", retry: { model.retryDial() },
+                          sentNote: model.dialSentLine)
             TempReadout()
         }
     }
@@ -175,9 +176,15 @@ struct TempReadout: View {
                                                      powerOn: on)
             let hold: HoldInfo? = model.status?.hold
             let until: String? = heldUntil(mode, tl.date)
-            let held: Bool = until != nil || (hold?.live != false && hold?.ownerLevel != nil)
+            let boxHold: AppHold? = HeldTemp.active(model.status?.appHold, now: tl.date)
+            let held: Bool = until != nil || boxHold != nil
+                || (hold?.live != false && hold?.ownerLevel != nil)
+            // Manual has no window of its own, but a change made there is locked too
+            let guess: Date? = model.holdUntil.flatMap { (d: Date) -> Date? in d > tl.date ? d : nil }
             let owner: String = BedReadout.ownerLine(mode: mode, powerOn: on, holdUntil: until,
-                                                     hold: hold)
+                                                     hold: hold, appHold: boxHold,
+                                                     deviceLevel: model.status?.deviceLevel,
+                                                     now: tl.date, phoneUntil: guess)
             VStack(alignment: .leading, spacing: 5) {
                 line(nowText, icon: "thermometer.medium")
                     .accessibilityIdentifier("bed.now")

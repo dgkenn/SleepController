@@ -126,6 +126,10 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var watchStream: WatchStream?
     /// The bed holding a set temperature steady (when the box sends it).
     public var hold: HoldInfo?
+    /// The window a change of yours is locked for (nil: none running, or an older box).
+    public var appHold: AppHold?
+    /// Did the bed take the last level the controller sent it (nil on an older box).
+    public var bedDelivery: BedDelivery?
 
     public init() {}
 

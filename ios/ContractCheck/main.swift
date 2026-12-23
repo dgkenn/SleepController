@@ -124,6 +124,17 @@ if let id = exps?.first?.id {
 _ = await check("Bed · insight now") { try await api.insightNow().raw }
 _ = await check("Bed · insight feed") { try await api.insightFeed(limit: 20).feed }
 _ = await check("Watch · today") { try await api.watchToday() }
+// split sides: read, then a partial change (a throwaway box) that the box stores and answers with
+_ = await check("Bed · sides") { try await api.sides() }
+_ = await check("Bed · sides (change stored)") { () -> String in
+    let r = try await api.putSides(SidesPatch(split: false, tempF: 71.5))
+    guard r.tempF == 71.5, r.split == false else {
+        throw Empty(description: "asked temp 71.5 / split off, the box says \(String(describing: r.tempF)) / \(String(describing: r.split))")
+    }
+    let again = try await api.sides()
+    guard again.tempF == 71.5 else { throw Empty(description: "a second read says \(String(describing: again.tempF))") }
+    return "stored"
+}
 
 print("")
 print("\(passes) passed, \(failures.count) failed")
