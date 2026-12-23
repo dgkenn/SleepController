@@ -2389,6 +2389,11 @@ def _health_watchdog_loop() -> None:
                     _day_coach.send_day_nudges(repo)
                 except Exception:
                     pass
+                try:    # the evening "charge your Watch" reminder (docs/NO_WATCH.md)
+                    from app import battery_reminder
+                    battery_reminder.tick(repo)
+                except Exception:
+                    pass
                 try:
                     from app import day_features
                     day_features.illness_tick(repo)

@@ -2729,18 +2729,18 @@ _WEARABLE_BATTERY_HISTORY_KEY = "wearable_battery_history"
 _WEARABLE_BATTERY_HISTORY_MAX = 40
 
 
-def _append_battery_history(repo, pct: int, ts: str) -> None:
+def _append_battery_history(repo, pct: int, ts: str,
+                            key: str = _WEARABLE_BATTERY_HISTORY_KEY) -> None:
     """Append one reading, oldest-first, capped. Never raises -- a telemetry nicety must not be
     able to fail an ingest that is otherwise carrying real physiology."""
     try:
-        hist = _kv_get_json(repo, _WEARABLE_BATTERY_HISTORY_KEY) or []
+        hist = _kv_get_json(repo, key) or []
         if not isinstance(hist, list):
             hist = []
         if hist and hist[-1].get("pct") == pct:
             return                                  # unchanged; nothing to learn from it
         hist.append({"pct": pct, "ts": ts})
-        _kv_set_json(repo, _WEARABLE_BATTERY_HISTORY_KEY,
-                     hist[-_WEARABLE_BATTERY_HISTORY_MAX:])
+        _kv_set_json(repo, key, hist[-_WEARABLE_BATTERY_HISTORY_MAX:])
     except Exception:
         pass
 
@@ -2856,6 +2856,13 @@ def ingest_hr(repo, payload: dict) -> dict:
         # to last the night" and nothing more useful. Two readings give a discharge RATE, and a
         # rate answers the question that actually matters: will it still be running at wake time.
         _append_battery_history(repo, int(batt), _now_iso)
+        if source == "apple_watch":
+            # The Watch has its own figures (app/battery_reminder.py): never mixed with the
+            # armband's, whose runtime was measured on a different device.
+            _kv_set_json(repo, "wearable_battery:apple_watch",
+                         {"pct": int(batt), "ts": _now_iso, "source": source})
+            _append_battery_history(repo, int(batt), _now_iso,
+                                    "wearable_battery_history:apple_watch")
         if not payload.get("hr") and not payload.get("rr"):
             return {"ok": True, "battery_pct": int(batt), "ingested": 0}
 

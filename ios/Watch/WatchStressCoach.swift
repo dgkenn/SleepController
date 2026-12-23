@@ -102,6 +102,7 @@ final class WatchStressCoach: NSObject, UNUserNotificationCenterDelegate, @unche
         for task in tasks {
             if let refresh = task as? WKApplicationRefreshBackgroundTask {
                 Task {
+                    await WatchBatteryReport.shared.reportIfDue()   // the box warns about the charge
                     await self.check()
                     self.scheduleRefresh()
                     refresh.setTaskCompletedWithSnapshot(false)
