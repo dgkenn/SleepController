@@ -164,8 +164,10 @@ narrowly on purpose:
   update goes ahead with a WARN. The health snapshot's `replay_gate` holds verdict, counts and
   rule names; the detail is in `.run/replay-gate.out` on the box. To run it by hand:
   `python -m sleepctl.eval.update_gate --db <path> --json`. `SLEEPCTL_REPLAY_GATE=0` in
-  `deploy\.env` switches it off. It judges behaviour, not change: if the running code already
-  breaks a rule on your nights, updates are held until one passes.
+  `deploy\.env` switches it off. On your recorded nights only a rule the running code does not
+  already break holds an update back (`.run/replay-gate.baseline`, set by the first run and moved
+  only by an update that goes ahead); on the made-up nights any broken rule does. It needs free
+  disk for a copy of the database plus 2 GB, else it warns and steps aside.
 - **Every self-update request is logged** to the structured event log
   (`category="remote_action"`, `code="update_request"`) with the branch name, for audit.
 

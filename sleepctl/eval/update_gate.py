@@ -16,6 +16,11 @@ Rules that FAIL (the update is put back):
   hand_not_held         a change by hand not held for its window
   control_loop_error    the control loop raised
 
+The built-in nights are the same everywhere, so breaking a rule on one always fails. On the
+recorded nights only a rule the running software did NOT break already fails (``--baseline``
+keeps which ones it did): one odd real night must not hold back every update after it. The
+first run on a computer sets the baseline.
+
 Exit code: 0 PASS, 1 WARN, 2 FAIL, 3 the gate itself could not run (the update goes ahead).
 Only ``--result`` is meant to be published: verdict, counts and rule names.
 """
@@ -50,9 +55,9 @@ FAIL_RULES = ("auto_above_limit", "warmer_than_fled", "hand_not_commanded", "han
 WARN_RULES = ("auto_well_above_neutral", "wake_ramp_above_limit", "fast_auto_move",
               "differs_from_recorded", "few_usable_nights", "out_of_time")
 
-AUTO_MAX_DEFAULT_F = 78.0      # the setting's default, once the running code has the setting
 COOL_CHAIN_GAP_MIN = 120.0     # cooler changes this close together are one flight from one temp
 MIN_USABLE_NIGHTS = 3
+SPARE_DISK = 2 * 1024 ** 3     # left free for the running system whatever is copied
 STEP_S = 30
 EXIT = {"PASS": 0, "WARN": 1, "FAIL": 2}
 #: Recorded commands that decide what the night was (others, like priming, never replayed).
@@ -115,6 +120,13 @@ class _SimTime:
         return getattr(_time, name)
 
 
+def _daemon_module(mod) -> bool:
+    """Anything in dashboard/daemon (live_daemon, app_hold, auto_limit, ...), by where it lives:
+    a list of names would leave the next new file on the real clock."""
+    path = getattr(mod, "__file__", None)
+    return bool(path) and Path(path).resolve().parent == ROOT / "dashboard" / "daemon"
+
+
 @contextlib.contextmanager
 def simulated_clock(clock: Clock):
     """``datetime.now()`` and ``time.monotonic()`` follow ``clock`` inside our own modules."""
@@ -128,8 +140,7 @@ def simulated_clock(clock: Clock):
     for name, mod in list(sys.modules.items()):
         if mod is None or name == __name__:
             continue
-        if not (name.split(".")[0] in ("sleepctl", "app", "live_daemon", "app_hold",
-                                       "command_spec")):
+        if name.split(".")[0] not in ("sleepctl", "app") and not _daemon_module(mod):
             continue
         for attr, value in list(vars(mod).items()):
             if value is _RealDatetime:
@@ -265,7 +276,7 @@ class ReplayBed:
     async def prime_pod(self):
         pass
 
-    async def park_phase_levels(self, level):
+    async def park_phase_levels(self, level, tolerance=2):
         return {"changed": False, "level": level, "before": {}}
 
 
@@ -644,6 +655,10 @@ class Replay:
 
 # ------------------------------------------------------------------ the gate
 def _copy_database(source: str, dest: str, deadline: float) -> None:
+    need = sum(os.path.getsize(p) for p in (source, source + "-wal") if os.path.exists(p))
+    if shutil.disk_usage(os.path.dirname(dest)).free < need * 1.3 + SPARE_DISK:
+        raise OSError("too little free disk for a copy of the database")
+
     def patience(status, remaining, total):
         if _time.monotonic() > deadline:
             raise TimeoutError("copying the database took the whole time budget")
@@ -658,17 +673,13 @@ def _copy_database(source: str, dest: str, deadline: float) -> None:
 
 
 def _warm_limit(conn, neutral_f: float) -> "tuple[float, bool]":
-    """(limit in water °F, whether going over it fails). 0 = switched off."""
-    row = conn.execute("SELECT value FROM settings_kv WHERE key='auto_max_f'").fetchone()
-    if row and row[0] not in (None, ""):
-        return float(json.loads(row[0])), True
+    """(limit in water °F, whether going over it fails). 0 = switched off. Read the way the
+    software itself reads it (its default included)."""
     try:
-        source = (ROOT / "dashboard" / "api" / "app" / "main.py").read_text(encoding="utf-8")
-    except OSError:
-        source = ""
-    if '"auto_max_f"' in source:
-        return AUTO_MAX_DEFAULT_F, True
-    return neutral_f + 4.0, False
+        from sleepctl.controller import warm_limit
+    except ImportError:                       # software from before the setting existed
+        return neutral_f + 4.0, False
+    return warm_limit.read(conn), True
 
 
 @contextlib.contextmanager
@@ -807,6 +818,28 @@ async def _replay_one(night, repo, clock, found, deadline, latency, software, Ap
     await replay.run(make_daemon)
 
 
+def against_baseline(report: dict, path: str) -> dict:
+    """Rules the running software already breaks on the recorded nights only warn. The baseline
+    moves only when the update is let through."""
+    built_in = {i["rule"] for i in report["details"]
+                if i["rule"] in FAIL_RULES and i["night"].startswith("synthetic-")}
+    broken = {i["rule"] for i in report["details"]
+              if i["rule"] in FAIL_RULES and not i["night"].startswith("synthetic-")}
+    try:
+        known = set(json.loads(Path(path).read_text(encoding="utf-8"))["rules"])
+    except Exception:
+        known = None                                   # the first run here
+    new = built_in | (broken - known if known is not None else set())
+    report = dict(report, counts=dict(report["counts"], already_broken=len(broken - new)))
+    if new:
+        report["verdict"] = "FAIL"
+    else:
+        if broken:
+            report["verdict"] = "WARN"
+        Path(path).write_text(json.dumps({"rules": sorted(broken)}), encoding="utf-8")
+    return report
+
+
 def published(report: dict) -> dict:
     """What may leave the box: the verdict, counts and rule names."""
     return {"verdict": report["verdict"], "rules": report["rules"], "counts": report["counts"]}
@@ -818,10 +851,13 @@ def main(argv=None) -> int:
     ap.add_argument("--nights", type=int, default=7)
     ap.add_argument("--budget-s", type=float, default=90.0)
     ap.add_argument("--json", action="store_true", help="full detail (stays on this computer)")
+    ap.add_argument("--baseline", help="which rules the running software already breaks")
     ap.add_argument("--result", help="write the publishable summary to this file")
     try:
         args = ap.parse_args(argv)
         report = run_gate(args.db, args.nights, args.budget_s)
+        if args.baseline:
+            report = against_baseline(report, args.baseline)
         if args.result:
             Path(args.result).write_text(json.dumps(published(report)), encoding="utf-8")
     except SystemExit as exc:                      # argparse: a bad call is not a verdict

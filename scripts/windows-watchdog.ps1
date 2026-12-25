@@ -304,7 +304,7 @@ function Invoke-ReplayGate([string]$python) {
             Write-ReplayWarn "gate_missing"
             return "WARN"
         }
-        $argLine = '-m sleepctl.eval.update_gate --json --budget-s {0} --result "{1}"' -f $script:replayBudgetS, $script:replayResultFile
+        $argLine = '-m sleepctl.eval.update_gate --json --budget-s {0} --result "{1}" --baseline "{2}"' -f $script:replayBudgetS, $script:replayResultFile, (Join-Path $run "replay-gate.baseline")
         if ($env:SLEEPCTL_DB) { $argLine += ' --db "{0}"' -f $env:SLEEPCTL_DB }
         $prevPythonPath = $env:PYTHONPATH
         $env:PYTHONPATH = (@($Root, (Join-Path $Root "dashboard/api"), (Join-Path $Root "dashboard/daemon"), (Join-Path $Root "pyEight")) -join [IO.Path]::PathSeparator)

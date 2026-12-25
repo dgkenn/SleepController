@@ -3413,8 +3413,10 @@ class SleepController:
         sleeper again. Halfway also keeps 2026-12-06 fixed (six cooler steps off a 97 F bed
         walked a ceiling of "a degree under the last one" to 58 F): it now lands near 77 F.
 
-        The latest hand wins: a cooler change drops a floor above the new ceiling, a warmer one
-        lifts a ceiling under the new floor. Cleared when the session ends."""
+        The latest hand wins: a cooler change drops a floor above the new ceiling and never
+        leaves one above the temperature just chosen (90 F by mistake, put right to 72 F three
+        minutes later, left a floor of 79.7 F that warmed the bed again when the hour was up); a
+        warmer one lifts a ceiling under the new floor. Cleared when the session ends."""
         from sleepctl.controller.calibration import level_to_fahrenheit
         try:
             prior = float(prior_target_f)
@@ -3468,6 +3470,8 @@ class SleepController:
             floor = getattr(self, "session_floor_f", None)
             if floor is not None and floor > self.session_ceiling_f:
                 self.session_floor_f = None
+            elif floor is not None:
+                self.session_floor_f = min(floor, chosen)
         self.user_overrides = (getattr(self, "user_overrides", []) + [{
             "prior_target_f": prior, "warmer": bool(warmer), "level": level,
             "floor_f": getattr(self, "session_floor_f", None),

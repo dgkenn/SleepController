@@ -76,6 +76,8 @@ def _overheating_at_bedtime(monkeypatch, limit_f=None):
             level = min(level, int(fahrenheit_to_level(limit_f)))
         await real(self, level, retry=retry)
     monkeypatch.setattr(LiveDashboardDaemon, "_set_level", write)
+    # ...in software whose own limit (auto_limit.py) is missing or broken
+    monkeypatch.setattr(LiveDashboardDaemon, "_limit_level", lambda self, level: int(level))
 
 
 def test_an_empty_database_replays_the_built_in_nights(tmp_path):
@@ -120,17 +122,16 @@ def test_overheating_at_bedtime_fails_with_the_limit_and_passes_once_it_is_kept(
     assert "auto_above_limit" not in report["rules"] and report["verdict"] != "FAIL"
 
 
-def test_without_the_setting_it_only_warns_and_zero_is_off(tmp_path, monkeypatch):
+def test_the_limits_default_applies_and_zero_is_off(tmp_path, monkeypatch):
     _overheating_at_bedtime(monkeypatch)
     off = gate.run_gate(_database(tmp_path, limit=0))
     assert "auto_above_limit" not in off["rules"]
     conn = sqlite3.connect(tmp_path / "box.db")
     conn.execute("DELETE FROM settings_kv WHERE key='auto_max_f'")
     conn.commit()
-    if gate._warm_limit(conn, 80.0)[1]:
-        pytest.skip("this code has the auto_max_f setting: its default applies")
+    conn.close()
     report = gate.run_gate(str(tmp_path / "box.db"))
-    assert "auto_well_above_neutral" in report["rules"] and report["verdict"] == "WARN"
+    assert "auto_above_limit" in report["rules"] and report["verdict"] == "FAIL"
 
 
 # ----------------------------------------------- incident 2: back above what was fled
@@ -220,3 +221,50 @@ def test_the_health_snapshot_carries_verdict_counts_and_rule_names_only(tmp_path
         "verdict": "FAIL", "rules": ["warmer_than_fled"],
         "counts": {"fail": 1, "recorded_nights": 7}}
     assert _replay_gate_block(str(tmp_path / "none")) is None
+
+
+# ------------------------------------------------------------------ against what already runs
+def _report(*items):
+    return {"verdict": "FAIL" if items else "PASS", "rules": sorted({r for r, _ in items}),
+            "counts": {"fail": len(items)},
+            "details": [{"rule": r, "night": n, "at": None, "detail": ""} for r, n in items]}
+
+
+def test_only_a_newly_broken_rule_on_real_nights_holds_an_update_back(tmp_path):
+    base = str(tmp_path / "base")
+    old = _report(("hand_not_held", "2026-01-02"))
+    first = gate.against_baseline(old, base)                # the first run here
+    assert first["verdict"] == "WARN" and first["counts"]["already_broken"] == 1
+    assert gate.against_baseline(old, base)["verdict"] == "WARN"
+    worse = _report(("hand_not_held", "2026-01-02"), ("auto_above_limit", "2026-01-02"))
+    assert gate.against_baseline(worse, base)["verdict"] == "FAIL"
+    assert gate.against_baseline(worse, base)["verdict"] == "FAIL"   # held: nothing learned
+    assert gate.against_baseline(_report(), base)["verdict"] == "PASS"
+    assert gate.against_baseline(old, base)["verdict"] == "FAIL"     # it was fixed: now it counts
+
+
+def test_a_built_in_night_always_fails(tmp_path):
+    base = str(tmp_path / "base")
+    bad = _report(("auto_above_limit", "synthetic-bedtime"))
+    assert gate.against_baseline(bad, base)["verdict"] == "FAIL"
+    assert not (tmp_path / "base").exists()
+
+
+def test_every_daemon_file_runs_on_the_simulated_clock():
+    gate._import_software()
+    import auto_limit
+    import bed_rest
+    clock = gate.Clock()
+    clock.t = datetime(2026, 1, 2, 3, 4, 5)
+    with gate.simulated_clock(clock):
+        assert auto_limit.time.monotonic() == clock.monotonic()
+        assert bed_rest.datetime.now() == clock.t
+
+
+def test_a_full_disk_is_not_filled_further(tmp_path, monkeypatch):
+    db = tmp_path / "x.db"
+    db.write_bytes(b"0" * 1000)
+    monkeypatch.setattr(gate.shutil, "disk_usage",
+                        lambda p: type("D", (), {"free": gate.SPARE_DISK})())
+    with pytest.raises(OSError):
+        gate._copy_database(str(db), str(tmp_path / "copy.db"), 1e18)

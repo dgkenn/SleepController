@@ -149,6 +149,24 @@ def test_warm_then_cool_drops_the_floor():
     assert c.session_floor_f is None or c.session_floor_f <= c.session_ceiling_f
 
 
+def test_a_correction_leaves_no_floor_above_what_was_chosen():
+    """Too warm by mistake, put right three minutes later: the mistake's floor (79.7 F) warmed
+    the bed again once the hour was up. Found by the replay gate's built-in night."""
+    c = _c()
+    c.note_user_override(69.0, warmer=True, level=30, now=T)
+    assert c.session_floor_f > 79.0
+    c.note_user_override(level_to_fahrenheit(30), warmer=False, level=-40,
+                         now=T + timedelta(minutes=3))
+    assert c.session_floor_f <= level_to_fahrenheit(-40)
+    # a floor under the new choice still stands: they woke cold there earlier
+    c2 = _c()
+    c2.note_user_override(68.0, warmer=True, level=-20, now=T)
+    floor = c2.session_floor_f
+    c2.note_user_override(level_to_fahrenheit(-20), warmer=False, level=-30,
+                          now=T + timedelta(hours=1))
+    assert floor < level_to_fahrenheit(-30) and c2.session_floor_f == floor
+
+
 def test_cool_then_warm_lifts_the_ceiling():
     c = _c()
     _tonight(c)
