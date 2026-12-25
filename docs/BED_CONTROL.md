@@ -64,3 +64,29 @@ attach of the learned profiles (start-up, "Going to sleep", the nightly close-ou
 
 A Manual temperature set in our app stays for the night, however cold: the night cold limit
 (for the Pod's own automation and stray touches) does not ease it back, also after a restart.
+
+## The levels stored on the Pod (`live_daemon._keep_phase_levels_current`)
+
+The Pod applies its own stored phase levels with Autopilot off, so we keep them at our level.
+They are re-written whenever ours has moved 3 levels or more (at most every 5 minutes, after the
+tick's writes, and never ahead of a change you have waiting). If the Pod applies a value we
+stored earlier, the log and the external-conflict check say so, and it is put back at once.
+
+## When your temperature does not happen
+
+`app_hold.py` watches each temperature you set and sends nothing extra: `not_taken` (the bed did
+not accept it), `slow` (the water not within 2 levels after 1.5x the bed's usual time plus
+3 min), `drift` (more than 8 levels, about 2F, away for 10 min: the water's own overshoot is smaller). One push per temperature, under
+"Trouble during the night".
+
+## Morning bed report (`GET /bed/report?night=YYYY-MM-DD`, `app/bed_report.py`)
+
+Every temperature asked of the bed on one night (noon to noon; without `night`, the latest):
+yours, and the controller's settled changes of 5 levels or more, each with when the water got
+there, how long it stayed, the largest drift, how it ended and `ok` / `slow` / `missed` /
+`replaced` / `running`. Temperatures are water °F. Built from the minute-by-minute record,
+which is kept for 7 days. The health snapshot carries counts, reach times and alert kinds only
+(`controller.bed_report`).
+
+`GET /status` also has `bed_surface` (`{"f", "at", "age_min"}`): Eight Sleep's measured bed
+surface, or null when older than 3 hours, with nobody in bed, or the reading side unknown.

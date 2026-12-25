@@ -3765,6 +3765,10 @@ _OPERATIONAL_MANIFEST: list[dict] = [
     {"method": "GET", "path": "/status", "gate": "session",
      "params": [], "description": "Live controller status: state/mode/temps/device/schedule/alerts.",
      "example": "GET /status"},
+    {"method": "GET", "path": "/bed/report", "gate": "session",
+     "params": ["night=YYYY-MM-DD"],
+     "description": "Every temperature asked of the bed that night and what the bed did.",
+     "example": "GET /bed/report"},
     {"method": "GET", "path": "/tonight", "gate": "session",
      "params": [], "description": "Tonight's control snapshot + schedule + ML recommendation.",
      "example": "GET /tonight"},
@@ -4298,6 +4302,11 @@ app.include_router(routines_api.router)
 from app import hub_api  # noqa: E402
 
 app.include_router(hub_api.router)
+
+# What the bed was asked for last night, and what it did (app/bed_report.py)
+from app import bed_report  # noqa: E402
+
+app.include_router(bed_report.router)
 
 from app import bed_sides  # noqa: E402
 

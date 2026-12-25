@@ -1811,14 +1811,19 @@ def _check_external_conflict(repo, extra: dict, history: list | None = None) -> 
     # the device's accepted target disagrees with it. Its count is the direct measure of how
     # often something else is touching the bed -- and whether it is being held off.
     guard = extra.get("pod_guard") if isinstance(extra.get("pod_guard"), dict) else None
+    # Writes by something ELSE: the Pod applying a level we parked on it is not one.
+    others = 0
     if guard is not None:
         n = int(guard.get("reasserts_24h") or 0)
+        others = n - int(guard.get("parked_reasserts_24h") or 0)
         if not guard.get("enabled", True):
             detail += " | exclusive control is OFF (Settings) -- external writes are not overridden"
         elif n:
             detail += (f" | exclusive control overrode {n} external write(s) to the bed in the "
                        f"last 24 h (last: device held {guard.get('last_observed_level')} against "
-                       f"our {guard.get('last_commanded_level')})")
+                       f"our {guard.get('last_commanded_level')}"
+                       + (" -- the level we had parked on the Pod ourselves)"
+                          if guard.get("last_was_parked") else ")"))
         else:
             detail += " | exclusive control is on; no external writes overridden in 24 h"
     if status == "external_setpoint_conflict" and guard is not None and guard.get("user_override_active"):
@@ -1827,9 +1832,11 @@ def _check_external_conflict(repo, extra: dict, history: list | None = None) -> 
         detail += (f" | the bed is at a level set by hand ({guard.get('user_override_level')}) "
                    f"and the daemon is honouring it")
         return _check("external_conflict", "External controller conflict", "info", detail, None)
+    if status == "parked_level":
+        return _check("external_conflict", "External controller conflict", "info", detail, None)
     if status == "external_setpoint_conflict":
         return _check("external_conflict", "External controller conflict", "warn", detail, remedy)
-    if guard is not None and guard.get("enabled", True) and int(guard.get("reasserts_24h") or 0) >= 3:
+    if guard is not None and guard.get("enabled", True) and others >= 3:
         return _check("external_conflict", "External controller conflict", "warn", detail,
                       "the guard is holding the level, but something keeps writing to the bed: "
                       "turn the schedule / Autopilot off in the Eight Sleep app, or leave the "
@@ -1913,7 +1920,8 @@ def _check_cloud_errors(run_dir: str) -> dict:
     if lines is None:
         return _check("cloud_errors", "Eight Sleep cloud errors", "info",
                       "daemon.log not found", None)
-    hits = [ln for ln in lines if any(p in ln for p in CLOUD_ERROR_PATTERNS)]
+    hits = [ln for ln in lines if any(p in ln for p in CLOUD_ERROR_PATTERNS)
+            and "(settle timeout)" not in ln]      # the steady hold's own wait, not the cloud
     if not hits:
         return _check("cloud_errors", "Eight Sleep cloud errors", "ok",
                       f"no cloud/timeout errors in the last {len(lines)} log lines", None)
@@ -2689,6 +2697,8 @@ def _check_wearable_reachable(repo, run_dir: str) -> dict:
     except Exception as exc:
         return _check("wearable_reachable", "Wearable reachable", "info",
                       f"not readable ({exc!r})", None)
+    # Advice about the armband only while the armband is what reads the night.
+    band = wearable_source(repo)["source"] == "verity"
     age = (s or {}).get("age_seconds")
     if not s or age is None:
         return _check("wearable_reachable", "Wearable reachable", "info",
@@ -2697,7 +2707,7 @@ def _check_wearable_reachable(repo, run_dir: str) -> dict:
     # A band that is RIGHT THERE and refusing connections is a different fault from one that is
     # simply unworn, and it will not fix itself: report it whatever the age of the last sample,
     # because the alternative is a green page an hour before bed and no feed all night.
-    shape, shape_detail = _verity_link_shape(run_dir)
+    shape, shape_detail = _verity_link_shape(run_dir) if band else (None, None)
     if shape == "refusing":
         return _check(
             "wearable_reachable", "Wearable reachable", "warn",
@@ -2705,7 +2715,7 @@ def _check_wearable_reachable(repo, run_dir: str) -> dict:
             "disconnect the band from anything else holding it (close the Polar app, or turn "
             "the phone's Bluetooth off), then power-cycle the band by holding its button until "
             "it re-advertises")
-    fails = _verity_consecutive_failures(run_dir)
+    fails = _verity_consecutive_failures(run_dir) if band else None
     # A fresh sample settles the question by itself: whatever the log says about past attempts,
     # data arriving a second ago is data arriving. The failure count only characterises a gap.
     refused = (fails is not None and fails >= _WEARABLE_REFUSED_FAILURES
@@ -2713,6 +2723,9 @@ def _check_wearable_reachable(repo, run_dir: str) -> dict:
     tail = (f"; the forwarder has failed to connect {fails} times in a row" if refused else "")
     remedy = ("power-cycle the Verity (hold the button until it re-advertises) and check it is "
               "not held by the Polar app -- a band connected elsewhere stops advertising")
+    if not band:
+        remedy = ("charge the Apple Watch, wear it to bed and start the night (\"Going to "
+                  "sleep\") on the Watch or in the app")
     if hours >= _WEARABLE_GAP_TWO_NIGHTS_H:
         return _check("wearable_reachable", "Wearable reachable", "fail",
                       f"no wearable data for {hours:.0f}h -- that is two nights with no stage, "
@@ -2781,6 +2794,10 @@ def _check_wearable_battery(repo) -> dict:
                       "no battery reading yet (reported once per sensor connection)", None)
     pct, age_h = b["pct"], b.get("age_h")
     stamp = f" (read {age_h:.1f}h ago)" if isinstance(age_h, (int, float)) else ""
+    if wearable_source(repo)["source"] != "verity":
+        return _check("wearable_battery", "Wearable battery", "info",
+                      f"the armband is not in use (last reading {pct}%{stamp}): the Apple Watch "
+                      "is the sensor. Charge it before bed and start the night on it.", None)
     if isinstance(age_h, (int, float)) and age_h > _BATTERY_STALE_H:
         # The band has not connected in days (the Watch over Wi-Fi replaced it): a two-month-old
         # 2% says nothing about tonight, and kept the whole system DEGRADED for no reason.

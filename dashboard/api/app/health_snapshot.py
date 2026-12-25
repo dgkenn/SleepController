@@ -783,6 +783,11 @@ def _controller_block(repo) -> dict:
     except Exception as exc:
         out["staging_plausibility"] = {"error": repr(exc)}
     try:
+        from app import bed_report as _bed_report
+        out["bed_report"] = _bed_report.public_summary(repo)
+    except Exception as exc:
+        out["bed_report"] = {"error": type(exc).__name__}
+    try:
         from app import bridge as _bridge
         rt = _bridge.read_runtime_state(repo.conn, 180) or {}
         pg = (rt.get("extra") or {}).get("pod_guard")

@@ -216,3 +216,24 @@ def test_self_test_captures_resting_baseline_and_warmback():
     # resting baseline captured while "lying still" during sensing
     assert rep.resting_baseline and rep.resting_baseline["hr"] is not None
     assert any(c.name == "resting_baseline" for c in rep.checks)
+
+
+def test_a_colder_bed_warming_past_its_target_is_not_the_wrong_way():
+    """2026-12-23 20:11: -39 -> -11 with a target of -20. The bed started colder than the
+    target and warmed up to it (and a little past): that is following us."""
+    m = _mon()
+    base = datetime(2026, 6, 27, 2, 0)
+    for i, lvl in enumerate([-39, -36, -33, -29, -26, -22, -19, -15, -11]):
+        m.record(_t(base, i), target_level=-20, device_level=lvl)
+    h = m.status(_t(base, 8))
+    assert h.responding is True and h.state == "ramping"
+    assert "WRONG WAY" not in h.reason
+
+
+def test_drifting_away_from_a_reached_target_is_still_caught():
+    m = _mon()
+    base = datetime(2026, 6, 27, 2, 0)
+    for i in range(9):
+        m.record(_t(base, i), target_level=-20, device_level=-19 + i * 2)
+    h = m.status(_t(base, 8))
+    assert h.state == "stalled" and "WRONG WAY" in h.reason
