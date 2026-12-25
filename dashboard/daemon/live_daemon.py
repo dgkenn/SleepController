@@ -612,8 +612,8 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                         else cfg.thermal_trial.enabled)
 
         def standing() -> bool:
-            from sleepctl.eval.efficacy import get_config
-            return get_config(conn)["enabled"]
+            from sleepctl.eval.efficacy import get_efficacy_config
+            return get_efficacy_config(self.repo)["enabled"]
 
         def auto() -> bool:
             from sleepctl.learning import auto_experiments
