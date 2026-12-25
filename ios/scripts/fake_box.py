@@ -9,7 +9,8 @@ throwaway database. The UI tests press a button in the app, then ask this box wh
   GET  /__test__/commands?since=N   the daemon's command queue (type, payload, status)
   GET  /__test__/events?since=N     the daemon's events (marker_vs_stage, user overrides, ...)
   POST /__test__/scenario           put the bed in a state: {"name": "ringing" | "night" |
-                                    "checkin_due" | "alert" | "clear" | "idle" | "manual"}
+                                    "checkin_due" | "alert" | "bed_report" | "clear" | "idle" |
+                                    "manual"}
   POST /__test__/report             the tests' result rows -> <dir>/results.jsonl
   GET  /__test__/health             ok once the API and the daemon both run
 
@@ -206,7 +207,7 @@ def build_app(dirpath: str):
     log: list = []
     lock = threading.Lock()
     # states the daemon can't be put in quickly, answered here instead of by the API
-    force = {"checkin": False, "alert": False}
+    force = {"checkin": False, "alert": False, "bed_report": False}
     # "Never warmer than", kept here ONLY while the API doesn't know `auto_max_f` (422)
     limit = {"f": 78.0}
 
@@ -268,8 +269,9 @@ def build_app(dirpath: str):
                 if stand is not None:
                     resp = stand
             if request.method == "GET" and path == "/bed/report":
-                # a simulated night has no report of its own: the contract's shape stands in
-                if resp.status_code == 404:
+                # a simulated night has no report of its own: the contract's shape stands in (always,
+                # after scenario "bed_report": other tests' temperatures make a report of their own)
+                if resp.status_code == 404 or force["bed_report"]:
                     resp = JSONResponse(_bed_report_standin())
                 elif resp.status_code == 200:
                     data, resp = await _json_of(resp)
@@ -392,8 +394,10 @@ def build_app(dirpath: str):
                 force["checkin"] = True
             elif name == "alert":
                 force["alert"] = True
+            elif name == "bed_report":
+                force["bed_report"] = True
             elif name == "clear":
-                force["checkin"] = force["alert"] = False
+                force["checkin"] = force["alert"] = force["bed_report"] = False
                 insight_dismissed.clear()
                 limit["f"] = 78.0
                 try:                          # "How was the bed?" unanswered again

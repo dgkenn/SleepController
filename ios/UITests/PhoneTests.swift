@@ -691,6 +691,8 @@ final class PhoneFlowTests: CrawlTestCase {
     /// The morning check-in: every answer reaches the box.
     /// Last night's bed: the row's one line, then alerts and one card per asked temperature.
     func testBedReportShowsEachAsk() {
+        // the sample night with a missed ask, not what the tests before this one asked for
+        box.scenario("bed_report")
         launch(localHour: 7.5)
         tab("Bed")
         let row = app.buttons["more.bedReport"]
@@ -713,6 +715,8 @@ final class PhoneFlowTests: CrawlTestCase {
         }), describeScreen())
         let toggle = app.switches["control.autoMax"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15), describeScreen())
+        // under Power: the half-height sheet is pulled up to it
+        XCTAssertNotNil(scrollTo("control.autoMax"), describeScreen())
         let mark = box.requestMark
         // a switch flips on its knob, at the row's right end
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()

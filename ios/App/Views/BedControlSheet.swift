@@ -45,15 +45,16 @@ struct BedControlSheet: View {
                 } footer: {
                     Text(roomLine)
                 }
-                // an older box has no such setting
-                if model.status?.autoLimit != nil {
-                    limitSection
-                }
+                // above the limit: the sheet opens half height, and Power must be in reach there
                 Section("Power") {
                     Toggle("Bed on", isOn: Binding<Bool>(
                         get: { model.shownPower },
                         set: { (on: Bool) in Task { await model.setPower(on) } }))
                     SendStateLine(phase: model.phase("power"), retry: { retryPower() })
+                }
+                // an older box has no such setting
+                if model.status?.autoLimit != nil {
+                    limitSection
                 }
             }
             .nightBackground()
