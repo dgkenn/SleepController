@@ -2683,6 +2683,11 @@ def _check_wearable_reachable(repo, run_dir: str) -> dict:
     The band being off is a legitimate choice, so this never escalates on a short gap. What it
     refuses to stay quiet about is a gap that has already swallowed a night.
     """
+    from app import armband_backup
+    if armband_backup.backup_only(run_dir):
+        return _check("wearable_reachable", "Wearable reachable", "info",
+                      "the armband is only the backup for the Watch: not worn or charging is "
+                      "fine", None)
     try:
         from app import bridge
         s = bridge.read_cardiac_sample(repo.conn)
@@ -2780,6 +2785,10 @@ def _check_wearable_battery(repo) -> dict:
         return _check("wearable_battery", "Wearable battery", "info",
                       "no battery reading yet (reported once per sensor connection)", None)
     pct, age_h = b["pct"], b.get("age_h")
+    from app import armband_backup
+    if armband_backup.backup_only() and b.get("source") != "apple_watch":
+        return _check("wearable_battery", "Wearable battery", "info",
+                      f"backup armband at {pct}% -- charge it if you want it as a backup", None)
     stamp = f" (read {age_h:.1f}h ago)" if isinstance(age_h, (int, float)) else ""
     if isinstance(age_h, (int, float)) and age_h > _BATTERY_STALE_H:
         # The band has not connected in days (the Watch over Wi-Fi replaced it): a two-month-old

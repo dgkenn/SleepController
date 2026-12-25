@@ -843,6 +843,13 @@ def refresh_live_model(conn) -> Optional[dict]:
     return _LIVE_MODEL
 
 
+def leads_live(cfg) -> bool:
+    """True while the stored model has passed its gate and the kill switch is on."""
+    m = _LIVE_MODEL
+    t = getattr(cfg, "tunables", None)
+    return bool(m and m.get("enabled") and getattr(t, "personal_stager_live", True))
+
+
 def live_estimate(frame, sleep_hr_base, recent, cfg, *, minutes_since_start=None,
                   minutes_since_onset=None, planned_night_min=None):
     """The ONE call from ``estimate_sleep_stage``. Always computes and stamps the epoch's
@@ -1211,29 +1218,72 @@ def reference_labels(conn) -> Dict[float, str]:
     """``{epoch_unix: stage}`` where the reference is confident: the consensus label (reference
     posterior >= CONF_MIN), else Apple and Eight Sleep agreeing. ({} without the table.)"""
     try:
+        from sleepctl.learning.wearable_consensus import ensure_schema, load_report
+        ensure_schema(conn)
         rows = conn.execute("SELECT epoch_unix, stage, confidence, apple, eightsleep "
-                            "FROM consensus_hypnogram").fetchall()
+                            "FROM consensus_hypnogram WHERE COALESCE(fallback, 0) = 0").fetchall()
+        # a Pod that only echoes Apple agreeing with Apple confirms nothing
+        echo = (((load_report(conn) or {}).get("gates") or {}).get("eightsleep")
+                or {}).get("echoes_apple")
     except Exception:
         return {}
     out = {}
     for t, stage, conf, apple, eight in rows:
         if stage in CLASSES and (conf is None or float(conf) >= LABEL_CONF_MIN):
             out[float(t)] = stage
-        elif apple in CLASSES and apple == eight:
+        elif not echo and apple in CLASSES and apple == eight:
             out[float(t)] = apple
     return out
 
 
+def chain_fallback(sources: dict) -> Optional[str]:
+    """The estimator chain's answer below the overrides and the personal model."""
+    for name in ("openvitals", "bundled", "heuristic"):
+        if (sources or {}).get(name) in CLASSES:
+            return sources[name]
+    return None
+
+
+def _chain_label(row: dict, pod_leads: bool) -> Optional[str]:
+    source = str(row.get("final_source") or "")
+    if "+marker" in source:
+        return None
+    if not source.startswith("personal"):
+        return row["final_stage"] if row["final_stage"] in CLASSES else None
+    if pod_leads:
+        for c in CLASSES:
+            if row["features"].get(f"pod_stage_{c}") == 1.0:
+                return c
+    return chain_fallback(row.get("sources"))
+
+
 def training_nights(conn, labels: Optional[Dict[float, str]] = None) -> List[dict]:
-    """Per night: X (features), y (reference), live (the live chain's logged final stage)."""
+    """Per night: X (features), y (reference), live (the live chain's logged final stage).
+
+    A tapped awakening is wake truth: the epochs within a minute of it are labelled awake
+    whatever the reference says. ``live`` is always what the chain WITHOUT this model would
+    have said (else, once it leads, it is compared with itself), and None where a marker
+    forced the label."""
     import numpy as np
+    from sleepctl.learning.wake_truth import declared_events
     labels = reference_labels(conn) if labels is None else labels
     if not labels:
         return []
     rows = logged_epochs(conn)
+    marked = set()
+    for e in declared_events(conn):
+        if e["awake"]:
+            first = math.floor((e["t"].timestamp() - 60.0) / EPOCH_S) * EPOCH_S
+            marked.update(first + k * EPOCH_S for k in range(5))
+    pod_leads = True
+    try:
+        from sleepctl.learning.live_sources import demote_pod_label
+        pod_leads = not demote_pod_label(conn)["demote"]
+    except Exception:
+        pass
     by_night: Dict[str, list] = {}
     for t, r in rows.items():
-        lab = labels.get(t)
+        lab = "awake" if t in marked else labels.get(t)
         if lab is None or not r["features"]:
             continue
         by_night.setdefault(r["night_date"], []).append((t, r, lab))
@@ -1241,15 +1291,15 @@ def training_nights(conn, labels: Optional[Dict[float, str]] = None) -> List[dic
     for nd in sorted(by_night):
         items = by_night[nd]
         ran = [it for it in items if it[1]["estimator_ran"]]
-        use = ran if len(ran) >= MIN_NIGHT_EPOCHS else items
+        use = ([it for it in items if it[1]["estimator_ran"] or it[0] in marked]
+               if len(ran) >= MIN_NIGHT_EPOCHS else items)
         if len(use) < MIN_NIGHT_EPOCHS:
             continue
         X = np.array([[it[1]["features"].get(n) if it[1]["features"].get(n) is not None
                        else np.nan for n in FEATURE_NAMES] for it in use], dtype=float)
         nights.append({"night_date": nd, "X": X,
                        "y": np.array([CLASSES.index(it[2]) for it in use], dtype=int),
-                       "live": [it[1]["final_stage"] if it[1]["final_stage"] in CLASSES else None
-                                for it in use]})
+                       "live": [_chain_label(it[1], pod_leads) for it in use]})
     return nights[-MAX_TRAIN_NIGHTS:]
 
 

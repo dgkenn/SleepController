@@ -26,6 +26,7 @@ from sleepctl.controller.precursor import PrecursorDetector
 from sleepctl.controller.sleep_onset import SleepOnsetDetector
 from sleepctl.controller.smart_wake import SmartWakeRoutine
 from sleepctl.controller.state_estimator import estimate_sleep_stage
+from sleepctl.ml import personal_stager
 from sleepctl.controller.state_machine import SleepStateMachine
 from sleepctl.controller.wake_risk import WakeRiskAssessor
 from sleepctl.controller.thermal import ThermalController
@@ -1338,6 +1339,8 @@ class SleepController:
             return curve
 
         if frame.is_stale(cfg.tunables.stale_data_seconds) and not wake_window_open:
+            self._stage_source = "sensor"
+            self._apply_marker(frame, now)
             level = self.thermal.to_level(self._last_target_f)
             decision = self._build(
                 now, self.sm.state, objective, ThermalIntent.STABILIZE,
@@ -1387,6 +1390,8 @@ class SleepController:
                     self.last_wake_event = arousal.wake_event
                 except Exception:
                     pass  # observation must never break the do-no-harm hold
+            self._stage_source = "sensor"
+            self._apply_marker(frame, now)
             level = self.thermal.to_level(self._last_target_f)
             reason = (f"data quality low (score={data_quality.score:.2f}"
                      f"{', ' + data_quality.top_reason if data_quality.top_reason else ''}); "
@@ -1433,8 +1438,11 @@ class SleepController:
         # estimator answers, fused with the Pod's history through the nowcast, which weighs
         # it by its age. If the estimator has nothing this tick, the Pod's label is kept.
         pod_held = None
-        if (getattr(self, "pod_label_demoted", False)
-                and getattr(cfg.tunables, "pod_label_learned_order", True)
+        # A personal stager that passed its held-out gate against these very labels leads too.
+        demoted = (getattr(self, "pod_label_demoted", False)
+                   and getattr(cfg.tunables, "pod_label_learned_order", True))
+        personal = personal_stager.leads_live(cfg)
+        if ((demoted or personal)
                 and cfg.tunables.estimate_stage_from_vitals
                 and frame.stage is not SleepStage.UNKNOWN
                 and not getattr(frame, "stage_source", None)):
@@ -1465,6 +1473,10 @@ class SleepController:
                 # MEASURED resting HR (not the trailing pool) -- the absolute wake anchor. None
                 # until the resting baseline is learned, which disables that test on its own.
                 resting_hr=(self.resting_baseline or {}).get("hr"))
+            # Only the personal model was to take the Pod's place: anything else does not.
+            if (pod_held is not None and not demoted and est is not None
+                    and not str(est[2]).startswith("personal")):
+                est = None
             if est is not None:
                 # Probabilities, the class-prior correction and the late-Eight-Sleep nowcast
                 # (controller.stage_prior). Fails soft to the stager's own label.
@@ -1527,6 +1539,8 @@ class SleepController:
 
         if pod_held is not None and not self._stage_estimated:
             frame.stage, frame.stage_confidence = pod_held
+
+        self._apply_marker(frame, now)
 
         arousal = None
         wake_detected = False
@@ -2337,6 +2351,7 @@ class SleepController:
         self.last_wake_cause = None
         self._manual_awake = None
         self._manual_wake_cause = None
+        self._marker_at = None
         self._curve_awake_until = None
         self.onset_assumed = False
         self.curve_active = False
@@ -2387,6 +2402,25 @@ class SleepController:
 
     #: A temperature change by hand this recent means awake now (note_manual_awakening).
     MANUAL_AWAKE_S = 90.0
+
+    #: How long a declared awakening holds the live stage label at awake.
+    MARKER_AWAKE_S = 120.0
+
+    def note_marker(self, at) -> None:
+        """The sleeper marked themselves awake at ``at`` (any ``marker_vs_stage`` source)."""
+        self._marker_at = at
+
+    def _apply_marker(self, frame, now) -> None:
+        """A DECLARED awakening (``note_marker``) is the label for its window, whatever any
+        stager says. "+marker" on the source keeps it out of every score of the stagers."""
+        marked = getattr(self, "_marker_at", None)
+        if marked is None or (self.sm.state is ControllerState.IDLE and frame.presence is not True):
+            return
+        if not -30.0 <= (now - marked).total_seconds() <= self.MARKER_AWAKE_S:
+            return
+        self._stage_source = f"{self._stage_source}+marker"
+        frame.stage, frame.stage_confidence = SleepStage.AWAKE, 0.95
+        frame.stage_source = self._stage_source
 
     def note_manual_awakening(self, now, warmer: bool) -> bool:
         """The sleeper changed the bed's temperature by hand in the night: they were awake.

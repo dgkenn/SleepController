@@ -955,6 +955,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                              else "the Pod's label leads") + f" -- {pol.get('reason')}")
         except Exception as exc:
             self._skip("live stage order", exc)
+        try:    # the motion wake override as last night's replay left it (shipped: on at 5)
+            from sleepctl.learning import motion_wake_tuning as mwt
+            mwt.apply(ctrl.cfg.tunables, mwt.setting(self.repo.conn))
+        except Exception as exc:
+            self._skip("motion wake setting", exc)
 
     def _apply_night_type(self, hint: str) -> None:
         try:
@@ -2382,11 +2387,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                     self._light_off_until = None
                     self._start_light_dose("manual", minutes=p.get("minutes"), manual=True)
                 elif t == "declared_awake":
-                    # the Watch's "Why are you awake?" (POST /night/awake): count the awakening
+                    # "Why are you awake?" (POST /night/awake, Watch or phone): count it
                     try:
                         ok = self.cycle.controller.note_declared_awakening(
                             self.client.now(), str(p.get("reason") or "unexplained"))
-                        self._log(f"night: awake ({p.get('reason')}) declared on the Watch"
+                        self._log(f"night: awake ({p.get('reason')}) declared on the {p.get('source') or 'watch'}"
                                   + ("" if ok else " -- not asleep yet, not counted"))
                     except Exception as exc:
                         self._skip("declared awakening", exc)
@@ -6633,6 +6638,13 @@ class LiveDashboardDaemon(AppHoldMixin):
             except Exception as exc:
                 self._skip("night events", exc)
             self._no_watch_tick(now)
+            try:    # a tap / gesture / dial turn: the live label is awake for its window
+                from sleepctl.learning.wake_truth import latest_awake_marker
+                marked = latest_awake_marker(self.repo.conn, datetime.now())
+                if marked is not None:
+                    self.cycle.controller.note_marker(now - (datetime.now() - marked))
+            except Exception as exc:
+                self._skip("awake marker", exc)
             self._stage_log_before(frame, now)
             decision = self.cycle.decide(frame, self.context, now)
             self._save_session_bounds()
