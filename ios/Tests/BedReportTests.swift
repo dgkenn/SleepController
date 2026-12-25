@@ -71,6 +71,8 @@ final class BedReportTests: XCTestCase {
         var running = BedReportAsk()
         running.status = "running"
         XCTAssertEqual(BedReportText.progress(running), "not there yet")
+        running.status = "replaced"
+        XCTAssertEqual(BedReportText.progress(running), "changed before the bed got there")
         running.status = "something new"
         XCTAssertNil(BedReportText.mark(running))
     }

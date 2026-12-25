@@ -227,6 +227,8 @@ public enum BedReportText {
             parts.append("reached")
         } else if a.status == "running" {
             parts.append("not there yet")
+        } else if a.status == "replaced" {
+            parts.append("changed before the bed got there")
         } else {
             parts.append("never reached")
         }
