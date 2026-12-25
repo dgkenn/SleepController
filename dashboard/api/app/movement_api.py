@@ -79,6 +79,11 @@ def fitness_trend(repo=Depends(_repo), user: str = AuthDep):
 @router.get("/day/movement")
 def day_movement(repo=Depends(_repo), user: str = AuthDep):
     """Today's movement target (push / maintain / recover) and progress, plus meal walks."""
+    from app import stored_reads
+    return stored_reads.serve(repo, "day_movement")
+
+
+def day_movement_live(repo):
     from datetime import timedelta
 
     from sleepctl.learning import movement_breaks as mb

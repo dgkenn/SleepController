@@ -33,6 +33,10 @@ os.environ["SLEEPCTL_NO_LOGIN"] = "0"
 _DROP = os.path.join(_TMP, "health-drop")
 os.makedirs(_DROP, exist_ok=True)
 os.environ["APPLE_HEALTH_DIR"] = _DROP
+# Stored replies (app/stored_reads.py): under test every read is "quick", so it is computed live
+# as before, and no rebuild process is started; tests/test_stored_reads.py turns both on.
+os.environ["SLEEPCTL_LIVE_UNDER_S"] = "600"
+os.environ["SLEEPCTL_READ_WORKER"] = "0"
 
 
 @pytest.fixture(autouse=True)

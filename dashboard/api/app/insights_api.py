@@ -123,7 +123,10 @@ def tonight_context(repo, now: Optional[datetime] = None, audit: Optional[dict] 
 # ------------------------------------------------------------------ routes (the contract)
 @router.get("/insights/feed")
 def insights_feed(limit: int = Query(3, ge=0, le=50), repo=Depends(_repo), user: str = AuthDep):
-    return feed_view(repo, limit=limit)
+    if limit != 3:                              # the app asks for 3; others: as asked, live
+        return feed_view(repo, limit=limit)
+    from app import stored_reads
+    return stored_reads.serve(repo, "feed", "3")
 
 
 class DismissBody(BaseModel):
@@ -141,7 +144,8 @@ def insights_feed_dismiss(item_id: str, body: DismissBody | None = None, repo=De
 
 @router.get("/insights/now")
 def insights_now(repo=Depends(_repo), user: str = AuthDep):
-    return now_view(repo)
+    from app import stored_reads
+    return stored_reads.serve(repo, "insights_now")
 
 
 @router.get("/tonight/context")
