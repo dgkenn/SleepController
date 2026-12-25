@@ -9,6 +9,7 @@ import os
 import socket
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -226,7 +227,7 @@ def test_the_health_snapshot_carries_verdict_counts_and_rule_names_only(tmp_path
 # ------------------------------------------------------------------ against what already runs
 def _report(*items):
     return {"verdict": "FAIL" if items else "PASS", "rules": sorted({r for r, _ in items}),
-            "counts": {"fail": len(items)},
+            "counts": {"fail": len(items), "recorded_nights": 3},
             "details": [{"rule": r, "night": n, "at": None, "detail": ""} for r, n in items]}
 
 
@@ -268,3 +269,52 @@ def test_a_full_disk_is_not_filled_further(tmp_path, monkeypatch):
                         lambda p: type("D", (), {"free": gate.SPARE_DISK})())
     with pytest.raises(OSError):
         gate._copy_database(str(db), str(tmp_path / "copy.db"), 1e18)
+
+
+def test_a_busy_database_is_still_copied(tmp_path, monkeypatch):
+    """On the box the daemon and the API write all the time, and each write started the copy
+    again: it never finished (2026-12-25)."""
+    path = _database(tmp_path, nights=1)
+    writer = sqlite3.connect(path)
+    before = writer.execute("SELECT COUNT(*) FROM raw_samples").fetchone()[0]
+    steps = []
+
+    def a_write_at_every_step():
+        steps.append(1)
+        writer.execute("INSERT INTO settings_kv (key, value) VALUES (?, '1')",
+                       (f"busy{len(steps)}",))
+        writer.commit()                             # and the copy never holds it back
+        return float(len(steps))
+    monkeypatch.setattr(gate, "COPY_PAGES", 20)
+    monkeypatch.setattr(gate, "_time", SimpleNamespace(monotonic=a_write_at_every_step))
+    copy = str(tmp_path / "copy.db")
+    gate._copy_database(path, copy, 2000.0)
+    writer.close()
+    assert len(steps) > 3
+    assert sqlite3.connect(copy).execute("SELECT COUNT(*) FROM raw_samples").fetchone()[0] == before
+
+
+@pytest.mark.parametrize("error,rule", [(TimeoutError("slow"), "copy_timed_out"),
+                                        (OSError("full"), "copy_failed"),
+                                        (sqlite3.OperationalError("locked"), "copy_failed")])
+def test_without_a_copy_the_built_in_nights_are_still_judged(tmp_path, monkeypatch, error, rule):
+    def fails(source, dest, deadline):
+        with open(dest, "wb") as fh:
+            fh.write(b"half a database")
+        raise error
+    monkeypatch.setattr(gate, "_copy_database", fails)
+    base = tmp_path / "base"
+    report = gate.against_baseline(gate.run_gate(_database(tmp_path)), str(base))
+    assert report["verdict"] == "WARN" and rule in report["rules"]
+    assert report["counts"]["synthetic_nights"] == 3 and not report["counts"]["recorded_nights"]
+    assert not base.exists()                        # nothing judged, nothing learned
+
+
+def test_a_run_cut_short_forgets_no_known_break(tmp_path):
+    base = str(tmp_path / "base")
+    old = _report(("hand_not_held", "2026-01-02"))
+    gate.against_baseline(old, base)
+    short = dict(_report(), rules=["out_of_time"], verdict="WARN")
+    assert gate.against_baseline(short, base)["verdict"] == "WARN"
+    assert gate.against_baseline(old, base)["verdict"] == "WARN"      # still not new
+

@@ -57,6 +57,8 @@ WARN_RULES = ("auto_well_above_neutral", "wake_ramp_above_limit", "fast_auto_mov
 
 COOL_CHAIN_GAP_MIN = 120.0     # cooler changes this close together are one flight from one temp
 MIN_USABLE_NIGHTS = 3
+COPY_PAGES = 4000              # copied at a time
+COPY_SHARE = 0.5               # of the time budget, at most, for copying the database
 SPARE_DISK = 2 * 1024 ** 3     # left free for the running system whatever is copied
 STEP_S = 30
 EXIT = {"PASS": 0, "WARN": 1, "FAIL": 2}
@@ -666,7 +668,12 @@ def _copy_database(source: str, dest: str, deadline: float) -> None:
     src = sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
     dst = sqlite3.connect(dest)
     try:
-        src.backup(dst, pages=4000, progress=patience)
+        # Read from one snapshot. Without it every write by the daemon or the API starts the
+        # copy again from the first page, and on the box it never finished (2026-12-25). The
+        # database is in WAL mode, so a reader's snapshot holds no writer back.
+        src.execute("BEGIN")
+        src.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        src.backup(dst, pages=COPY_PAGES, progress=patience)
     finally:
         dst.close()
         src.close()
@@ -735,7 +742,15 @@ def run_gate(db_path: str, nights: int = 7, budget_s: float = 90.0) -> dict:
     try:
         with _isolated(work) as copy:
             if db_path and os.path.isfile(db_path):
-                _copy_database(db_path, copy, deadline)
+                try:
+                    _copy_database(db_path, copy, began + budget_s * COPY_SHARE)
+                except (OSError, sqlite3.Error) as exc:      # TimeoutError is an OSError
+                    # the built-in nights can still be judged, on an empty database
+                    found.add("copy_timed_out" if isinstance(exc, TimeoutError)
+                              else "copy_failed", "gate", None, type(exc).__name__)
+                    for part in ("", "-wal", "-shm", "-journal"):
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(copy + part)
             db.init_schema(copy)
             repo = Repository(copy, ensure_schema=False)
             conn = repo.conn
@@ -820,7 +835,8 @@ async def _replay_one(night, repo, clock, found, deadline, latency, software, Ap
 
 def against_baseline(report: dict, path: str) -> dict:
     """Rules the running software already breaks on the recorded nights only warn. The baseline
-    moves only when the update is let through."""
+    moves only when the update is let through, and forgets a rule only when every recorded night
+    was judged: a run that got through few of them would make old breaks look new next time."""
     built_in = {i["rule"] for i in report["details"]
                 if i["rule"] in FAIL_RULES and i["night"].startswith("synthetic-")}
     broken = {i["rule"] for i in report["details"]
@@ -836,7 +852,10 @@ def against_baseline(report: dict, path: str) -> dict:
     else:
         if broken:
             report["verdict"] = "WARN"
-        Path(path).write_text(json.dumps({"rules": sorted(broken)}), encoding="utf-8")
+        if "out_of_time" in report["rules"]:
+            broken = broken | (known or set())
+        if report["counts"]["recorded_nights"]:
+            Path(path).write_text(json.dumps({"rules": sorted(broken)}), encoding="utf-8")
     return report
 
 
@@ -863,7 +882,7 @@ def main(argv=None) -> int:
     except SystemExit as exc:                      # argparse: a bad call is not a verdict
         return 3 if exc.code else 0
     except BaseException:
-        traceback.print_exc()
+        traceback.print_exc()          # its last line names the error: the watchdog reads the type
         return 3
     if args.json:
         print(json.dumps(report, indent=2))

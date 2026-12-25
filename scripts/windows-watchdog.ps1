@@ -289,12 +289,21 @@ function Write-UpdateResult($record) {
 $script:replayResultFile = Join-Path $run "replay-gate.result"
 $script:replayBudgetS = 90          # the gate stops itself here ...
 $script:replayTimeoutS = 120        # ... and is killed here
-function Write-ReplayWarn([string]$rule) {
+function Get-ReplayCrash {
+    # Which error ended the gate: the type name on the traceback's last line, never its message
+    # (the result file is published).
+    try {
+        $last = @(Get-Content -Path (Join-Path $run "replay-gate.err") | Where-Object { $_ -match '^[A-Za-z_][\w.]*(:|$)' })[-1]
+        if ($last -match '^(?:\w+\.)*([A-Za-z]{3,40})(:|$)') { return $Matches[1].ToLower() }
+    } catch {}
+    return "unknown_error"
+}
+function Write-ReplayWarn([string[]]$rule) {
     try {
         (@{ verdict = "WARN"; rules = @($rule); counts = @{} } | ConvertTo-Json) |
             Set-Content -Path $script:replayResultFile -Encoding ASCII
     } catch {}
-    Log "WARN: replay gate: $rule -- the update goes ahead without it"
+    Log "WARN: replay gate: $($rule -join ',') -- the update goes ahead without it"
 }
 function Invoke-ReplayGate([string]$python) {
     try {
@@ -330,7 +339,7 @@ function Invoke-ReplayGate([string]$python) {
         if ($report) { $verdict = [string]$report.verdict }
         $expected = @{ 0 = "PASS"; 1 = "WARN"; 2 = "FAIL" }
         if ($null -eq $code -or -not $expected.ContainsKey([int]$code) -or $verdict -ne $expected[[int]$code]) {
-            Write-ReplayWarn "gate_crash"
+            Write-ReplayWarn @("gate_crash", (Get-ReplayCrash))
             return "WARN"
         }
         Log ("replay gate: {0} {1}" -f $verdict, (@($report.rules) -join ","))
