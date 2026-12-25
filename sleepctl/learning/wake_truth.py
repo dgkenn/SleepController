@@ -62,6 +62,8 @@ def latest_awake_marker(conn, now: datetime, within_s: float = 120.0) -> Optiona
     """When the sleeper last declared themselves awake, if within ``within_s`` of ``now``."""
     try:
         rows = conn.execute("SELECT ts, data FROM events WHERE code = 'marker_vs_stage' "
+                            # asked on every control tick: only the newest events, not the log
+                            "AND id > (SELECT MAX(id) FROM events) - 2000 "
                             "ORDER BY id DESC LIMIT 8").fetchall()
     except Exception:
         return None

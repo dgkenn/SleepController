@@ -318,3 +318,24 @@ def test_a_run_cut_short_forgets_no_known_break(tmp_path):
     assert gate.against_baseline(short, base)["verdict"] == "WARN"
     assert gate.against_baseline(old, base)["verdict"] == "WARN"      # still not new
 
+
+
+def test_a_real_night_is_replayed_second_and_history_is_learned_from_once(tmp_path, monkeypatch):
+    from sleepctl.analysis import wake_patterns
+    learned, order = [], []
+    real_report, real_replay = wake_patterns.wake_analysis_report, gate._replay_one
+
+    def report(*a, **k):
+        learned.append(1)
+        return real_report(*a, **k)
+
+    async def replay(night, *a):
+        order.append(night["synthetic"])
+        await real_replay(night, *a)
+    monkeypatch.setattr(wake_patterns, "wake_analysis_report", report)
+    monkeypatch.setattr(gate, "_replay_one", replay)
+    got = gate.run_gate(_database(tmp_path))
+    assert order == [True, False, True, True, False, False]
+    assert len(learned) == 1
+    assert wake_patterns.wake_analysis_report is report            # put back afterwards
+    assert got["counts"]["all_s"] >= got["counts"]["start_s"] >= 0

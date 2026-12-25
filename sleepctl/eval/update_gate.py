@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy as _copy
 import datetime as _datetime_module
 import gc
 import io
@@ -690,6 +691,39 @@ def _warm_limit(conn, neutral_f: float) -> "tuple[float, bool]":
 
 
 @contextlib.contextmanager
+def _learned_once():
+    """What the daemon learns from the whole history when it starts and when a night begins is
+    worked out once for the run, not twice per replayed night: on the box that took the time the
+    recorded nights were to be replayed in (2026-12-25: two built-in nights, no recorded one)."""
+    from sleepctl.analysis import wake_patterns
+    from sleepctl.learning import circadian_model, wake_causation
+    saved = []
+
+    def once(fn):
+        kept = []
+
+        def call(*a, **k):
+            if not kept:
+                kept.append(fn(*a, **k))
+            return _copy.deepcopy(kept[0])
+        return call
+
+    def swap(module, name, value):
+        saved.append((module, name, getattr(module, name)))
+        setattr(module, name, value)
+    try:
+        for module, name in ((wake_patterns, "wake_analysis_report"),
+                             (wake_causation, "awakening_precursor_profile")):
+            swap(module, name, once(getattr(module, name)))
+        # runs on a thread of its own and only matters from the next day on
+        swap(circadian_model, "refresh_in_background", lambda *a, **k: False)
+        yield
+    finally:
+        for module, name, value in reversed(saved):
+            setattr(module, name, value)
+
+
+@contextlib.contextmanager
 def _isolated(work: str):
     """Point everything that finds files from the environment at the scratch directory."""
     drop = os.path.join(work, "health-drop")
@@ -751,6 +785,7 @@ def run_gate(db_path: str, nights: int = 7, budget_s: float = 90.0) -> dict:
                     for part in ("", "-wal", "-shm", "-journal"):
                         with contextlib.suppress(FileNotFoundError):
                             os.remove(copy + part)
+            copied = _time.monotonic()
             db.init_schema(copy)
             repo = Repository(copy, ensure_schema=False)
             conn = repo.conn
@@ -759,12 +794,14 @@ def run_gate(db_path: str, nights: int = 7, budget_s: float = 90.0) -> dict:
                 conn.execute("DELETE FROM settings_kv WHERE key=?", (key,))
             conn.execute("DELETE FROM push_subscriptions")
             conn.commit()
-            todo = synthetic_nights(_RealDatetime.now()) + recorded_nights(
-                conn, nights, level_to_fahrenheit)
+            built_in = synthetic_nights(_RealDatetime.now())
+            recorded = recorded_nights(conn, nights, level_to_fahrenheit)
+            # the short bedtime, then the latest real night: a slow computer may do no more
+            todo = built_in[:1] + recorded[:1] + built_in[1:] + recorded[1:]
             latency = ThermalLatencyModel.from_repo(repo)
             loop = asyncio.new_event_loop()
             try:
-                with no_network(), simulated_clock(clock), \
+                with no_network(), simulated_clock(clock), _learned_once(), \
                         contextlib.redirect_stdout(io.StringIO()):
                     for night in todo:
                         if _time.monotonic() >= deadline:
@@ -796,7 +833,8 @@ def run_gate(db_path: str, nights: int = 7, budget_s: float = 90.0) -> dict:
         "counts": {"fail": sum(i["rule"] in FAIL_RULES for i in found.items),
                    "warn": sum(i["rule"] not in FAIL_RULES for i in found.items),
                    "recorded_nights": done["recorded"], "synthetic_nights": done["synthetic"],
-                   "hand_changes": found.hand_changes, "auto_commands": found.auto_commands},
+                   "hand_changes": found.hand_changes, "auto_commands": found.auto_commands,
+                   "start_s": round(copied - began), "all_s": round(_time.monotonic() - began)},
         "seconds": round(_time.monotonic() - began, 1),
         "details": found.items,
     }
