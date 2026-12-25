@@ -4148,7 +4148,7 @@ def _hold_alert(ah: dict) -> "dict | None":
                  f"The bed has not reached your {want} in the usual time{now}. Check the water "
                  "level and the hose; in the Eight Sleep app, check that your side is on."),
         "drift": ("Your bed moved off your temperature",
-                  f"The bed has been away from your {want} for 5 minutes{now}. Check in the "
+                  f"The bed has been away from your {want} for 10 minutes{now}. Check in the "
                   "Eight Sleep app that your side is on, and check the water level."),
     }[kind]
     return {"code": "hold_temperature", "severity": "critical", "title": title,

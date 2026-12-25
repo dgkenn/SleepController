@@ -36,7 +36,7 @@ from app.security import AuthDep
 router = APIRouter()
 
 REACHED_DELTA = 2
-HELD_DELTA = 3
+HELD_DELTA = 8              # about 2F: the water overshoots by up to 7 and comes back
 SLOW_FACTOR = 1.5
 SAMPLE_GRACE_MIN = 1.0      # the record is a row a minute
 AUTO_MIN_CHANGE = 5

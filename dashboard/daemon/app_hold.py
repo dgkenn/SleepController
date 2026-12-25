@@ -32,9 +32,11 @@ class AppHoldMixin:
     HOLD_DELTA = 3
     #: The bed (its water) has reached your level within this many levels...
     REACHED_DELTA = 2
-    #: ...and has left it again when more than this away, for this long.
-    DRIFT_DELTA = 3
-    DRIFT_S = 300.0
+    #: ...and has left it again when more than this away (about 2F), for this long. The water
+    #: overshoots on its own: asked for -58 on 2026-12-23 it ran to -65 and took 20 min to come
+    #: back. That is the bed working, and never worth a push at night.
+    DRIFT_DELTA = 8
+    DRIFT_S = 600.0
     #: "Not reached in the expected time": this many times the bed's usual, and this much more.
     SLOW_FACTOR = 1.5
     SLOW_GRACE_MIN = 3.0

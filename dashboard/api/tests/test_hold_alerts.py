@@ -34,7 +34,7 @@ def test_not_reached_in_its_time_is_a_problem(monkeypatch):
     assert _problem(w) == "slow"
 
 
-def test_drifting_for_five_minutes_is_a_problem_and_a_blip_is_not(monkeypatch):
+def test_drifting_for_ten_minutes_is_a_problem_and_a_blip_is_not(monkeypatch):
     w = World(monkeypatch)
     level = {"v": None}
     real = w.bed.frame
@@ -47,13 +47,16 @@ def test_drifting_for_five_minutes_is_a_problem_and_a_blip_is_not(monkeypatch):
     w.d._read_frame = frame
     lv = w.tap(20)
     w.run(10 * 60)
-    level["v"] = lv - 8
+    level["v"] = lv - 12
     w.run(3 * 60)
     level["v"] = None
     w.run(10 * 60)
     assert _problem(w) is None
-    level["v"] = lv - 8
-    w.run(7 * 60)
+    level["v"] = lv - 7                         # the water's own overshoot (2026-12-23): fine
+    w.run(20 * 60)
+    assert _problem(w) is None
+    level["v"] = lv - 12
+    w.run(12 * 60)
     assert _problem(w) == "drift"
 
 
