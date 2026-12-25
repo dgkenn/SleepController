@@ -543,6 +543,7 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "controller": _controller_block(repo),
         "wake_light": _wake_light_block(repo),
         "control": _control_block(repo),
+        "replay_gate": _replay_gate_block(_resolve_run_dir(run_dir)),
         "hds": _hds_block(run_dir),
         "phone_alarm": _phone_alarm_block(repo),
         "app_crashes": _app_crashes_block(repo),
@@ -588,6 +589,22 @@ def _resolve_run_dir(run_dir: str | None) -> str | None:
     except Exception:
         db = os.environ.get("SLEEPCTL_DB", "")
         return os.path.join(os.path.dirname(db) if db else os.getcwd(), ".run")
+
+
+def _replay_gate_block(run_dir: str | None) -> dict | None:
+    """The last update's replay gate (sleepctl/eval/update_gate.py): verdict, counts and rule
+    names only, copied field by field; never a temperature or a time."""
+    try:
+        # utf-8-sig: PowerShell 5.1 may write the file with a byte-order mark
+        with open(os.path.join(run_dir or "", "replay-gate.result"), encoding="utf-8-sig") as fh:
+            st = json.load(fh)
+        return {"verdict": st["verdict"] if st.get("verdict") in ("PASS", "WARN", "FAIL") else None,
+                "rules": [r for r in st.get("rules") or []
+                          if isinstance(r, str) and re.fullmatch(r"[a-z_]{1,40}", r)],
+                "counts": {str(k): v for k, v in (st.get("counts") or {}).items()
+                           if type(v) is int}}
+    except Exception:
+        return None
 
 
 def _dreamt_block(run_dir: str | None) -> dict | None:
