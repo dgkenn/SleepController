@@ -478,6 +478,10 @@ _MIGRATIONS = [
     ("steer_events", "applied", "INTEGER DEFAULT 1"),
     ("steer_events", "succeeded", "INTEGER"),
     ("steer_events", "dose_f", "REAL"),   # a pre-empt's warm dose (°F), learning.prevention
+    # which way the pre-empt moved ('warm' | 'cool'; NULL = warm), and whether the episode was
+    # open to being withheld (0 on a night another experiment had: left out of the verdict)
+    ("steer_events", "direction", "TEXT"),
+    ("steer_events", "randomised", "INTEGER DEFAULT 1"),
     ("thermal_calibration", "warmback_levels_per_min", "REAL"),
     ("thermal_calibration", "warmback_lag_min", "REAL"),
     ("events", "data", "TEXT"),

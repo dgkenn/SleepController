@@ -11,15 +11,19 @@ and keep.
 Per night (noon-to-noon, 19:00-10:00 only), every minute of a **Manual** setting while a
 session runs counts as a vote for that temperature, and every adopted **hand on the Pod/app**
 (``user_override_adopted``, never a side switched off) counts as 30 minutes at the level they
-set. Each night is summarised by its time-weighted median overall and per phase (early before
-01:00, middle 01:00-04:30, late after 04:30), stored in ``settings_kv`` (``comfort_revealed``,
-private) so the 7-day ``state_history`` window is not the memory.
+set. Asleep in Auto on a temperature you left alone counts at :data:`ACCEPTED_WEIGHT`, but only
+in the night's final untouched stretch: after the last hand change and the hour it was held
+(those minutes are already the choice). Auto's temperature that was later turned down or up is
+not a preference, and neither is bedtime (induction) warmth. Each night is summarised by its
+time-weighted median overall and per phase (early before 01:00, middle 01:00-04:30, late after
+04:30), stored in ``settings_kv`` (``comfort_revealed``, private) so the 7-day
+``state_history`` window is not the memory.
 
-Across nights the summaries are combined with recency weights (half-life ``HALF_LIFE_NIGHTS``)
-so last month's season fades. The result is **asymmetric** on purpose: when you have chosen
-warmer than the controller's neutral, the bed moves to your choice at once (being cold all
-night is the failure being fixed); when you have chosen cooler, it moves only part of the way
-per night of evidence.
+The temperature in use follows the nights **in order and symmetrically**: each night moves it
+towards that night's choice, warmer or cooler alike, by at most
+:data:`MAX_MOVE_PER_NIGHT_F` (one rescue choice is not a preference, in either direction); a
+night with only accepted minutes moves it at :data:`ACCEPTED_WEIGHT` of that. It is recomputed
+from the stored nights every time, so running it again the same night never compounds.
 """
 
 from __future__ import annotations
@@ -42,11 +46,13 @@ ACCEPTED_WEIGHT = 0.3
 ASLEEP_STATES = ("maintenance", "wake_window", "wake_recovery")
 #: Taps this close together are one choice (the last one).
 BURST_S = 120.0
-#: The learned temperature rises at most this much above the earlier nights' in one night.
+#: The learned temperature moves at most this much per night, warmer or cooler.
 #: 2026-12-06 the user, frozen by two hours at max cold, set 92 F and kept it: a rescue, which
 #: says "that was too cold", not "92 F is right". Learned at once, it moved the neutral from
-#: 81 F to 92 F (band 90-95 F) for the next night. Warmer still wins quickly, over nights.
-MAX_RISE_PER_NIGHT_F = 4.0
+#: 81 F to 92 F (band 90-95 F) for the next night. The same holds for one rescue towards cold.
+MAX_MOVE_PER_NIGHT_F = 4.0
+#: A hand change's own hour (config ``user_override_hold_min``): already counted as the choice.
+HOLD_MIN = 60.0
 
 
 def _phase(t: datetime) -> str:
@@ -102,10 +108,22 @@ def _kv_set(conn, value) -> None:
         pass
 
 
-def _samples(conn, since: datetime) -> Dict[str, Dict[str, List[Tuple[float, float]]]]:
-    """{night: {phase: [(°F, minutes)]}} from state_history + adopted overrides."""
+def _samples(conn, since: datetime, chosen: Optional[set] = None) -> Dict[str, Dict[str, List[Tuple[float, float]]]]:
+    """{night: {phase: [(°F, minutes)]}} from state_history + adopted overrides. Nights with a
+    Manual setting or a hand change are added to ``chosen``."""
     from sleepctl.controller.calibration import level_to_fahrenheit
     out: Dict[str, Dict[str, List[Tuple[float, float]]]] = {}
+    chosen = set() if chosen is None else chosen
+    auto: List[Tuple[datetime, float, float]] = []    # accepted minutes, filtered at the end
+    touched: Dict[str, datetime] = {}                 # night -> when the last change was over
+
+    def hand(t: datetime, hold_min: float) -> None:
+        if not _in_night(t):
+            return
+        night, over = _night_of(t), t + timedelta(minutes=hold_min)
+        chosen.add(night)
+        if night not in touched or over > touched[night]:
+            touched[night] = over
 
     def add(t: datetime, f: float, minutes: float) -> None:
         if not _in_night(t) or not (MIN_F <= f <= MAX_F):
@@ -142,16 +160,17 @@ def _samples(conn, since: datetime) -> Dict[str, Dict[str, List[Tuple[float, flo
                 continue
             if math.isfinite(f):
                 add(t, f, gap)
+                hand(t, 0.0)
         elif str(mode or "") == "auto" and st in ASLEEP_STATES:
             # Asleep on a temperature you did not change is evidence too, if weaker than a
-            # choice: 2026-12-04 the bed sat at 81 F for 7.5 h after a 99 F bedtime blast and
+            # choice (kept only if no later hand change that night): 2026-12-04 the bed sat at 81 F for 7.5 h after a 99 F bedtime blast and
             # nobody touched it.
             try:
                 f = float(target_f_of(e))
             except (TypeError, ValueError):
                 continue
             if math.isfinite(f):
-                add(t, f, gap * ACCEPTED_WEIGHT)
+                auto.append((t, f, gap * ACCEPTED_WEIGHT))
     try:
         evs = conn.execute("SELECT ts, data FROM events WHERE code = 'user_override_adopted' "
                            "AND ts >= ?", (since.isoformat(),)).fetchall()
@@ -172,6 +191,11 @@ def _samples(conn, since: datetime) -> Dict[str, Dict[str, List[Tuple[float, flo
         except Exception:
             continue
     taps.sort()
+    for t, _ in taps:
+        hand(t, HOLD_MIN)
+    for t, f, minutes in auto:
+        if t >= touched.get(_night_of(t), t):
+            add(t, f, minutes)
     for i, (t, lvl) in enumerate(taps):
         if i + 1 < len(taps) and (taps[i + 1][0] - t).total_seconds() <= BURST_S:
             continue                                   # superseded within the burst
@@ -196,12 +220,18 @@ def update(conn, now: Optional[datetime] = None) -> Dict[str, dict]:
     # choice as last night's. (Skipping "tonight" while the clock read 00:00-10:00 threw away the
     # night just slept whenever the box restarted before 10:00 -- 2026-12-04 it learned from
     # 12-01 and missed 12-03's 76.5 F.)
-    for night, phases in _samples(conn, now - timedelta(days=7)).items():
+    since = now - timedelta(days=7)
+    chosen: set = set()
+    for night, phases in _samples(conn, since, chosen).items():
+        # A night cut in half by the window keeps the summary made while it was whole.
+        if night in nights and datetime.fromisoformat(night).replace(hour=19) < since:
+            continue
         all_pairs = [p for ps in phases.values() for p in ps]
         minutes = sum(w for _, w in all_pairs)
         if minutes < MIN_NIGHT_MINUTES:
             continue
-        rec = {"all": weighted_median(all_pairs), "minutes": round(minutes, 1)}
+        rec = {"all": weighted_median(all_pairs), "minutes": round(minutes, 1),
+               "chosen": night in chosen}
         for ph in ("early", "middle", "late"):
             ps = phases.get(ph) or []
             rec[ph] = weighted_median(ps) if sum(w for _, w in ps) >= MIN_NIGHT_MINUTES else None
@@ -209,6 +239,17 @@ def update(conn, now: Optional[datetime] = None) -> Dict[str, dict]:
     nights = dict(sorted(nights.items())[-KEEP_NIGHTS:])
     _kv_set(conn, nights)
     return nights
+
+
+def _weighted(nights: Dict[str, dict], latest: datetime) -> list:
+    """``[(record, recency weight)]`` of the nights that have a temperature."""
+    out = []
+    for night, rec in nights.items():
+        age = (latest - datetime.fromisoformat(night)).days
+        w = 0.5 ** (age / HALF_LIFE_NIGHTS) * min(1.0, float(rec.get("minutes", 0)) / 120.0)
+        if rec.get("all") is not None and w > 0:
+            out.append((rec, w))
+    return out
 
 
 def revealed(conn, now: Optional[datetime] = None) -> Optional[dict]:
@@ -227,46 +268,39 @@ def revealed(conn, now: Optional[datetime] = None) -> Optional[dict]:
     if not nights:
         return None
     latest = max(datetime.fromisoformat(n) for n in nights)
-    allp: List[Tuple[float, float]] = []
-    per: Dict[str, List[Tuple[float, float]]] = {"early": [], "middle": [], "late": []}
-    n_eff = 0.0
-    for night, rec in nights.items():
-        age = (latest - datetime.fromisoformat(night)).days
-        w = 0.5 ** (age / HALF_LIFE_NIGHTS) * min(1.0, float(rec.get("minutes", 0)) / 120.0)
-        if rec.get("all") is None or w <= 0:
-            continue
-        allp.append((float(rec["all"]), w))
-        n_eff += w
-        for ph in per:
-            if rec.get(ph) is not None:
-                per[ph].append((float(rec[ph]), w))
+    per = ("early", "middle", "late")
+    allp = [(float(r["all"]), w) for r, w in _weighted(nights, latest)]
+    n_eff = sum(w for _, w in allp)
     neutral = weighted_median(allp)
     if neutral is None:
         return None
+    # What the bed uses, night by night: towards each night's value by at most the cap.
+    used = prev = None
+    for night in sorted(nights):
+        rec = nights[night]
+        if rec.get("all") is None:
+            continue
+        prev = used
+        x = float(rec["all"])
+        if used is None:
+            used = x
+            continue
+        step = x - used
+        if not rec.get("chosen", True):
+            step *= ACCEPTED_WEIGHT
+        used += max(-MAX_MOVE_PER_NIGHT_F, min(MAX_MOVE_PER_NIGHT_F, step))
+    # Phase warmth: how each night's phase differed from that night's own temperature, so an
+    # older, warmer season does not come back as "late warmth" on a cooler neutral.
     phase_f = {}
-    for ph, pairs in per.items():
-        m = weighted_median(pairs)
+    for ph in per:
+        m = weighted_median([(float(r[ph]) - float(r["all"]), w) for r, w in
+                             _weighted(nights, latest) if r.get(ph) is not None])
         if m is not None:
-            phase_f[ph] = round(m, 2)
+            phase_f[ph] = round(used + m, 2)
     latest_rec = nights.get(latest.date().isoformat()) or {}
-    # The same, without the latest night: the reference a single night may rise above by at
-    # most MAX_RISE_PER_NIGHT_F (blend).
-    prev = [(float(rec["all"]), 0.5 ** ((latest - datetime.fromisoformat(n)).days
-                                         / HALF_LIFE_NIGHTS)
-             * min(1.0, float(rec.get("minutes", 0)) / 120.0))
-            for n, rec in nights.items()
-            if n != latest.date().isoformat() and rec.get("all") is not None]
-    prev_neutral = weighted_median([p for p in prev if p[1] > 0])
-    # ...and what the bed actually USED before the latest night: there, too, the most recent
-    # warmer night won (blend). The rise is measured from that, not from an older median
-    # (which put 2026-12-06 at 80.5 F, below the 81 F the user had slept on).
-    earlier = sorted(n for n, rec in nights.items()
-                     if n != latest.date().isoformat() and rec.get("all") is not None)
-    if prev_neutral is not None and earlier:
-        prev_neutral = max(prev_neutral, float(nights[earlier[-1]]["all"]))
-    return {"neutral_f": round(neutral, 2), "phase_f": phase_f,
-            "prev_neutral_f": round(prev_neutral, 2) if prev_neutral is not None else None,
-            "phase_extra_f": phase_extra(phase_f, neutral), "n_eff": round(n_eff, 2),
+    return {"neutral_f": round(neutral, 2), "phase_f": phase_f, "used_f": round(used, 2),
+            "prev_neutral_f": round(prev, 2) if prev is not None else None,
+            "phase_extra_f": phase_extra(phase_f, used), "n_eff": round(n_eff, 2),
             "nights": len(allp), "latest_night": latest.date().isoformat(),
             "latest_f": latest_rec.get("all")}
 
@@ -285,29 +319,20 @@ def phase_extra(phase_f: dict, neutral_f: float) -> Dict[str, float]:
 
 
 def blend(model_neutral_f: float, rev: Optional[dict]) -> Tuple[float, str]:
-    """Tonight's neutral from the model's and your revealed one (asymmetric, see module)."""
+    """Tonight's neutral from your choices (the same both ways, see module); the model's only
+    when there are none."""
     if not rev:
         return model_neutral_f, "no recent choices to learn from"
-    r = float(rev["neutral_f"])
-    # The most recent night you chose WARMER wins at once, even over older cooler nights:
-    # being cold is the failure; cooler evidence only ever pulls down gradually.
-    latest = rev.get("latest_f")
-    if latest is not None and float(latest) > r:
-        r = float(latest)
-    prev = rev.get("prev_neutral_f")
-    capped = ""
-    if prev is not None and r > float(prev) + MAX_RISE_PER_NIGHT_F:
-        r = round(float(prev) + MAX_RISE_PER_NIGHT_F, 2)
-        capped = f" (rising at most {MAX_RISE_PER_NIGHT_F:.0f} F a night from {float(prev):.1f} F)"
-    if r >= model_neutral_f:
-        if capped:
-            return r, f"you chose warmer last night; moving up to {r:.1f} F{capped}"
-        return r, (f"you have been choosing {r:.1f} F, warmer than the {model_neutral_f:.1f} F "
-                   f"it assumed: using yours")
-    w = min(0.8, float(rev.get("n_eff", 0.0)) / (float(rev.get("n_eff", 0.0)) + 2.0))
-    out = model_neutral_f + w * (r - model_neutral_f)
-    return round(out, 2), (f"you have been choosing {r:.1f} F, cooler than {model_neutral_f:.1f} F:"
-                           f" moving {w * 100:.0f}% of the way")
+    r = float(rev.get("used_f", rev["neutral_f"]))
+    prev, latest = rev.get("prev_neutral_f"), rev.get("latest_f")
+    way = "warmer" if r >= model_neutral_f else "cooler"
+    if (prev is not None and latest is not None
+            and abs(float(latest) - float(prev)) > MAX_MOVE_PER_NIGHT_F):
+        return r, (f"you chose {'warmer' if latest > prev else 'cooler'} last night; moving to "
+                   f"{r:.1f} F (at most {MAX_MOVE_PER_NIGHT_F:.0f} F a night from "
+                   f"{float(prev):.1f} F)")
+    return r, (f"you have been choosing {r:.1f} F, {way} than the {model_neutral_f:.1f} F "
+               f"it assumed: using yours")
 
 
 __all__ = ["blend", "revealed", "update", "weighted_median"]

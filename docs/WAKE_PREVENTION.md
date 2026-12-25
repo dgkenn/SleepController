@@ -47,3 +47,12 @@ warming pre-empt arrive.
 - A skin thermistor for a few nights, to replace the assumed 12 min skin lag with a measured one.
 - Beat-to-beat intervals (the Polar strap) rather than once-a-minute heart rate: the published lead is under a minute.
 - Patience: about 15 episodes per arm before a verdict.
+
+## A sleeper running hot is not warmed
+
+If the latest change by hand tonight was cooler, or (with none yet tonight) 2 of the last 5
+nights had a cooler one (`learning/hand_changes.py`), a pre-empt episode **cools** by its dose,
+once, from where the bed was when it started. The direction is stored with the episode
+(`steer_events.direction`); warm and cool episodes have separate verdicts and only warm ones
+teach the dose. Withholding and dose sampling each happen only on their own experiment night;
+episodes from other nights are stored (`randomised = 0`) and left out of the verdict.

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 
+from sleepctl.controller.calibration import fahrenheit_to_level
 from sleepctl.learning import comfort_revealed as cr
 
 
@@ -49,12 +50,13 @@ def test_last_nights_choices_become_the_neutral_and_late_warmth():
     assert n == 76.5 and "warmer" in why                              # taken at once
 
 
-def test_cooler_choices_move_only_part_of_the_way():
+def test_cooler_choices_are_taken_as_fast_as_warmer_ones():
     c = _db()
     _manual(c, datetime(2026, 12, 3, 23), datetime(2026, 12, 4, 6), 66.0)
     rev = cr.revealed(c, NOW)
     n, _ = cr.blend(70.0, rev)
-    assert 66.0 < n < 70.0
+    # changed 2026-12: cooler used to move only part of the way from the model's neutral
+    assert n == 66.0
 
 
 def test_daytime_idle_tonight_and_a_side_switched_off_do_not_count():
@@ -92,14 +94,15 @@ def test_a_hand_on_the_pod_counts_and_old_nights_fade():
     rev = cr.revealed(c, NOW)
     assert rev["nights"] == 6
     assert rev["neutral_f"] == 70.0          # the week's weighted median...
-    # ...but last night's warmer choice wins fast: up to MAX_RISE_PER_NIGHT_F at once
-    assert cr.blend(70.0, rev)[0] == 70.0 + cr.MAX_RISE_PER_NIGHT_F
-    # and the night after a COOLER choice, it comes down only part of the way
+    # ...but last night's warmer choice wins fast: up to MAX_MOVE_PER_NIGHT_F at once
+    assert cr.blend(70.0, rev)[0] == 70.0 + cr.MAX_MOVE_PER_NIGHT_F
+    # and the night after a COOLER choice, it comes down the same way it went up
     c.execute("DELETE FROM state_history")
     _manual(c, datetime(2026, 12, 4, 23), datetime(2026, 12, 5, 6), 72.0)
     rev2 = cr.revealed(c, datetime(2026, 12, 5, 11))
     n2, _ = cr.blend(76.5, rev2)
-    assert 72.0 < n2 < 76.5
+    # changed 2026-12: symmetric with the rise (was part of the way from 76.5)
+    assert n2 == 72.0
 
 
 def test_weighted_median():
@@ -149,9 +152,10 @@ def test_a_rescue_after_a_freeze_raises_the_neutral_at_most_4f_a_night():
     _manual(c, datetime(2026, 12, 4, 23, 0), datetime(2026, 12, 5, 9, 30), 81.0)
     _manual(c, datetime(2026, 12, 6, 5, 47), datetime(2026, 12, 6, 10, 0), 92.0)
     rev = cr.revealed(c, datetime(2026, 12, 6, 21, 0))
-    assert rev["latest_f"] == 92.0 and rev["prev_neutral_f"] == 81.0
+    # changed 2026-12: the cap applies to every night's step, so 76.5 -> 81 moved to 80.5
+    assert rev["latest_f"] == 92.0 and rev["prev_neutral_f"] == 80.5
     n, why = cr.blend(70.0, rev)
-    assert n == 85.0 and "at most 4" in why
+    assert n == 84.5 and "at most 4" in why
     # the next night at 92 F again moves it on, from the (now warmer) earlier nights
     _manual(c, datetime(2026, 12, 7, 1, 0), datetime(2026, 12, 7, 9, 0), 92.0)
     n2, _ = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 7, 21, 0)))
@@ -163,3 +167,89 @@ def test_the_first_night_of_evidence_is_not_capped():
     _manual(c, datetime(2026, 12, 6, 1, 0), datetime(2026, 12, 6, 9, 0), 86.0)
     n, _ = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 6, 21, 0)))
     assert n == 86.0
+
+
+# --- learning both ways, and Auto's own temperature (2026-12-23) --------------------------------
+
+
+def _auto(c, start, end, f, state="maintenance"):
+    lvl = fahrenheit_to_level(f)
+    t = start
+    while t < end:
+        c.execute("INSERT INTO state_history (ts, state, mode, extra) VALUES (?,?,?,?)",
+                  (t.isoformat(), state, "auto",
+                   json.dumps({"device_target_level": lvl, "power_on": True})))
+        t += timedelta(minutes=1)
+    c.commit()
+
+
+def _hand(c, at, f, warmer):
+    c.execute("INSERT INTO events (ts, code, data) VALUES (?, 'user_override_adopted', ?)",
+              (at.isoformat(), json.dumps({"observed_level": fahrenheit_to_level(f),
+                                           "warmer": warmer})))
+    c.commit()
+
+
+def _seed(c, values, last=datetime(2026, 12, 22)):
+    """Stored summaries of earlier nights, the newest on ``last - 1``."""
+    nights = {(last - timedelta(days=len(values) - i)).date().isoformat():
+              {"all": v, "minutes": 150.0, "chosen": True} for i, v in enumerate(values)}
+    cr._kv_set(c, nights)
+
+
+def _night_of_12_23(c):
+    """Bed warmed to +30 (90.3 F) at bedtime; 77 F at 21:38, 72.4 F at 22:18, 68 F at 22:31;
+    then the night ceiling 76.25 F held, untouched, until 07:09."""
+    _auto(c, datetime(2026, 12, 23, 20, 39), datetime(2026, 12, 23, 21, 7), 90.3, "induction")
+    _auto(c, datetime(2026, 12, 23, 21, 7), datetime(2026, 12, 23, 21, 38), 84.0)
+    _hand(c, datetime(2026, 12, 23, 21, 38), 77.0, False)
+    _auto(c, datetime(2026, 12, 23, 21, 38), datetime(2026, 12, 23, 22, 18), 77.0)
+    _hand(c, datetime(2026, 12, 23, 22, 18), 72.4, False)
+    _hand(c, datetime(2026, 12, 23, 22, 31), 68.0, False)
+    _auto(c, datetime(2026, 12, 23, 22, 31), datetime(2026, 12, 23, 23, 31), 68.0)
+    _auto(c, datetime(2026, 12, 23, 23, 31), datetime(2026, 12, 24, 7, 9), 76.25)
+
+
+def test_replay_a_night_turned_down_is_learned_at_once_within_the_cap():
+    c = _db()
+    _seed(c, [82.0, 82.0, 82.0], last=datetime(2026, 12, 23))
+    _night_of_12_23(c)
+    now = datetime(2026, 12, 24, 12, 30)
+    rev = cr.revealed(c, now)
+    night = cr._kv_get(c, {})["2026-12-23"]
+    assert abs(night["all"] - 76.25) < 0.3           # not the 84-90 F that was turned down
+    n, why = cr.blend(70.0, rev)
+    assert n == 82.0 - cr.MAX_MOVE_PER_NIGHT_F == 78.0 and "cooler" in why
+    assert rev["phase_extra_f"]["late"] == 0.0       # older warm nights add no late warmth
+    # run again: the cap is per night, not per run
+    assert cr.blend(70.0, cr.revealed(c, now + timedelta(hours=3)))[0] == 78.0
+
+
+def test_auto_minutes_before_a_later_change_and_under_the_hold_do_not_count():
+    c = _db()
+    _auto(c, datetime(2026, 12, 23, 22, 0), datetime(2026, 12, 24, 1, 0), 84.0)
+    _hand(c, datetime(2026, 12, 24, 1, 0), 75.0, False)
+    _auto(c, datetime(2026, 12, 24, 1, 0), datetime(2026, 12, 24, 2, 0), 75.0)     # the hold
+    s = cr._samples(c, datetime(2026, 12, 20))
+    votes = [v for ph in s["2026-12-23"].values() for v in ph]
+    assert [round(f) for f, _ in votes] == [75] and votes[0][1] == cr.OVERRIDE_MINUTES
+
+
+def test_a_cold_sleeper_warming_the_bed_moves_as_fast_the_other_way():
+    c = _db()
+    _seed(c, [70.0, 70.0, 70.0], last=datetime(2026, 12, 23))
+    _auto(c, datetime(2026, 12, 23, 21, 7), datetime(2026, 12, 23, 21, 38), 68.0)
+    _hand(c, datetime(2026, 12, 23, 21, 38), 75.0, True)
+    _hand(c, datetime(2026, 12, 23, 22, 18), 80.0, True)
+    _hand(c, datetime(2026, 12, 23, 22, 31), 84.0, True)
+    _auto(c, datetime(2026, 12, 23, 23, 31), datetime(2026, 12, 24, 7, 9), 75.75)
+    n, why = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 24, 12, 30)))
+    assert n == 74.0 and "warmer" in why
+
+
+def test_one_rescue_towards_cold_moves_at_most_4f():
+    c = _db()
+    _seed(c, [81.0, 81.0], last=datetime(2026, 12, 6))
+    _manual(c, datetime(2026, 12, 6, 23, 0), datetime(2026, 12, 7, 8, 0), 60.0)
+    n, _ = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 7, 12, 30)))
+    assert n == 77.0

@@ -132,3 +132,27 @@ the logged nudge with the night summary's measured `sleep_onset_latency_min`.
 - Sibling n-of-1 instrument (separate from the nightly setpoint learner above, disabled by default):
   `docs/THERMAL_DOSE_RESPONSE.md` (`sleepctl/ml/thermal_trial.py`) — a randomized, block-balanced
   trial of the maintenance-temperature offset itself, rather than a learned adjustment to it.
+
+## Learning both ways, and one experiment at a time (2026-12)
+
+**Your temperature** (`learning/comfort_revealed.py`) follows your nights in order, the same way
+warmer or cooler: each night moves it towards what you chose that night, by at most 4 °F (one
+rescue setting is not a preference). Running it again the same night changes nothing. What
+counts: your Manual settings, your changes on the Pod or in the app (30 min each), and, weakly,
+the temperature Auto held after your last change of the night had run its hour. Temperatures you
+turned away from, and warmth while you were falling asleep, do not count. A night with only
+untouched Auto minutes moves it at 0.3 of the step. Late-night warmth is each night's late
+phase compared with that same night, so an older, warmer season does not come back.
+
+**At bedtime** Auto does not go more than `induction_max_over_neutral_f` (2 °F) above your
+temperature, including the bedtime curve's sleep dial, the warm start, the room bias and the
+thermal strategy's offsets. After a cooler change tonight or on the last 3 nights it does not go
+above it at all, and tonight's ceiling also holds while you are still falling asleep. A warmer
+change by your hand wins.
+
+**One experiment a night** (`learning/night_arbiter.py`): one you started yourself; else your
+temperature (bedtime, then the overnight curve); else one of the others in turn (sham control,
+pre-empt withholding, pre-empt dose, deepening, wake ramp, the standing programme). The rest run
+at their default and the choice is logged and kept in `settings_kv` (`night_experiment`).
+While the bedtime curve is on there is no bedtime experiment, and while Autopilot still has
+something to try, the others seldom get a night.
