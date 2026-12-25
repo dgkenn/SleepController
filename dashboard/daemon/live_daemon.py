@@ -1402,8 +1402,12 @@ class LiveDashboardDaemon(AppHoldMixin):
     #: often than this (a cloud read and write each time).
     PARK_MOVED = 3
     PARK_EVERY_S = 300.0
-    #: A value we replaced on the Pod may still be applied by it for this long.
-    PARK_OLD_S = 600.0
+    #: A value we replaced on the Pod may still be applied by it for this long. Kept short: a
+    #: person setting that same temperature in the Eight Sleep app looks exactly like it.
+    PARK_OLD_S = 180.0
+    #: ...and once we have put ours back over it, the same value coming again after this long is
+    #: a person, whose temperature wins.
+    PARK_AGAIN_S = 90.0
     PARK_TIMEOUT_S = 10.0
     _GUARD_KV_KEY = "pod_guard"
 
@@ -2075,6 +2079,10 @@ class LiveDashboardDaemon(AppHoldMixin):
                         "own_parked": own_parked})
             self._guard_reassert_log = log[-200:]
             if own_parked:
+                back = getattr(self, "_parked_put_back", None)
+                if back is None or abs(observed - back[0]) > 2 or (
+                        now - back[1]).total_seconds() > self.PARK_OLD_S:
+                    self._parked_put_back = (observed, now)
                 self._log(f"pod guard: the Pod applied the level we had parked on it earlier "
                           f"({observed}); ours is now {int(cmd)} -- putting ours back and "
                           f"updating the parked level")
@@ -2142,6 +2150,10 @@ class LiveDashboardDaemon(AppHoldMixin):
         now = datetime.now()
         ours = [v for v, at in getattr(self, "_old_parked", [])
                 if (now - at).total_seconds() <= self.PARK_OLD_S]
+        back = getattr(self, "_parked_put_back", None)       # (level, when)
+        if (back is not None and abs(int(level) - int(back[0])) <= 2
+                and (now - back[1]).total_seconds() > self.PARK_AGAIN_S):
+            ours = []
         if getattr(self, "_parked_level", None) is not None:
             ours.append(self._parked_level)
         return any(abs(int(level) - int(v)) <= 2 for v in ours)

@@ -96,3 +96,54 @@ def test_our_own_parked_value_is_named_and_put_back_at_once(monkeypatch):
     clock.on(60)
     _run(d._guard_pod(bed.frame(), clock.t))
     assert d._user_override is None and bed.writes[-1] == 12
+
+
+def _ended_hold(monkeypatch):
+    """Parked at -58 for a held temperature; the hold ended, ours is -20 and so is the parked one."""
+    d, bed, clock, parked, store, logs = _world(monkeypatch, level=-58)
+    _move(d, clock, -20)
+    bed.target = -20
+    clock.on(3600)
+    _run(d._keep_phase_levels_current())
+    assert store["v"] == -20
+    d._last_command_at = clock.t                # ours just renewed: the hourly renewal stays out of it
+    d.client.device_status = lambda: {"online": True, "side": "right", "side_on": True,
+                                      "device_target_level": bed.target,
+                                      "external_schedule": {"activity": "schedule",
+                                                            "target_level": bed.target}}
+    return d, bed, clock
+
+
+def test_a_person_setting_a_level_we_had_parked_wins(monkeypatch):
+    """The user, hot again, sets -58 in the Eight Sleep app. Right after we replaced it, it may
+    be the Pod's own echo and is put back once; coming again, it is a person."""
+    d, bed, clock = _ended_hold(monkeypatch)
+    d._our_levels = []                          # not one we wrote in the last two hours
+    clock.on(60)
+    bed.target = -58
+    _run(d._guard_pod(bed.frame(), clock.t))
+    assert bed.writes[-1] == -20 and d._user_override is None
+    clock.on(100)
+    bed.target = -58
+    _run(d._guard_pod(bed.frame(), clock.t))
+    assert d._user_override is not None and d._user_override["level"] == -58
+
+
+def test_minutes_after_we_replaced_it_the_first_look_is_already_theirs(monkeypatch):
+    d, bed, clock = _ended_hold(monkeypatch)
+    d._our_levels = []
+    clock.on(400)
+    bed.target = -58
+    writes = len(bed.writes)
+    _run(d._guard_pod(bed.frame(), clock.t))
+    assert d._user_override is not None and d._user_override["level"] == -58
+    assert -20 not in bed.writes[writes:]
+
+
+def test_a_level_we_wrote_lately_is_not_undone_either(monkeypatch):
+    d, bed, clock = _ended_hold(monkeypatch)    # -58 is still among our recent levels
+    clock.on(400)
+    bed.target = -58
+    writes = len(bed.writes)
+    _run(d._guard_pod(bed.frame(), clock.t))
+    assert -20 not in bed.writes[writes:]
