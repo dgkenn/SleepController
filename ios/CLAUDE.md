@@ -131,7 +131,8 @@ for anything added to Bed (`App/Views/BedView.swift`):
   them (`APIError.endpointMissing`) and the hero falls back to the day's own card
   (`Hero.fallback`). Where a button leads is `InsightRouter` (pure, tested): add targets there.
 - **Night mode** (`NightHomeView`): pure black, no bars, targets of 88 pt or more, "I'm awake"
-  behind its confirmation. It returns by itself (`NightMode`); keep it free of new chrome.
+  behind its confirmation; "I was awake" (one tap, the night goes on) sits beside "Can't
+  sleep?". It returns by itself (`NightMode`); keep it free of new chrome.
 
 ## Showing a number (every tab)
 
@@ -186,6 +187,7 @@ ios/
     CheckinPlan.swift         the ten-second check-ins (pure, tested): QuietHours, when the morning / evening notification goes (CheckinPlan), each question's buttons (CheckinQuestion) and what a pressed button means (CheckinAction)
     NotificationPrefs.swift   the notification centre: the box's settings + catalog (GET/PUT /notifications/prefs), the phone's own notifications and their switches (LocalNotify), the cap's ledger (NudgeLedger) and rules (NotifyRules), all tested
     Coverage.swift            Your data: GET /coverage models, DataSource rows, CoverageMath (meter, "Finish setup (n left)", what arrived from a source), tested
+    BedReport.swift           GET /bed/report (decoded field by field, 404 = hidden), the words for each asked temperature, /status `bed_surface` ("surface 85°F, 50 min ago"), the night's "I was awake" button (POST /night/awake)
     PlainWords.swift          the one sentence a card leads with (movement, caffeine, body clock, last meal); the shared words (Colder / Hotter), tested
     MetricGrammar.swift       the ONE grammar every number is shown in (pure, tested): MetricDisplay from plain values (value + unit, your range, tone only outside it, trend arrow + words, "not enough data"), SparkLayout, your usual ranges by measure key
     NightTimeline.swift       a night on one time axis (pure, tested): GET /datacenter/night-timeline, each 1-minute series thinned to <= 600 chart points (runs break at gaps), stage segments, markers, "every value at this minute" readout, hour ticks; the same from /nights/{date}/samples for an older box
@@ -217,6 +219,7 @@ ios/
     Views/TempControl.swift   the one temperature control: dial number, ThermalBar, big Colder / Hotter (.rapidTap), the tap's state line, "Bed now … → heading to …", who is in control, power chip; nothing in it changes height
     Views/InsightFeedView.swift  the insight feed on Bed (top 3): row with "Why?", action button, ✕ menu (tomorrow / a week / for good), row-sized placeholders
     Views/BedCards.swift      OfflineCard (direct Eight Sleep control), SnoozeCard (the alarm takes the top), MorningLightRow, SessionCard (Going to sleep / I'm awake / End), NightstandLine, MiniStat
+    Views/BedReportView.swift Bed > More > Last night's bed: alerts, then each temperature asked for (who, target, reached, held, what ended it, slow / missed)
     Views/BedControlSheet.swift  Control sheet (was the Tonight tab): Auto / Manual / View, Manual temperature, power, each with its state line
     Views/BedParts.swift      SendStateLine ("Sending…" → "Sent" → "Bed applied ✓" / Retry), BedRow, RowGroup, DetailScreen
     Views/NightViews.swift    NightHomeView (true night mode: black, no bars, 132 pt Colder / Hotter, optional red light, "I'm awake" confirmed), CantSleepView, BreatheView
@@ -298,6 +301,7 @@ ios/
     QuickLogTests.swift       what a tap logs, the Undo window, today's totals, the evening's drinks, the box's replies
     CheckinPlanTests.swift    quiet hours, when the morning / evening check-in goes, every button's identifier round trip, answers on the box's scales
     NotificationPrefsTests.swift  the box's settings JSON, the phone's switches and defaults, quiet hours + cap on the phone's coaching, the ledger
+    BedReportTests.swift      /bed/report decodes (whole, wrong types), its words and row, the surface line, "I was awake"
     CoverageTests.swift       GET /coverage JSON, the meter and its sentence, what arrived from a source, "Finish setup (n left)", the plain-language sentences
   UITests/                    the UI lane (`[ui]`), against scripts/fake_box.py (the real API + daemon, a simulated Pod)
     Catalog.swift             what every button is for (request, command, screen); keys = accessibility identifiers

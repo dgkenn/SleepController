@@ -156,6 +156,40 @@ def _seed_timeline(repo, d) -> None:
     repo.conn.commit()
 
 
+def _bed_report_standin() -> dict:
+    """GET /bed/report in the shape of the contract: one of each kind of ask, and an alert."""
+    night = (datetime.now().date() - timedelta(days=1)).isoformat()
+
+    def at(minutes_ago: int) -> str:
+        return (datetime.now().astimezone() - timedelta(minutes=minutes_ago)).isoformat(
+            timespec="seconds")
+
+    def ask(ago, by, target, reach, held, drift, ended, status):
+        return {"at": at(ago), "by": by, "target_f": target,
+                "reached_at": None if reach is None else at(ago - reach), "reach_min": reach,
+                "held_min": held, "max_drift_f": drift, "ended_by": ended, "status": status}
+
+    return {"available": True, "night": night,
+            "summary": {"asked": 3, "reached": 2, "missed": 1,
+                        "text": "Bed: 2 of 3 temperatures reached"},
+            "asks": [ask(600, "you", 86.0, 12, 60, 0.4, "time_up", "ok"),
+                     ask(500, "auto", 74.0, 41, 30, 1.2, "you", "slow"),
+                     ask(400, "you", 90.0, None, None, None, "session_end", "missed")],
+            "alerts": [{"at": at(380), "text": "The bed did not reach 90°F (simulated)."}]}
+
+
+async def _json_of(resp):
+    """A passed-through reply's JSON, with the reply to send on in its place."""
+    from fastapi.responses import Response
+    raw = b"".join([chunk async for chunk in resp.body_iterator])
+    headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    return data, Response(content=raw, status_code=resp.status_code, headers=headers)
+
+
 def build_app(dirpath: str):
     _env(dirpath)
     from fastapi import Request
@@ -231,6 +265,22 @@ def build_app(dirpath: str):
                 stand = insight_standin(request.method, path, body)
                 if stand is not None:
                     resp = stand
+            if request.method == "GET" and path == "/bed/report":
+                # a simulated night has no report of its own: the contract's shape stands in
+                if resp.status_code == 404:
+                    resp = JSONResponse(_bed_report_standin())
+                elif resp.status_code == 200:
+                    data, resp = await _json_of(resp)
+                    if not (data or {}).get("available"):
+                        resp = JSONResponse(_bed_report_standin())
+            if request.method == "GET" and path == "/status" and resp.status_code == 200:
+                # nor a measured surface temperature: 50 minutes old, as the real one is late
+                data, resp = await _json_of(resp)
+                if isinstance(data, dict) and not data.get("bed_surface"):
+                    then = datetime.now().astimezone() - timedelta(minutes=50)
+                    data["bed_surface"] = {"f": 85.0, "at": then.isoformat(timespec="seconds"),
+                                           "age_min": 50.0}
+                    resp = JSONResponse(data)
         if path == "/checkin" and request.method == "POST" and 200 <= resp.status_code < 300:
             force["checkin"] = False
         if not request.url.path.startswith("/__test__"):

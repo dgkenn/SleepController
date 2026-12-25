@@ -118,6 +118,10 @@ final class AppModel {
     private var todayAt: Date?
     private var roomAt: Date?
 
+    /// Last night's asked temperatures (GET /bed/report), every 10 min; nil on an older box.
+    var bedReport: BedReport?
+    private var bedReportAt: Date?
+
     // The Bed tab's hero ("the one thing now") and insight feed, from the box. Both are kept
     // for the next launch like `today`, so the screen opens as it was and nothing jumps.
     enum FeedState: Equatable {
@@ -373,10 +377,22 @@ final class AppModel {
             nightsAt = Date()
             if let n = try? await api.nights(limit: 21) { recentNights = n }
         }
+        await refreshBedReport(force: force)
         if roomAt == nil || Date().timeIntervalSince(roomAt!) > 900 {
             roomAt = Date()
             await RoomSensors.shared.sync()
             await WorkRoomAir.shared.sync()
+        }
+    }
+
+    /// A box without the report (404) hides the row; any other failure keeps what showed.
+    func refreshBedReport(force: Bool = false) async {
+        if !force, let at = bedReportAt, Date().timeIntervalSince(at) < 600 { return }
+        bedReportAt = Date()
+        do {
+            bedReport = try await api.bedReport()
+        } catch {
+            if let e = error as? APIError, e.endpointMissing { bedReport = nil }
         }
     }
 
@@ -803,6 +819,11 @@ final class AppModel {
         await run("bedtime", confirm: { (s: BedStatus) -> Bool in s.isSessionRunning }) {
             try await Bedtime.start(sessionRunning: running)
         }
+    }
+
+    /// "I was awake" on the night screen: an awakening for tonight's record; the night goes on.
+    func noteAwake() async {
+        await run("awakeMark") { try await self.api.nightAwake(reason: "unexplained") }
     }
 
     func endSession() async {

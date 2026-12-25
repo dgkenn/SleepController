@@ -62,6 +62,7 @@ struct TempValue: View {
     /// A change is on its way: the number takes the colour of where it is going.
     let moving: Bool
     let canChange: Bool
+    @State private var aboutSurface = false
 
     var body: some View {
         let _ = PerfProbe.render("TempValue")
@@ -77,19 +78,47 @@ struct TempValue: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(height: 68)
-            Text(on ? water : " ")
-                .font(.footnote)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Bed temperature")
+                .accessibilityValue(on ? "dial \(Fmt.dial(level: level))" : "off")
+                .accessibilityAdjustableAction { (dir: AccessibilityAdjustmentDirection) in
+                    guard canChange else { return }
+                    model.tapDial(dir == .increment ? 1 : -1)
+                }
+            // one line, held whether or not there is a surface reading: nothing moves
+            HStack(spacing: 6) {
+                Text(on ? water : " ")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                surfaceButton
+            }
+            .font(.footnote)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Bed temperature")
-        .accessibilityValue(on ? "dial \(Fmt.dial(level: level))" : "off")
-        .accessibilityAdjustableAction { (dir: AccessibilityAdjustmentDirection) in
-            guard canChange else { return }
-            model.tapDial(dir == .increment ? 1 : -1)
+        .alert("Surface temperature", isPresented: $aboutSurface) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(SurfaceLine.info)
+        }
+    }
+
+    /// The measured surface, quieter than the water; a tap says what the difference is.
+    @ViewBuilder private var surfaceButton: some View {
+        if let t = SurfaceLine.text(model.status?.bedSurface, now: model.clock) {
+            Button { aboutSurface = true } label: {
+                HStack(spacing: 3) {
+                    Text(t)
+                    Image(systemName: "info.circle")
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .contentShape(Rectangle().inset(by: -10))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("bed.surface")
         }
     }
 

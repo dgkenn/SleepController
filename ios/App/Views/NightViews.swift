@@ -15,8 +15,8 @@ enum NightInk {
 
 /// The Bed tab while a night is running: true night mode. Pure black, no navigation bar, no
 /// tab bar, no clock; the dial, Colder and Hotter as two very large targets (each tap confirmed
-/// on the line under the number), the alarm, "Can't sleep?", and "I'm awake" behind a
-/// confirmation. "Full app" brings everything back for five minutes; "Red light" takes the blue
+/// on the line under the number), the alarm, "I was awake" (one tap, the night goes on) beside
+/// "Can't sleep?", and "I'm awake" (ends the night) behind a confirmation. "Full app" brings everything back for five minutes; "Red light" takes the blue
 /// out of the buttons. The lock screen's Live Activity and controls stay the first way in
 /// (LiveNight.swift, Widgets): this is what opens when the phone is picked up.
 struct NightHomeView: View {
@@ -32,6 +32,7 @@ struct NightHomeView: View {
         let shown: Double? = model.shownLevel
         let canChange: Bool = model.shownPower && model.shownMode != "view"
         let wake: SendPhase = model.phase("wake")
+        let mark: SendPhase = model.phase("awakeMark")
         VStack(spacing: 14) {
             HStack {
                 Text(Fmt.stateText(s)).font(.footnote).foregroundStyle(NightInk.dim)
@@ -71,12 +72,24 @@ struct NightHomeView: View {
                 .font(.subheadline).monospacedDigit().foregroundStyle(NightInk.dim)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            Button { open(.cantSleep) } label: {
-                Text("Can't sleep?").font(.headline).foregroundStyle(NightInk.text)
-                    .frame(maxWidth: .infinity, minHeight: 56)
-                    .background(NightInk.fill, in: RoundedRectangle(cornerRadius: 16))
+            HStack(spacing: 14) {
+                Button { Task { await model.noteAwake() } } label: {
+                    Text(AwakeMark.label(mark)).font(.headline).foregroundStyle(NightInk.text)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 88)
+                        .background(NightInk.fill, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                .disabled(!AwakeMark.canTap(mark))
+                .accessibilityIdentifier("night.wasAwake")
+                Button { open(.cantSleep) } label: {
+                    Text("Can't sleep?").font(.headline).foregroundStyle(NightInk.text)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 88)
+                        .background(NightInk.fill, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             Button(wake.inFlight ? "Ending the night…" : "I'm awake") { confirmAwake = true }
                 .font(.subheadline).foregroundStyle(NightInk.dim)
                 .frame(maxWidth: .infinity, minHeight: 48)

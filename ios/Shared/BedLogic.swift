@@ -25,7 +25,7 @@ public enum BedTab: String, Sendable, CaseIterable {
 /// What the Bed tab can open: `alarm` and `control` as sheets, the rest as detail screens.
 public enum BedScreen: String, Sendable, CaseIterable, Hashable {
     case alarm, control, checkin, setup, lastNight, windDown, breathe, plan, session, cantSleep
-    case experiments
+    case experiments, bedReport
 
     /// Presented as a sheet over the Bed tab (the others are pushed).
     public var isSheet: Bool { self == .alarm || self == .control }
@@ -153,6 +153,7 @@ public enum InsightRouter {
             case .session: return "moon.zzz.fill"
             case .cantSleep: return "eye"
             case .experiments: return "flask"
+            case .bedReport: return "thermometer.medium"
             }
         }
     }
@@ -651,8 +652,12 @@ public struct MoreRow: Equatable, Sendable, Identifiable {
     public var title: String
     public var value: String
     public var icon: String
+    /// A second line under the title (empty: none).
+    public var sub: String
 
-    public init(id: String, screen: BedScreen, title: String, value: String, icon: String) {
+    public init(id: String, screen: BedScreen, title: String, value: String, icon: String,
+                sub: String = "") {
+        self.sub = sub
         self.id = id
         self.screen = screen
         self.title = title
@@ -683,7 +688,8 @@ public enum BedMore {
     /// at this time of day comes first; rows with nothing behind them are left out.
     public static func rows(phase: DayPhase, sessionRunning: Bool, checkinDue: Bool,
                             lastNightH: Double?, planLabel: String?, setupDone: Int,
-                            setupTotal: Int, setupHidden: Bool) -> [MoreRow] {
+                            setupTotal: Int, setupHidden: Bool,
+                            bedReport: BedReport? = nil) -> [MoreRow] {
         var out: [MoreRow] = []
         if checkinDue {
             out.append(MoreRow(id: "more.checkin", screen: .checkin, title: "Morning check-in",
@@ -704,9 +710,17 @@ public enum BedMore {
             lastNight = MoreRow(id: "home.lastNight", screen: .lastNight, title: "Last night",
                                 value: String(format: "%.1f h", h), icon: "bed.double.fill")
         }
+        // did the bed do what was asked: next to "Last night", once the box has the report
+        var bed: MoreRow?
+        if let r = bedReport {
+            bed = MoreRow(id: "more.bedReport", screen: .bedReport, title: "Last night's bed",
+                          value: BedReportText.flag(r), icon: "thermometer.medium",
+                          sub: BedReportText.line(r))
+        }
+        let past: [MoreRow] = [lastNight, bed].compactMap { (r: MoreRow?) -> MoreRow? in r }
         switch phase {
         case .morning, .day:
-            if let l = lastNight { out.append(l) }
+            out.append(contentsOf: past)
             out.append(plan)
             out.append(session)
             out.append(windDown)
@@ -716,13 +730,13 @@ public enum BedMore {
             out.append(windDown)
             out.append(breathe)
             out.append(plan)
-            if let l = lastNight { out.append(l) }
+            out.append(contentsOf: past)
         case .night:
             out.append(session)
             out.append(MoreRow(id: "more.cantSleep", screen: .cantSleep, title: "Can't sleep?",
                                value: "what helps", icon: "eye"))
             out.append(breathe)
-            if let l = lastNight { out.append(l) }
+            out.append(contentsOf: past)
         }
         if !setupHidden && setupTotal > 0 && setupDone < setupTotal {
             out.append(MoreRow(id: "more.setup", screen: .setup, title: "Finish setting up",

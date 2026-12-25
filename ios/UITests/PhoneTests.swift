@@ -101,6 +101,14 @@ final class PhoneScreensTests: CrawlTestCase {
         }, here: { [unowned self] in self.exists("screen.nightDetail") })
     }
 
+    func testBedReport() {
+        crawl("Last night's bed", open: { [unowned self] in
+            launch(localHour: 7.5); tab("Bed")
+            _ = app.buttons["more.bedReport"].waitForExistence(timeout: 25)
+            tapScrolling("more.bedReport")
+        }, here: { [unowned self] in self.app.navigationBars["Last night's bed"].exists })
+    }
+
     // MARK: Bed's sheets and the screens behind "More"
 
     /// Control (it was the Tonight tab): Auto / Manual / View and power.
@@ -681,6 +689,38 @@ final class PhoneFlowTests: CrawlTestCase {
     }
 
     /// The morning check-in: every answer reaches the box.
+    /// Last night's bed: the row's one line, then alerts and one card per asked temperature.
+    func testBedReportShowsEachAsk() {
+        launch(localHour: 7.5)
+        tab("Bed")
+        let row = app.buttons["more.bedReport"]
+        XCTAssertTrue(row.waitForExistence(timeout: 25), describeScreen())
+        XCTAssertTrue(tapScrolling("more.bedReport", opened: { [unowned self] in
+            self.app.navigationBars["Last night's bed"].exists
+        }), describeScreen())
+        XCTAssertTrue(app.staticTexts["bedReport.summary"].waitForExistence(timeout: 15), describeScreen())
+        let missed = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Missed")).firstMatch
+        XCTAssertTrue(missed.exists, describeScreen())
+    }
+
+    /// The night screen's "I was awake": one tap reaches the bed and the night goes on.
+    func testIWasAwakeIsOneTap() {
+        box.scenario("night")
+        box.settle()
+        launch()
+        tab("Bed")
+        let button = app.buttons["night.wasAwake"]
+        XCTAssertTrue(button.waitForExistence(timeout: 25), describeScreen())
+        let mark = box.requestMark
+        button.tap()
+        XCTAssertTrue(waitUntil(10) {
+            box.requests(since: mark).contains { $0.path == "/night/awake" && $0.status < 300 }
+        }, describeScreen())
+        XCTAssertFalse(box.requests(since: mark).contains { $0.path == "/tonight/wake-up" })
+        XCTAssertTrue(app.buttons["night.plus"].exists, "still on the night screen")
+    }
+
     func testCheckin() {
         let flow = "Flow · morning check-in"
         box.scenario("checkin_due")
