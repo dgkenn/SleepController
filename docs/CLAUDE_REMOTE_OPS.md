@@ -160,7 +160,7 @@ narrowly on purpose:
   warm limit (`auto_max_f`), would go back above what you turned down from, when a change by hand
   would not reach the bed within 60 s or not be held, or when the control loop raises. A block
   puts the running commit back on disk, restarts nothing, and that commit is not auto-redeployed
-  for 6 h unless a newer one arrives. If the gate is missing, crashes or runs past 120 s the
+  for 6 h unless a newer one arrives. If the gate is missing, crashes or runs past 180 s the
   update goes ahead with a WARN. The health snapshot's `replay_gate` holds verdict, counts and
   rule names; the detail is in `.run/replay-gate.out` on the box. To run it by hand:
   `python -m sleepctl.eval.update_gate --db <path> --json`. `SLEEPCTL_REPLAY_GATE=0` in
