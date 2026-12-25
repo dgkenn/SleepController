@@ -170,7 +170,10 @@ class CrawlTestCase: XCTestCase {
                 let f = s.frame
                 // clear of the tab bar by a margin: iOS 26's floating tab bar (and its edge
                 // effect) covers more than its frame, so a tap just above it can land on it
-                let visible = f.width > 1 && f.height > 1 && f.midY > screen.minY + 1
+                // and clear of the status bar: a tap on a row scrolled under the clock goes to the
+                // clock ("Split sides" tapped at y 51 stayed on, 2026-12-25)
+                let top: CGFloat = inBar ? 1 : Self.statusBarHeight
+                let visible = f.width > 1 && f.height > 1 && f.midY > screen.minY + top
                     && f.midY < tabTop - 24 && f.midX > 0 && f.midX < screen.maxX
                 if visible && !key.isEmpty && !seen.contains(key) {
                     seen.insert(key)
@@ -249,9 +252,42 @@ class CrawlTestCase: XCTestCase {
     func scrollTo(_ key: String, swipes: Int = 8) -> Found? {
         for n in 0...swipes {
             if let f = found().first(where: { $0.key == key }) { return f }
-            if n < swipes { scrollUp(); Thread.sleep(forTimeInterval: 0.4) }
+            if n < swipes {
+                if isAboveTheTop(key) { scrollDown() } else { scrollUp() }
+                Thread.sleep(forTimeInterval: 0.4)
+            }
         }
         return nil
+    }
+
+    /// The iPhone's status bar, the clock and the island (62 points on the simulators used here).
+    static let statusBarHeight: CGFloat = 62
+
+    /// Scrolled past: on the page, but under the status bar or higher.
+    private func isAboveTheTop(_ key: String) -> Bool {
+        #if os(iOS)
+        guard let snap = try? app.snapshot() else { return false }
+        let limit: CGFloat = snap.frame.minY + Self.statusBarHeight
+        func above(_ s: XCUIElementSnapshot) -> Bool {
+            let named: Bool = (s.identifier.isEmpty ? s.label : s.identifier) == key
+            if named && s.frame.height > 1 && s.frame.midY <= limit { return true }
+            return s.children.contains { above($0) }
+        }
+        return above(snap)
+        #else
+        return false
+        #endif
+    }
+
+    /// The page back by about a quarter of a screen.
+    private func scrollDown() {
+        #if os(iOS)
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.40))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.65))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        #else
+        app.swipeDown()
+        #endif
     }
 
     /// A chip in a horizontal bar (the Data tab's sections): swipes the bar sideways until the
