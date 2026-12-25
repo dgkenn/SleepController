@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from sleepctl.benchmarks import NightMode, perfect_sleep_index
 from sleepctl.config import AppConfig
+from sleepctl.controller import warm_limit
 from sleepctl.controller.sleep_plan import plan_night
 from sleepctl.ml.confounders import clean_rows
 from sleepctl.ml.dataset import build_feature_rows
@@ -361,6 +362,8 @@ def build_status(repo) -> dict:
         # Your own temperature: sending | on | not_following, until when (daemon app_hold.py)
         "app_hold": extra.get("app_hold"),
         "bed_delivery": extra.get("bed_delivery"),
+        # Auto's "never warmer than" limit (the setting itself, so a change shows at once)
+        "auto_limit": _auto_limit(repo, extra),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
         # What is reading tonight, in one calm object (app/night_source.py):
@@ -386,6 +389,12 @@ def build_status(repo) -> dict:
         "schedule": schedule_brief(repo),
     }
 
+
+
+def _auto_limit(repo, extra: dict) -> dict:
+    max_f = warm_limit.read(repo.conn)
+    return {"max_f": max_f, "on": bool(max_f),
+            "limiting": bool(max_f and (extra.get("auto_limit") or {}).get("limiting"))}
 
 
 def bed_now(rt: dict) -> dict:

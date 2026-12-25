@@ -38,6 +38,7 @@ def _armed(commanded=-58, ago_s=600):
     # pod_guard=false into it, so every test starts from the shipped default.
     repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_guard'")
     repo.conn.execute("DELETE FROM settings_kv WHERE key='pod_our_levels'")
+    repo.conn.execute("DELETE FROM settings_kv WHERE key='auto_max_f'")
     repo.conn.commit()
     d._guard_enabled_cache = None
     d._our_levels = []
@@ -581,6 +582,9 @@ def test_an_outside_change_to_max_cold_at_night_is_refused():
     """03:34-03:46 the Pod was stepped to -99 off a 97 F bed; the user did not do it."""
     d, repo, writes = _armed(commanded=1, ago_s=600)
     _in_session(d)
+    # "ours" is 1 (81 F), above Auto's 78 F limit: off here, this is about the refusal
+    repo.conn.execute("INSERT OR REPLACE INTO settings_kv (key, value) VALUES ('auto_max_f', '0')")
+    repo.conn.commit()
     d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
     d._eight_phase_levels = [1, 1, 1]
     _schedule(d, -99)
@@ -616,6 +620,9 @@ def test_an_outside_cold_change_just_after_the_night_is_refused():
     d.cycle.controller.comfort_profile = {"cool_edge_f": 79.0, "warm_edge_f": 84.0}
     d._eight_phase_levels = [1, 1, 1]
     now = datetime.now()
+    # "ours" is 1 (81 F), above Auto's 78 F limit: off here, this is about the refusal
+    repo.conn.execute("INSERT OR REPLACE INTO settings_kv (key, value) VALUES ('auto_max_f', '0')")
+    repo.conn.commit()
     d._session_running = lambda: True
     assert d._cold_guard_window(now - timedelta(minutes=19))     # the night, still running
     d._session_running = lambda: False

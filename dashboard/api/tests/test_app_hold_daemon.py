@@ -158,6 +158,9 @@ def test_going_to_sleep_the_night_ending_and_a_nap_keep_it(monkeypatch):
     w.d._session_went_idle()
     assert w.run(180) == 0 and w.d._user_override["level"] == lv
     w.d._start_nap(20)
+    # keep it a nap: replanned on the harness's 2 h old onset it was over at once and released
+    # the hold -- unnoticed until the release brought the bed back to Auto's limit
+    w.d._nap_replanned = True
     assert w.run(180) == 0 and w.bed.target == lv
 
 

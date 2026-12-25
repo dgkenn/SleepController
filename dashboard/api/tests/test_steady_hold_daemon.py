@@ -140,6 +140,10 @@ def test_a_hold_of_yours_in_auto_is_kept_steady_and_the_guard_does_not_fight_it(
     bed = Bed(_drop(start, 2.0))
     d, pod = _setup(monkeypatch, tmp_path, "auto", bed)
     d.cfg.tunables.user_override_hold_min = 240.0
+    # your 85 F is above Auto's 78 F limit, and a correction may not warm past the higher of the
+    # limit and your level (test_auto_limit.py). Off here: this is about the hold itself.
+    d.repo.conn.execute("INSERT OR REPLACE INTO settings_kv (key, value) VALUES ('auto_max_f', '0')")
+    d.repo.conn.commit()
 
     def tap(d):
         _cmd(d, "set_temp", {"target_f": OWNER_F})       # Auto, in a session: a held change
