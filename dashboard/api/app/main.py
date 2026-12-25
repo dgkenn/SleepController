@@ -603,11 +603,12 @@ def wake_light(body: LightBody, repo=Depends(repo_dep), user: str = AuthDep):
 
 class AwakeBody(BaseModel):
     reason: str = "unexplained"      # noise | bathroom | mind | unexplained (too_cold/too_warm: the dial)
+    source: Literal["watch", "phone"] = "watch"   # older apps send none: the Watch
 
 
 @app.post("/night/awake")
 def night_awake(body: AwakeBody, repo=Depends(repo_dep), user: str = AuthDep):
-    """"I'm awake right now" from the Watch in the night, WITHOUT ending the night: a declared
+    """"I'm awake right now" from the Watch or the phone in the night, WITHOUT ending the night: a declared
     awakening with its cause. Ground truth for the wake detector (``marker_vs_stage``, like a
     marker gesture) and, through the daemon, an awakening in tonight's causes and the morning
     "why". Hot / cold go through the dial instead (the change itself declares the awakening)."""
@@ -619,11 +620,11 @@ def night_awake(body: AwakeBody, repo=Depends(repo_dep), user: str = AuthDep):
     repo.conn.execute(
         "INSERT INTO events (ts, category, severity, code, message, data) VALUES (?,?,?,?,?,?)",
         (datetime.now().isoformat(), "sensor", "info", "marker_vs_stage",
-         f"awake ({reason}) from the Watch while the stager said {stage or 'unknown'}",
-         json.dumps({"stage_at_marker": stage, "kind": "watch_awake", "reason": reason,
+         f"awake ({reason}) from the {body.source} while the stager said {stage or 'unknown'}",
+         json.dumps({"stage_at_marker": stage, "kind": f"{body.source}_awake", "reason": reason,
                      "declared_awake": True})))
     repo.conn.commit()
-    return _enqueue(repo, "declared_awake", {"reason": reason})
+    return _enqueue(repo, "declared_awake", {"reason": reason, "source": body.source})
 
 
 class AutopilotBody(BaseModel):
@@ -2436,6 +2437,11 @@ def _health_watchdog_loop() -> None:
         try:
             repo = get_repo()
             try:
+                try:    # keep .run/verity.auto in step with the armband-backup setting
+                    from app import armband_backup
+                    armband_backup.sync_file(repo)
+                except Exception:
+                    pass
                 services.evaluate_and_sync_health_alerts(repo)
                 try:
                     services.wellness_nudges(repo)
@@ -2447,11 +2453,6 @@ def _health_watchdog_loop() -> None:
                     pass
                 try:    # no-Watch mode: replay the box's own nights once a day, store the gate
                     _no_watch_gate_refresh(repo)
-                except Exception:
-                    pass
-                try:    # keep .run/verity.auto in step with the armband-backup setting
-                    from app import armband_backup
-                    armband_backup.sync_file(repo)
                 except Exception:
                     pass
                 try:    # the evening "charge your Watch" reminder (docs/NO_WATCH.md)

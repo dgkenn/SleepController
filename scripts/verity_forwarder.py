@@ -662,6 +662,11 @@ def _request_adapter_reset(root: Path, barren: int) -> None:
     flag file keeps the privileged action on the privileged side, and matches how every other
     escalated action in this system is requested.
     """
+    # Running only as the Watch's backup (app/armband_backup.py): a band that is not there is
+    # the normal case, and an adapter reset drops every Bluetooth device on the machine.
+    if ((root / ".run" / "verity.auto").exists()
+            and os.environ.get("SLEEPCTL_VERITY", "").strip().lower() in ("", "0", "false", "off", "no")):
+        return
     try:
         run_dir = root / ".run"
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -1645,7 +1650,7 @@ async def _connect_and_stream(args, env) -> None:
     _STATS["matched_kind"] = None
     address = await _discover(BleakScanner, args.address)
     if not address:
-        _log("no Polar/HR sensor found this scan; will retry")
+        _log_repeating("absent:scan", "no Polar/HR sensor found this scan; will retry")
         await asyncio.sleep(args.retry_seconds)
         return
     # A watch heart-rate broadcaster (HeartBLE, HeartCast, ...) is tagged as such rather than as

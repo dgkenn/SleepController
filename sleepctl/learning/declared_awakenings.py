@@ -46,7 +46,8 @@ def _hhmm(h: str, m: Optional[str], ap: Optional[str]) -> Optional[Tuple[int, in
 def parse_declared(text: str) -> List[Tuple[Tuple[int, int], Optional[Tuple[int, int]]]]:
     """[(start_hhmm, end_hhmm_or_None), ...] for every awakening clause in the note."""
     out = []
-    for clause in re.split(r"[,;\n]+", text or ""):
+    # "[wake review 2026-12-03] woke 3:10": the tag's date used to be read as the clause's time.
+    for clause in re.split(r"[,;\n]+", re.sub(r"\[[^\]]*\]", " ", text or "")):
         low = " " + clause.lower().strip() + " "
         if not any(k in low for k in KEYWORDS):
             continue
@@ -148,11 +149,13 @@ def declared_instants(repo, nights: int = 30) -> List[Tuple[str, Optional[str]]]
                 s, e = datetime.fromisoformat(iv["start"]), datetime.fromisoformat(iv["end"])
                 mid = s + (e - s) / 2
                 try:
+                    # awake anywhere in the recalled interval (a few minutes either side) counts
                     row = repo.conn.execute(
                         "SELECT stage FROM raw_samples WHERE night_date = ? AND ts >= ? AND ts <= ? "
-                        "AND stage IS NOT NULL AND stage != 'unknown' ORDER BY ABS(julianday(ts) - julianday(?)) LIMIT 1",
-                        (night, (mid - timedelta(minutes=MATCH_MIN)).isoformat(),
-                         (mid + timedelta(minutes=MATCH_MIN)).isoformat(), mid.isoformat())).fetchone()
+                        "AND stage IS NOT NULL AND stage != 'unknown' ORDER BY stage = 'awake' DESC, "
+                        "ABS(julianday(ts) - julianday(?)) LIMIT 1",
+                        (night, (s - timedelta(minutes=MATCH_MIN)).isoformat(),
+                         (e + timedelta(minutes=MATCH_MIN)).isoformat(), mid.isoformat())).fetchone()
                 except Exception:
                     row = None
                 if row is not None:

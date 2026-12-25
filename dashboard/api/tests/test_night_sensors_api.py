@@ -199,3 +199,18 @@ def test_watch_windows_keep_the_time_they_were_measured(auth_client):
     finally:
         repo.close()
     assert abs(datetime.fromisoformat(ts).timestamp() - t) < 2
+
+
+def test_a_tap_on_the_phone_is_recorded_as_the_phone(auth_client):
+    import json
+    from app.db import get_repo
+    assert auth_client.post("/night/awake", json={"reason": "unexplained",
+                                                  "source": "phone"}).status_code == 200
+    repo = get_repo()
+    try:
+        row = repo.conn.execute("SELECT message, data FROM events WHERE code='marker_vs_stage' "
+                                "ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        repo.close()
+    assert "phone" in row[0] and json.loads(row[1])["kind"] == "phone_awake"
+    assert auth_client.post("/night/awake", json={"source": "toaster"}).status_code == 422

@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS consensus_hypnogram (
     confidence REAL,               -- reference posterior of that stage
     apple TEXT, bevel TEXT, ours TEXT, openvitals TEXT, autosleep TEXT, eightsleep TEXT,
     sleepwave TEXT, sleepecg TEXT,
+    fallback INTEGER NOT NULL DEFAULT 0,  -- 1: no Apple stage, labelled from the Pod's (weaker)
     PRIMARY KEY (night_date, epoch_unix)
 );
 -- the Pod's own hypnogram (Eight Sleep trends), kept apart from Apple Health's uploads
@@ -164,6 +165,9 @@ def ensure_schema(conn) -> None:
         for col in ("openvitals", "autosleep", "eightsleep", "sleepwave", "sleepecg"):
             if col not in have:
                 conn.execute(f"ALTER TABLE consensus_hypnogram ADD COLUMN {col} TEXT")
+        if "fallback" not in have:
+            conn.execute("ALTER TABLE consensus_hypnogram ADD COLUMN fallback "
+                         "INTEGER NOT NULL DEFAULT 0")
     except Exception:
         pass
 
@@ -677,7 +681,9 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
     # PSG validations. So it must agree with Apple at kappa >= OV_MIN_KAPPA over at least
     # OV_MIN_NIGHTS nights first; until then it is reported, not counted.
     refs = set(REFERENCES)
-    gates = {src: _earned_gate(assembled, src) for src in GATED}
+    was = (load_report(conn) or {}).get("gates") or {}
+    gates = {src: _earned_gate(assembled, src, bool((was.get(src) or {}).get("echoes_apple")))
+             for src in GATED}
     unstaged: Dict[str, int] = {}
     for a in assembled:
         if a.get("times"):
@@ -691,51 +697,74 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
         if not g["votes"]:
             refs.discard(src)
     ref_obs = [{s: l for s, l in o.items() if s in refs} for o in obs_all]
-    conf, prior, ref_post = dawid_skene(ref_obs)
+    conf, prior, ref_post = dawid_skene([r for r in ref_obs if r] or [{}])
+    ref_post = iter(ref_post)
+    ref_post = [next(ref_post) if r else list(prior) for r in ref_obs]
     conf = dict(conf)
     for src in SOURCES:
         if src in refs:
             continue
         counts = _prior_matrix(src)
         seen = False
-        for o, p in zip(obs_all, ref_post):
-            if src in o:
+        for o, p, used in zip(obs_all, ref_post, ref_obs):
+            if src in o and used:        # an epoch nobody voted on says nothing about it
                 seen = True
                 for k in range(_K):
                     counts[k][o[src]] += p[k]
         if seen:
             conf[src] = [_normalize(r) for r in counts]
 
+    # Without the Watch the Pod's finished stages may stand in: an echo of Apple when Apple is
+    # there (so no vote above), but the only staging of this night when it is not.
+    pod = gates["eightsleep"]
+    pod_usable = pod["votes"] or (pod["echoes_apple"] and pod["nights"] >= OV_MIN_NIGHTS)
     per_night: Dict[int, dict] = {}
     rows = []
-    for (ni, ei), o, p in zip(where, obs_all, ref_post):
+    for (ni, ei), o, p, used in zip(where, obs_all, ref_post, ref_obs):
         a = assembled[ni]
+        fallback = pod_usable and "apple" not in o and "eightsleep" in o
+        if fallback and "eightsleep" not in used:
+            used = {**used, "eightsleep": o["eightsleep"]}
+            p = _posterior(used, conf, prior)
         k = max(range(_K), key=lambda i: p[i])
-        stage = CLASSES[k] if p[k] >= CONF_MIN else "unknown"
+        top = min(p[k], FALLBACK_CONF) if fallback else p[k]
+        # One rater alone, with nothing independent to dispute it -- Apple beside an echo that was
+        # set aside, or the Pod on a night without the Watch: its stage stands, at the lowest
+        # confidence that counts. (One rater cannot teach EM anything; without this, "light" and
+        # "awake" drift under the bar and drop out of the night.)
+        lone = next(iter(used)) if used and len(used) == 1 else None
+        if (lone in ("apple", "eightsleep") and k == o[lone]
+                and (fallback or any(gates[s]["echoes_apple"] for s in o if s in gates))):
+            top = max(top, CONF_MIN)
+        stage = CLASSES[k] if used and top >= CONF_MIN else "unknown"
         t = a["times"][ei]
         ours_l = a["labels"]["ours"][ei] or (f"replay:{a['labels']['ours_replay'][ei]}"
                                              if a["labels"]["ours_replay"][ei] else None)
-        rows.append((a["night_date"], t, local_naive(t), EPOCH_S, stage, round(p[k], 4),
+        rows.append((a["night_date"], t, local_naive(t), EPOCH_S, stage, round(top, 4),
                      a["labels"]["apple"][ei], a["labels"]["bevel"][ei], ours_l,
                      a["labels"]["openvitals"][ei], a["labels"]["autosleep"][ei],
                      a["labels"]["eightsleep"][ei], a["labels"]["sleepwave"][ei],
-                     a["labels"]["sleepecg"][ei]))
-        per_night.setdefault(ni, {"n": 0, "labelled": 0})
+                     a["labels"]["sleepecg"][ei], int(fallback)))
+        per_night.setdefault(ni, {"n": 0, "labelled": 0, "fallback": 0})
         per_night[ni]["n"] += 1
         per_night[ni]["labelled"] += stage != "unknown"
+        per_night[ni]["fallback"] += stage != "unknown" and fallback
     for ni in {ni for ni, _ in where}:
         conn.execute("DELETE FROM consensus_hypnogram WHERE night_date = ?",
                      (assembled[ni]["night_date"],))
     conn.executemany("INSERT OR REPLACE INTO consensus_hypnogram (night_date, epoch_unix, "
                      "epoch_ts, epoch_s, stage, confidence, apple, bevel, ours, openvitals, "
-                     "autosleep, eightsleep, sleepwave, sleepecg) "
-                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                     "autosleep, eightsleep, sleepwave, sleepecg, fallback) "
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     conn.commit()
 
     pooled: Dict[str, Tuple[list, list]] = {}
     for ni, a in enumerate(assembled):
         cons = {t: r[4] for r in rows if r[0] == a["night_date"] for t in [r[1]]}
+        counts = per_night.get(ni, {})
         entry = {"night_date": a["night_date"],
+                 # most of what was labelled came from the Pod alone
+                 "fallback": counts.get("fallback", 0) > counts.get("labelled", 0) / 2,
                  "epochs": per_night.get(ni, {}).get("n", 0),
                  "labelled": per_night.get(ni, {}).get("labelled", 0),
                  "sources": [s for s in SOURCES if any(a["labels"][s])],
@@ -766,6 +795,9 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
     report["confusion"] = {s: [[round(v, 3) for v in r] for r in m] for s, m in conf.items()}
     report["class_prior"] = [round(v, 3) for v in prior]
     report["n_nights"] = sum(1 for e in report["nights"] if e["labelled"] >= MIN_REF_EPOCHS)
+    report["n_fallback_nights"] = sum(1 for e in report["nights"]
+                                      if e["fallback"] and e["labelled"] >= MIN_REF_EPOCHS)
+    report["autosleep_check"] = _autosleep_check(conn, assembled, rows)
     report["openvitals_gate"] = gates["openvitals"]
     report["gates"] = gates
     _save_report(conn, report)
@@ -774,12 +806,42 @@ def build(conn, nights: Optional[Sequence[Tuple[str, float, float]]] = None,
 
 OV_MIN_NIGHTS = 3
 OV_MIN_KAPPA = 0.4
-#: Agreement this close to Apple means the rater is re-using Apple's stages, not judging
-#: independently: it adds no second opinion, so it does not vote.
-ECHO_KAPPA = 0.95
+#: Two consumer stagers judging independently cannot agree with each other much better than two
+#: human scorers of the same PSG do (kappa about 0.75-0.8). Above ECHO_ENTER a rater is re-using
+#: Apple's judgement (or its heart rate and stages arrive through Health): it adds no second
+#: opinion, so it does not vote where Apple staged. It has to fall below ECHO_LEAVE to get its
+#: vote back, so a source near the line does not flip from one morning to the next.
+ECHO_ENTER = 0.85
+ECHO_LEAVE = 0.75
+#: Confidence ceiling of a label that rests on the Pod's stages because Apple's are missing.
+FALLBACK_CONF = 0.75
+#: AutoSleep's nightly sleep total within this of the reference's is "plausible".
+AUTOSLEEP_TOLERANCE_H = 1.0
 
 
-def _earned_gate(assembled: Sequence[dict], src: str) -> dict:
+def _autosleep_check(conn, assembled: Sequence[dict], rows: Sequence[tuple]) -> dict:
+    """AutoSleep's nightly sleep total against the reference's, as a sanity check of the whole
+    night only: it never touches a label. Missing table or night: simply not checked."""
+    try:
+        got = dict(conn.execute("SELECT night_date, data FROM autosleep_nights").fetchall())
+    except Exception:
+        got = {}
+    checked = close = 0
+    for a in assembled:
+        nd = a["night_date"]
+        try:
+            hours = float(json.loads(got[nd])["rings"]["Sleep"])
+        except Exception:
+            continue
+        asleep = [r for r in rows if r[0] == nd and r[4] in ("light", "deep", "rem")]
+        if not 0 < hours <= 16 or len(asleep) < MIN_REF_EPOCHS:
+            continue
+        checked += 1
+        close += abs(len(asleep) * EPOCH_S / 3600.0 - hours) <= AUTOSLEEP_TOLERANCE_H
+    return {"nights_checked": checked, "within_an_hour": int(close)}
+
+
+def _earned_gate(assembled: Sequence[dict], src: str, was_echo: bool = False) -> dict:
     """Has ``src`` earned a vote? It must agree with Apple (the independently PSG-validated
     rater) at kappa >= OV_MIN_KAPPA over >= OV_MIN_NIGHTS nights, and not be a near-copy."""
     nights, a_all, o_all = 0, [], []
@@ -791,18 +853,20 @@ def _earned_gate(assembled: Sequence[dict], src: str) -> dict:
             a_all += [x for x, _ in pairs]
             o_all += [y for _, y in pairs]
     kap = cohen_kappa(a_all, o_all) if a_all else None
-    echo = kap is not None and kap >= ECHO_KAPPA
+    echo = was_echo if kap is None else kap >= (ECHO_LEAVE if was_echo else ECHO_ENTER)
     votes = nights >= OV_MIN_NIGHTS and kap is not None and OV_MIN_KAPPA <= kap and not echo
     return {"nights": nights, "kappa_vs_apple": None if kap is None else round(kap, 3),
             "votes": bool(votes), "echoes_apple": bool(echo),
-            "needs": f"{OV_MIN_NIGHTS} nights at kappa >= {OV_MIN_KAPPA}, below {ECHO_KAPPA}"}
+            "needs": f"{OV_MIN_NIGHTS} nights at kappa >= {OV_MIN_KAPPA}, below {ECHO_ENTER}"}
 
 
 def consensus_epochs(conn, night_date: str) -> List[Tuple[float, float, str]]:
-    """``(epoch_unix, epoch_s, stage)`` -- the calibration's reference loader (``epochs_fn``)."""
+    """``(epoch_unix, epoch_s, stage)`` -- the calibration's reference loader (``epochs_fn``).
+    Pod-only fallback labels are not training truth and are left out."""
     try:
         rows = conn.execute("SELECT epoch_unix, epoch_s, stage FROM consensus_hypnogram "
-                            "WHERE night_date = ? ORDER BY epoch_unix", (night_date,)).fetchall()
+                            "WHERE night_date = ? AND COALESCE(fallback, 0) = 0 "
+                            "ORDER BY epoch_unix", (night_date,)).fetchall()
     except Exception:
         return []
     return [(float(r[0]), float(r[1] or EPOCH_S), str(r[2])) for r in rows]
@@ -812,6 +876,7 @@ def consensus_nights(conn) -> List[str]:
     try:
         rows = conn.execute(
             "SELECT night_date FROM consensus_hypnogram WHERE stage != 'unknown' "
+            "AND COALESCE(fallback, 0) = 0 "
             "GROUP BY night_date HAVING COUNT(*) >= ? ORDER BY night_date DESC",
             (MIN_REF_EPOCHS,)).fetchall()
     except Exception:
@@ -869,6 +934,13 @@ def run(repo, **kw) -> dict:
         out["ov_live"] = ov_calibrate(repo.conn)
     except Exception as exc:
         out["ov_live"] = {"error": repr(exc)[:200]}
+    # Is the accelerometer's wake override right for this sleeper? Replayed on the logged
+    # nights and adopted only on a held-out win (learning.motion_wake_tuning).
+    try:
+        from sleepctl.learning.motion_wake_tuning import run as tune_motion_wake
+        out["motion_wake"] = tune_motion_wake(repo.conn)
+    except Exception as exc:
+        out["motion_wake"] = {"error": repr(exc)[:200]}
     # The personal stager: refit on the logged epochs against this consensus, gated on held-out
     # nights (ml.personal_stager). Shadow until it beats the live chain.
     try:
@@ -909,11 +981,13 @@ def staging_trust(conn) -> dict:
         kap = n.get("kappa") or {}
         for pair in _TRUST_PAIRS:
             if kap.get(pair) is not None:
-                rows.append((str(n.get("night_date") or ""), float(kap[pair]), pair))
+                rows.append((str(n.get("night_date") or ""), float(kap[pair]),
+                             0.5 if n.get("fallback") else 1.0))
                 break
     rows.sort()
     rows = rows[-TRUST_WINDOW_NIGHTS:]
-    passing = sum(1 for _, k, _ in rows if k >= TRUST_MIN_KAPPA)
+    # a night only the Pod staged is weaker evidence: it counts half towards passing
+    passing = sum(w for _, k, w in rows if k >= TRUST_MIN_KAPPA)
     mean = (sum(k for _, k, _ in rows) / len(rows)) if rows else None
     trusted = passing >= TRUST_MIN_NIGHTS and mean is not None and mean >= TRUST_MIN_KAPPA
     if not rows:
@@ -935,7 +1009,11 @@ def snapshot(conn) -> dict:
         return {"status": "no comparison yet"}
     out = {"fitted": rep.get("fitted_ts"), "nights": rep.get("n_nights", 0),
            "pooled_kappa": rep.get("pooled_kappa"),
-           "sources": sorted({s for n in rep.get("nights", []) for s in n.get("sources", [])})}
+           "sources": sorted({s for n in rep.get("nights", []) for s in n.get("sources", [])}),
+           "fallback_nights": rep.get("n_fallback_nights"),
+           "echo_raters": sorted(k for k, g in (rep.get("gates") or {}).items()
+                                 if g.get("echoes_apple")),
+           "autosleep_check": rep.get("autosleep_check")}
     try:
         from sleepctl.learning.ov_calibration import snapshot as ov_snapshot
         out["live_stager_tuning"] = ov_snapshot(conn)
@@ -949,6 +1027,11 @@ def snapshot(conn) -> dict:
     try:
         from sleepctl.learning.live_sources import snapshot as live_sources_snapshot
         out["live_sources"] = live_sources_snapshot(conn)
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning.motion_wake_tuning import snapshot as motion_wake_snapshot
+        out["motion_wake"] = motion_wake_snapshot(conn)
     except Exception:
         pass
     try:

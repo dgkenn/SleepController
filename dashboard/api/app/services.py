@@ -2303,6 +2303,12 @@ def _record_wearable_link(repo, state: str, streams: list, source: str = "verity
 
     if state in ("charging", "off_arm"):
         return          # logged above; the daemon reads it to end the session, nothing to page
+    try:
+        from app import armband_backup
+        if armband_backup.standing_by(repo):
+            return      # the backup coming and going while the Watch reads you is not news
+    except Exception:
+        pass
     if state == "connected":
         title = "Armband connected"
         names = [str(x) for x in streams]
@@ -2546,6 +2552,11 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
     # then it is in use after all and its own verdicts say more than "Watch idle".
     band_reporting = (str(link.get("source") or "") not in ("", "apple_watch")
                       and link_age is not None and link_age < 1200)
+    try:    # a backup band on standby does not turn a quiet Watch into a band fault
+        from app import armband_backup
+        band_reporting = band_reporting and not armband_backup.backup_only()
+    except Exception:
+        pass
 
     # ---- hr -------------------------------------------------------------------------------
     card = bridge.read_cardiac_sample(repo.conn) or {}
@@ -2898,10 +2909,10 @@ def ingest_hr(repo, payload: dict) -> dict:
     # used only while the Watch has no fresh heart rate. On standby they are dropped here, so the
     # two devices are never fused into one stream and the live channel has one writer. Off (the
     # default), nothing changes.
-    if source == "verity":
+    if source in ("verity", "ble_hr"):
         try:
             from app import armband_backup
-            if not armband_backup.gate(repo, "verity")["use"]:
+            if not armband_backup.gate(repo, source)["use"]:
                 return {"ok": True, "standby": True, "ingested": 0, "usable": False,
                         "source": source}
         except Exception:
