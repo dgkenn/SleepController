@@ -561,6 +561,98 @@ class LiveDashboardDaemon(AppHoldMixin):
         except Exception as exc:
             self._skip("faulty nights scan", exc)
 
+    # ------------------------------------------------- one experiment at a time
+    def _night_experiment(self) -> dict:
+        """Tonight's one varying experiment (learning.night_arbiter), chosen once per night."""
+        try:
+            from sleepctl import experiments as ex
+            from sleepctl.learning import night_arbiter
+            nd = self.cycle.night_date(datetime.now())
+            rec = night_arbiter.decide(self.repo.conn, nd,
+                                       not self._simple() and ex.hand_experiment_active(self.repo),
+                                       self._experiment_candidates)
+            self._arbitrated_night = nd
+            if rec.pop("new", False):
+                self._log(f"experiments: tonight only {rec['owner'] or 'nothing'} varies; held "
+                          f"at their default: {', '.join(rec['held'])}")
+            return rec
+        except Exception as exc:
+            self._skip("experiment arbiter", exc, note="nothing is varied tonight")
+            return {}
+
+    def _varies(self, name: str) -> bool:
+        return self._night_experiment().get("owner") == name
+
+    def _experiment_candidates(self) -> list:
+        """What could actually vary the bed tonight."""
+        if self._simple():
+            return []
+        t, cfg, conn = self.cfg.tunables, self.cfg, self.repo.conn
+        out = ["deepening", "wake_ramp"]
+
+        def add(name, test) -> None:
+            try:
+                if test():
+                    out.append(name)
+            except Exception as exc:
+                self._skip(f"experiment candidate {name}", exc)
+
+        def overnight() -> bool:
+            if self._autopilot_on():
+                from sleepctl.learning import autopilot
+                return autopilot.can_explore(conn, float(getattr(t, "late_phase_warm_f", 1.0)))
+            row = conn.execute(
+                "SELECT value FROM settings_kv WHERE key='thermal_trial'").fetchone()
+            return bool(json.loads(row[0]) if row and row[0] not in (None, "")
+                        else cfg.thermal_trial.enabled)
+
+        def standing() -> bool:
+            from sleepctl.eval.efficacy import get_config
+            return get_config(conn)["enabled"]
+
+        def auto() -> bool:
+            from sleepctl.learning import auto_experiments
+            return not self._autopilot_on() and auto_experiments.enabled()
+
+        # the bedtime curve replaces the warm-opener cascade, so there is nothing to vary in it
+        add("bedtime", lambda: not getattr(t, "bedtime_curve_enabled", False))
+        add("overnight", overnight)
+        add("efficacy", lambda: cfg.efficacy_trial.enabled)
+        add("controller_trial", lambda: getattr(t, "controller_trial_enabled", False))
+        add("efficacy_standing", standing)
+        add("auto_program", auto)
+        add("preempt_withhold", lambda: float(t.preempt_withhold_frac or 0) > 0)
+        add("preempt_dose", lambda: len(t.preempt_dose_ladder_f or []) > 1)
+        return out
+
+    def _restore_preempt_gates(self) -> None:
+        """Undo a sham or static night's disabled pre-emption on the long-lived controller."""
+        ctl, t = self.cycle.controller, self.cfg.tunables
+        for det, key in (("wake_risk_assessor", "wake_risk_preempt_threshold"),
+                         ("precursor_detector", "precursor_preempt_threshold")):
+            if getattr(ctl, det, None) is not None:
+                getattr(ctl, det).preempt_threshold = getattr(t, key)
+
+    def _refresh_hand_history(self, now) -> None:
+        """Which way the hand has gone lately (learning.hand_changes), and, when the night has
+        turned over with no session running, the new night's experiment."""
+        try:
+            nd = self.cycle.night_date(datetime.now())      # the arbiter's own clock
+            if (getattr(self, "_arbitrated_night", None) not in (None, nd)
+                    and not self._session_running()):
+                self._attach_profiles(self.cycle.controller)
+            mono = time.monotonic()
+            if mono - getattr(self, "_hand_read", -1e9) < 300.0:
+                return
+            self._hand_read = mono
+            from sleepctl.learning import hand_changes
+            got = hand_changes.recent(self.repo.conn, now)
+            ctl = self.cycle.controller
+            ctl.recent_cooler_hand = got["recent_cooler"]
+            ctl.running_hot = got["running_hot"]
+        except Exception as exc:
+            self._skip("hand history", exc)
+
     def _attach_profiles(self, controller: SleepController) -> None:
         self._scan_bed_faults()      # before anything below learns from those nights
         try:
@@ -650,7 +742,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                 controller.thermal.set_measured_neutral(float(comfort["neutral_f"]))
             # ...and then on what you have actually been CHOOSING in bed (Manual settings,
             # hands on the Pod), which outranks a summer sweep: the band is re-centred on it.
-            # Warmer choices are taken at once; cooler ones part-way per night of evidence.
+            # Warmer and cooler choices are learned alike, at most 4 F a night.
             # Works with or without a stored band. sleepctl/learning/comfort_revealed.py.
             try:
                 from sleepctl.learning import comfort_revealed as cr
@@ -766,15 +858,20 @@ class LiveDashboardDaemon(AppHoldMixin):
             yday = datetime.now().timetuple().tm_yday
             ons = learn_onset(onset_records(self.repo),
                               base_f=self.cfg.tunables.onset_warm_nudge_f, mode=mode)
-            self._onset_warm_f = next_onset_warm_f(ons.onset_warm_f, yday)
+            # Only tonight's one experiment varies (learning.night_arbiter); else the best.
+            vary_bed = self._varies("bedtime")
+            self._onset_warm_f = (next_onset_warm_f(ons.onset_warm_f, yday) if vary_bed
+                                  else ons.onset_warm_f)
             controller.set_onset_warm(self._onset_warm_f)
             # 3-phase onset opener: learn the really-cold depth (per night-type) + explore, and
             # A/B whether tonight runs the brief warm pulse (both arms keep getting sampled).
             cold = learn_cold_settle(onset_records(self.repo),
                                      base_f=self.cfg.tunables.onset_cold_settle_temp_f, mode=mode)
-            self._onset_cold_settle_f = next_cold_settle_f(cold.onset_cold_settle_f, yday)
+            self._onset_cold_settle_f = (next_cold_settle_f(cold.onset_cold_settle_f, yday)
+                                         if vary_bed else cold.onset_cold_settle_f)
             controller.set_onset_cold_settle(self._onset_cold_settle_f)
-            self._warm_pulse_on, _ = decide_warm_pulse(onset_records(self.repo), yday)
+            self._warm_pulse_on, _ = decide_warm_pulse(onset_records(self.repo), yday,
+                                                       explore=vary_bed)
             if self._simple():
                 # simple mode: a fixed warm start every night (recorded as what it is, so the
                 # onset learner is not credited with an arm it never delivered)
@@ -788,8 +885,9 @@ class LiveDashboardDaemon(AppHoldMixin):
             from sleepctl.learning.deepening import (
                 deepening_records, learn_deepening, next_steer_mode)
             self._deepen_policy = learn_deepening(deepening_records(self.repo), mode=mode)
-            steer_mode = next_steer_mode(self._deepen_policy,
-                                         datetime.now().timetuple().tm_yday)
+            steer_mode = (next_steer_mode(self._deepen_policy,
+                                          datetime.now().timetuple().tm_yday)
+                          if self._varies("deepening") else "act")
             controller.set_steer_policy(
                 actuate=self._deepen_policy.enabled and steer_mode == "act")
             # Personalized awakening prediction: tune the precursor detector to the trajectory that
@@ -803,9 +901,11 @@ class LiveDashboardDaemon(AppHoldMixin):
             # was computed for the dashboard but never handed to the controller.
             try:
                 from sleepctl.learning.prevention import dose_policy
+                controller.preempt_withhold_on = self._varies("preempt_withhold")
                 controller.preempt_dose_policy = dose_policy(
                     self.repo.conn, list(getattr(self.cfg.tunables, "preempt_dose_ladder_f",
-                                                 [0.5, 1.0, 1.5])))
+                                                 [0.5, 1.0, 1.5]))) \
+                    if self._varies("preempt_dose") else None
             except Exception as exc:
                 self._skip("prevention dose policy", exc)
             try:
@@ -879,20 +979,23 @@ class LiveDashboardDaemon(AppHoldMixin):
             # with active exploration so the curve gets sampled. Sets tonight's wake-ramp temp.
             tw = learn_thermal_wake(thermal_wake_records(self.repo),
                                     base_f=self.cfg.tunables.wake_ramp_temp_f)
-            self._wake_thermal_f = next_wake_f(tw.wake_f, datetime.now().timetuple().tm_yday)
+            self._wake_thermal_f = (next_wake_f(tw.wake_f, datetime.now().timetuple().tm_yday)
+                                    if self._varies("wake_ramp") else tw.wake_f)
             base = replace(base, wake_ramp_f=self._wake_thermal_f)
             # The standing program (learning.auto_experiments): concludes / adopts / starts the
             # next "Auto:" experiment, judged on the Apple-measured recovery score. Never touches
             # an experiment started by hand.
-            if self._simple():
-                # simple mode: no experiment program, no experiment arm on the bed
+            owner = None if self._simple() else self._night_experiment().get("owner")
+            if owner not in ("auto_program", "user_experiment"):
+                # simple mode, or another experiment has tonight: no arm on the bed
                 prof, arm = base, None
             else:
                 try:
                     from sleepctl.learning.auto_experiments import labels_actionable
                     from sleepctl.learning.auto_experiments import tick as _auto_tick
-                    auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
-                                      superseded=self._autopilot_on())
+                    auto = (_auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
+                                       superseded=self._autopilot_on())
+                            if owner == "auto_program" else {"action": "waiting"})
                     if auto.get("action") not in ("off", "waiting", "running"):
                         self._log(f"experiment program: {auto}")
                 except Exception as exc:
@@ -915,8 +1018,11 @@ class LiveDashboardDaemon(AppHoldMixin):
         try:
             from sleepctl.eval.efficacy import apply_efficacy_arm
             base_eff = controller.thermal.profile
-            eff_prof, eff_info = apply_efficacy_arm(
-                self.repo, self.cfg, controller, self.cycle.night_date(datetime.now()), base_eff)
+            eff_prof, eff_info = base_eff, None
+            if self._varies("efficacy_standing"):
+                eff_prof, eff_info = apply_efficacy_arm(
+                    self.repo, self.cfg, controller,
+                    self.cycle.night_date(datetime.now()), base_eff)
             controller.set_setpoints(eff_prof)
             self.efficacy_arm = eff_info
             if eff_info:
@@ -975,9 +1081,14 @@ class LiveDashboardDaemon(AppHoldMixin):
         # mid-night restart cannot re-roll the arm.
         try:
             from sleepctl.eval.trial_apply import apply_trial_arm
-            self.trial_arm = apply_trial_arm(
-                self.repo, self.cfg, self.cycle.controller,
-                self.cycle.night_date(datetime.now()), self.context.night_type)
+            if self._varies("controller_trial"):
+                self.trial_arm = apply_trial_arm(
+                    self.repo, self.cfg, self.cycle.controller,
+                    self.cycle.night_date(datetime.now()), self.context.night_type)
+            else:
+                self.trial_arm = None
+                self._restore_preempt_gates()
+                self.cycle.controller.trial_stabilizer_enabled = False
             if self.trial_arm:
                 # Deliberately NOT logged with the policy name: the daemon log is visible to the
                 # user and printing the arm would defeat the blinding the trial exists to protect.
@@ -1022,7 +1133,16 @@ class LiveDashboardDaemon(AppHoldMixin):
         try:
             from sleepctl.learning import autopilot
             nd = self.cycle.night_date(datetime.now())
+            owner = self._night_experiment().get("owner")
             cur = autopilot._kv_get(self.repo.conn, autopilot.KV_PLAN, {}) or {}
+            phase = cur.get("explore_phase")
+            if cur.get("night_date") == nd and phase and owner != "overnight":
+                # planned before another experiment took the night: back to the best offset
+                cur["offsets"][phase] = cur["best"][phase]
+                cur.update(explore_phase=None,
+                           why="no exploring tonight (another experiment has tonight)")
+                autopilot._kv_set(self.repo.conn, autopilot.KV_PLAN, cur)
+                autopilot.record_plan_history(self.repo.conn, cur)
             if cur.get("night_date") != nd:
                 late = float(getattr(self.cfg.tunables, "late_phase_warm_f", 1.0) or 0.0)
                 sham = (self.efficacy_trial_arm or {}).get("arm") == "sham"
@@ -1031,12 +1151,13 @@ class LiveDashboardDaemon(AppHoldMixin):
                                      room_temp_f=room_f if room_f is not None
                                      else self.context.room_temp_est_f,
                                      night_type=self.context.night_type, sham=sham,
-                                     late_warm_f=late)
+                                     late_warm_f=late, explore=owner == "overnight")
                 # Your experiment's arm (learning.experiments): written INTO tonight's plan so
                 # the autopilot scores what was delivered.
                 try:
                     from sleepctl.experiments import phase_offsets_for_tonight, tonight_params
-                    arm = tonight_params(self.repo, nd)
+                    arm = (tonight_params(self.repo, nd)
+                           if owner in ("user_experiment", "auto_program") else None)
                     new = phase_offsets_for_tonight(arm, cur.get("offsets"))
                     if new is not None:
                         cur["offsets"] = new
@@ -1103,6 +1224,10 @@ class LiveDashboardDaemon(AppHoldMixin):
                 self._log("thermal dose-trial: skipped (efficacy micro-trial assigned SHAM tonight)")
                 return
 
+            if not self._varies("overnight"):
+                self.thermal_trial_arm = None
+                self._log("thermal dose-trial: held (another experiment has tonight)")
+                return
             from sleepctl.ml.thermal_trial import apply_trial_arm
             base = self.cycle.controller.thermal.profile
             context = {"night_type": self.context.night_type, "session_mode": self.session_mode,
@@ -1130,6 +1255,10 @@ class LiveDashboardDaemon(AppHoldMixin):
             self.efficacy_trial_arm = None      # simple mode: no trials
             return
         try:
+            if not self._varies("efficacy"):
+                self.efficacy_trial_arm = None
+                self._restore_preempt_gates()
+                return
             from sleepctl.ml.efficacy_trial import apply_trial_arm
             base = self.cycle.controller.thermal.profile
             context = {"night_type": self.context.night_type, "session_mode": self.session_mode,
@@ -3144,7 +3273,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                     target = ts.offset_target(today, cur, band.get("cool_edge_f"), hi,
                                               getattr(ctl, "session_floor_f", None))
                     why = f"thermal strategy {target - today:+.1f}F"
-            cap = ctl.ceiling_in_force(decision.state, decision.thermal_intent)
+            cap = (ctl.induction_cap_f() if state == "induction"
+                   else ctl.ceiling_in_force(decision.state, decision.thermal_intent))
             if cap is not None and target > max(cap, today):
                 # tonight's ceiling (your cooler change) is the last word: no offset above it
                 target = max(cap, today)
@@ -6721,6 +6851,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self.context.room_temp_est_f = round(float(frame.room_temp_est_f), 1)
         self._refresh_precomp(now)
         self._refresh_room(frame, now)
+        self._refresh_hand_history(now)
         self._apply_thermal_strategy(frame, now)
         self._refresh_shift_plan()
         decision = None

@@ -142,6 +142,12 @@ class Tunables:
     # How far below the sleeping neutral the post-opener settle goes (F). 0 = settle AT the
     # temperature you sleep at; it was 2.0 (68 F for a 70 F neutral), which felt freezing.
     induction_cool_dip_f: float = 0.0
+    #: In Auto, nothing while you fall asleep (bedtime curve, warm start, room bias) runs more
+    #: than this above your learned temperature (water F); not above it at all after a cooler
+    #: change by hand tonight or on the last 3 nights. A warmer change of yours still wins.
+    #: 2026-12-23 the bedtime curve took the bed to +30 (90 F) against an 82 F neutral and was
+    #: turned down three times in the next two hours.
+    induction_max_over_neutral_f: float = 2.0
     onset_cold_settle_temp_f: float = 60.0  # really-cold opener target (seeds the profile)
     # Nap mode thresholds (literature-backed: Brooks & Lack 2006; Patterson 2023).
     nap_power_max_min: int = 25      # <= this -> power nap (stay light, avoid SWS, cap wake)

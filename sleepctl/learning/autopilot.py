@@ -388,7 +388,7 @@ def fit(conn, context: str = "unknown", late_warm_f: float = 1.0) -> dict:
 
 def plan(conn, night_date: str, *, room_temp_f: Optional[float] = None,
          night_type: Optional[str] = None, sham: bool = False, late_warm_f: float = 1.0,
-         rng: Optional[random.Random] = None) -> dict:
+         rng: Optional[random.Random] = None, explore: bool = True) -> dict:
     """Tonight's offsets per phase. Deterministic per night (seeded by the date)."""
     import numpy as np
     ctx = context_of(room_temp_f)
@@ -399,6 +399,8 @@ def plan(conn, night_date: str, *, room_temp_f: Optional[float] = None,
     if f["nights"] < MIN_NIGHTS_BEFORE_EXPLORE:
         why = (f"research preset (learning: {f['nights']} of {MIN_NIGHTS_BEFORE_EXPLORE} nights "
                "before it starts trying changes)")
+    elif not explore:
+        why = "no exploring tonight (another experiment has tonight)"
     elif no_explore:
         why = "no exploring tonight (" + ("sham night" if sham else "short night") + ")"
     else:
@@ -432,6 +434,13 @@ def plan(conn, night_date: str, *, room_temp_f: Optional[float] = None,
            "nights": f["nights"], "planned_at": datetime.now().isoformat(timespec="seconds")}
     _kv_set(conn, KV_PLAN, out)
     return out
+
+
+def can_explore(conn, late_warm_f: float = 1.0) -> bool:
+    """Would an exploring night try anything? (enough nights, and a phase still uncertain)"""
+    f = fit(conn, "unknown", late_warm_f)
+    return (f["nights"] >= MIN_NIGHTS_BEFORE_EXPLORE
+            and max(f["sweet_spot_sd"].values()) >= EXPLORE_MIN_SD)
 
 
 # --------------------------------------------------------------------------- scoring a night

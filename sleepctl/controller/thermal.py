@@ -62,6 +62,9 @@ class ThermalController:
         # Signed maintenance "settle" nudge (°F vs neutral) used by SETTLE_COOL; <0 cools, >0
         # warms. Learnable per phenotype (Raymann warming vs Fronczek cooling — see config).
         self.settle_nudge_f: float = cfg.tunables.maintenance_settle_nudge_f
+        # Set by the controller for a tick of a COOL pre-empt (a sleeper running hot): the
+        # settle goes to this temperature instead, past the never-cool rules below.
+        self.preempt_cool_target_f: Optional[float] = None
         # Learnable onset warm-nudge (°F above neutral during induction). Personalized per-mode by
         # the onset learner from measured sleep-onset latency; bounded by the comfort cap.
         self.onset_warm_f: float = cfg.tunables.onset_warm_nudge_f
@@ -200,6 +203,8 @@ class ThermalController:
             # a SMALL warm offset above neutral -- kept gentle + slew-limited to protect the
             # user's sleep-maintenance priority (no abrupt change).
             target = neutral + p.rem_warm_offset_f
+        elif intent is ThermalIntent.SETTLE_COOL and self.preempt_cool_target_f is not None:
+            target = self.preempt_cool_target_f
         elif intent is ThermalIntent.SETTLE_COOL:
             # Gentle SIGNED settle nudge to pre-empt / recover from an awakening. Default
             # cools (settle_nudge_f<0, the hot-sleeper evidence default), but learnable to
@@ -405,7 +410,8 @@ class ThermalController:
         cooling_allowed = bool(getattr(self.cfg.tunables, "settle_cooling_allowed", True))
         if not cooling_allowed:
             nudge_now = max(0.0, nudge_now)
-        if intent is ThermalIntent.SETTLE_COOL and nudge_now < 0:
+        cool_preempt = self.preempt_cool_target_f is not None
+        if intent is ThermalIntent.SETTLE_COOL and (nudge_now < 0 or cool_preempt):
             water = min(water, last)
         # ...AND, WITH COOLING OFF, A SETTLE MUST NEVER COOL IT.
         #
@@ -415,7 +421,8 @@ class ThermalController:
         # the current profile cools 71.5 -> 70.0 F on every pre-empt that begins in REM. The
         # hold is capped at the REM-warm target so a settle cannot trap the induction's warm
         # opener into the night; the comfort clamp and release still bound it downstream.
-        if intent is ThermalIntent.SETTLE_COOL and not cooling_allowed and water < last:
+        if (intent is ThermalIntent.SETTLE_COOL and not cooling_allowed and water < last
+                and not cool_preempt):
             p = self.profile
             cap = p.neutral_f + max(float(p.rem_warm_offset_f or 0.0), nudge_now)
             water = max(water, min(last, cap))

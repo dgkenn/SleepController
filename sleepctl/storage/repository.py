@@ -630,14 +630,17 @@ class Repository:
     def log_steer_event(self, night_date, ts, maneuver: str, stage_before,
                         deep_deficit_min: float, frac_of_night: float,
                         horizon_min: float, applied: int = 1,
-                        dose_f: Optional[float] = None) -> int:
+                        dose_f: Optional[float] = None, direction: Optional[str] = None,
+                        randomised: int = 1) -> int:
         cur = self.conn.execute(
             "INSERT INTO steer_events (night_date, ts, maneuver, stage_before, "
             "deep_deficit_min, frac_of_night, horizon_min, applied, deepened, caused_wake, "
-            "resolved, dose_f) VALUES (?,?,?,?,?,?,?,?,NULL,NULL,0,?)",
+            "resolved, dose_f, direction, randomised) "
+            "VALUES (?,?,?,?,?,?,?,?,NULL,NULL,0,?,?,?)",
             (night_date, _iso(ts) if not isinstance(ts, str) else ts, maneuver,
              stage_before, float(deep_deficit_min), float(frac_of_night), float(horizon_min),
-             1 if applied else 0, None if dose_f is None else float(dose_f)),
+             1 if applied else 0, None if dose_f is None else float(dose_f), direction,
+             1 if randomised else 0),
         )
         self.conn.commit()
         return cur.lastrowid
