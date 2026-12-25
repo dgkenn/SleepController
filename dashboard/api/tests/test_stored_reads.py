@@ -108,3 +108,97 @@ def test_the_rebuild_runs_in_a_process_of_its_own(repo, stored, monkeypatch):
     finally:
         read_worker.stop()
     assert child.poll() is not None              # its stdin closed: it ended
+
+
+class _Child:
+    """Stands in for the process: takes jobs, answers when told to, can be killed."""
+
+    def __init__(self):
+        import queue
+        self.lines, self.killed, self.got = queue.Queue(), False, []
+        self.stdin = self
+        self.stdout = iter(self.lines.get, None)
+
+    def write(self, text):
+        import json
+        self.got.append(json.loads(text)["id"])
+
+    def flush(self):
+        pass
+
+    def answer(self, job_id):
+        self.lines.put('{"id": %d, "ok": true}' % job_id)
+
+    def poll(self):
+        return 1 if self.killed else None
+
+    def kill(self):
+        self.killed = True
+        self.lines.put(None)
+
+    def wait(self, timeout=None):
+        return 1
+
+
+@pytest.fixture
+def children(monkeypatch):
+    import threading
+    made = []
+
+    def start():
+        c = _Child()
+        made.append(c)
+        threading.Thread(target=read_worker._read_answers, args=(c,), daemon=True).start()
+        return c
+    monkeypatch.setenv("SLEEPCTL_READ_WORKER", "1")
+    monkeypatch.setattr(read_worker, "_start", start)
+    for name, value in (("_proc", None), ("_pending", {}), ("_deaths", [0]), ("_answered", [0.0])):
+        monkeypatch.setattr(read_worker, name, value)
+    yield made
+    for c in made:
+        c.kill()
+
+
+def test_a_stuck_child_is_replaced_and_its_jobs_are_given_up(children, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(read_worker.time, "monotonic", lambda: clock[0])
+    said = []
+    first = read_worker.submit({"job": "a"}, lambda ok: said.append(ok))
+    clock[0] += read_worker.JOB_LIMIT_S + 1
+    second = read_worker.submit({"job": "b"}, lambda ok: said.append(ok))
+    assert children[0].killed and len(children) == 2
+    first.join(5)
+    assert said == [False] and not first.is_alive() and second.is_alive()
+    read_worker.submit({"job": "c"}, lambda ok: None)
+    assert len(children) == 2 and not children[1].killed       # the new one is left to work
+
+
+def test_a_long_line_of_jobs_is_not_a_stuck_child(children, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(read_worker.time, "monotonic", lambda: clock[0])
+    jobs = [read_worker.submit({"job": str(i)}, lambda ok: None) for i in range(4)]
+    for i in range(3):                               # ten minutes each: the last waits thirty
+        clock[0] += 600.0
+        children[0].answer(children[0].got[i])
+        jobs[i].join(5)
+    read_worker.submit({"job": "next"}, lambda ok: None)
+    assert len(children) == 1 and not children[0].killed
+
+
+def test_noting_a_change_never_holds_its_reply(monkeypatch):
+    import asyncio
+    import threading
+    monkeypatch.setattr(read_queue, "OWNER_NOTE_S", 0.05)
+    busy, sent = threading.Event(), []
+    monkeypatch.setattr(read_queue, "_owner_wrote", lambda: busy.wait(20))   # a locked database
+
+    async def send(message):
+        sent.append((message["type"], busy.is_set()))
+
+    async def go():
+        wrapped = read_queue.OneReadAtATime(None)._noting_writes(
+            {"type": "http", "method": "POST", "path": "/tonight/temp"}, send)
+        await wrapped({"type": "http.response.start", "status": 200})
+        busy.set()
+    asyncio.run(go())
+    assert sent == [("http.response.start", False)]

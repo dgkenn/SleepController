@@ -1,0 +1,49 @@
+name: Box on Windows
+
+# The bed's computer runs Windows. The parts that behave differently there, on a real Windows
+# machine: the self-updater's replay check under Windows PowerShell 5.1, the process that rebuilds
+# the stored replies, and the daemon's own files.
+on:
+  push:
+    paths:
+      - "scripts/windows-watchdog.ps1"
+      - "sleepctl/eval/update_gate.py"
+      - "tests/test_watchdog_replay_gate.py"
+      - "dashboard/api/app/read_worker.py"
+      - "dashboard/api/app/ready_reply.py"
+      - "dashboard/api/tests/test_stored_reads.py"
+      - "dashboard/daemon/**"
+      - ".github/workflows/box-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: box-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The box's Python side
+        run: >
+          python -m pip install -q -e ".[eightsleep]" -r dashboard/api/requirements.txt
+          numpy scikit-learn pytest "httpx[http2]"
+      - name: Self-update and replay check, Windows PowerShell 5.1
+        env:
+          PWSH: powershell.exe
+        run: python -m pytest -q tests/test_watchdog_replay_gate.py
+      - name: Rebuild process, replay and bed control
+        if: always()
+        working-directory: dashboard/api
+        run: >
+          python -m pytest -q tests/test_stored_reads.py tests/test_update_gate.py
+          tests/test_app_hold_daemon.py tests/test_auto_limit.py tests/test_bed_rest.py
+          tests/test_parked_levels.py tests/test_bed_report.py

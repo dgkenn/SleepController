@@ -56,6 +56,10 @@ FEED_PREFIXES = ("/apple/", "/watch/ingest", "/signals/", "/nightstand/", "/bcg/
                  "/auth/")
 
 
+#: longest a reply waits for the note of the owner's change
+OWNER_NOTE_S = 0.5
+
+
 def _owner_wrote() -> None:
     from app import ready_reply
     from app.db import get_repo
@@ -123,8 +127,9 @@ class OneReadAtATime:
         async def noting(message) -> None:
             if message.get("type") == "http.response.start" and message.get("status", 500) < 300:
                 try:
-                    await asyncio.to_thread(_owner_wrote)
-                except Exception:
+                    # never holds a change of yours back: a busy database gets a moment
+                    await asyncio.wait_for(asyncio.to_thread(_owner_wrote), OWNER_NOTE_S)
+                except (Exception, asyncio.TimeoutError):
                     pass
             await send(message)
         return noting

@@ -22,12 +22,15 @@ from typing import Callable, Optional
 
 log = logging.getLogger("sleepctl.read_worker")
 
-#: a job older than this means the child is stuck: it is killed and started again
+#: no answer for this long with jobs waiting means the child is stuck: it is killed and started
+#: again. Counted from its last answer, not from when a job was queued: after a deploy the whole
+#: list waits its turn, and that is not being stuck.
 JOB_LIMIT_S = 900.0
 
 _lock = threading.Lock()
 _proc: Optional[subprocess.Popen] = None
-_pending: dict = {}          # id -> (Job, on_done, sent at)
+_pending: dict = {}          # id -> (Job, on_done, sent at, the child it was given to)
+_answered = [0.0]            # when a child last answered (monotonic)
 _next = [0]
 #: times in a row the child ended with jobs unanswered; at 3 it is not used again
 _deaths = [0]
@@ -73,7 +76,7 @@ def _finish(job_id: int, ok: bool) -> None:
         got = _pending.pop(job_id, None)
     if not got:
         return
-    job, on_done, _ = got
+    job, on_done = got[:2]
     try:
         on_done(ok)
     finally:
@@ -86,14 +89,15 @@ def _read_answers(p: subprocess.Popen) -> None:
             try:
                 msg = json.loads(line)
                 _deaths[0] = 0
+                _answered[0] = time.monotonic()
                 _finish(int(msg["id"]), bool(msg.get("ok")))
             except (ValueError, KeyError, TypeError):
                 pass
     except Exception:
         pass
     p.wait()
-    with _lock:
-        lost = list(_pending) if _proc is p else []
+    with _lock:             # its own jobs, also when another child has already taken its place
+        lost = [i for i, got in _pending.items() if got[3] is p]
         if lost:
             _deaths[0] += 1
     for job_id in lost:
@@ -108,21 +112,22 @@ def submit(payload: dict, on_done: Callable[[bool], None]) -> Optional[Job]:
         return None
     job = Job()
     with _lock:
+        _next[0] += 1
+        job_id = _next[0]
         try:
-            oldest = min((t for _, _, t in _pending.values()), default=None)
-            if _proc is not None and oldest is not None and time.monotonic() - oldest > JOB_LIMIT_S:
+            oldest = min((got[2] for got in _pending.values() if got[3] is _proc), default=None)
+            if (_proc is not None and oldest is not None
+                    and time.monotonic() - max(oldest, _answered[0]) > JOB_LIMIT_S):
                 _proc.kill()
                 _proc.wait(10)
             if _proc is None or _proc.poll() is not None:
                 _proc = _start()
-            _next[0] += 1
-            job_id = _next[0]
-            _pending[job_id] = (job, on_done, time.monotonic())
+            _pending[job_id] = (job, on_done, time.monotonic(), _proc)
             _proc.stdin.write(json.dumps(dict(payload, id=job_id)) + "\n")
             _proc.stdin.flush()
         except Exception as exc:
             log.warning("read worker unavailable: %s", type(exc).__name__)
-            _pending.pop(_next[0], None)
+            _pending.pop(job_id, None)
             return None
     return job
 

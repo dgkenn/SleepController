@@ -78,7 +78,11 @@ def _box(tmp_path, mode):
     _git(origin, "commit", "-q", "-m", "new")
     venv = box / ".venv" / "Scripts"
     venv.mkdir(parents=True)
-    os.symlink(sys.executable, venv / "python.exe")
+    if os.name == "nt":              # as on the box: a real venv, whose python.exe is a launcher
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(box / ".venv")],
+                       check=True)
+    else:
+        os.symlink(sys.executable, venv / "python.exe")
     (box / ".run").mkdir()
     (box / ".run" / "update.request").write_text("main")
     return origin, box
@@ -112,15 +116,14 @@ Handle-UpdateRequest
 """, encoding="utf-8")
     env = dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1")
     env.pop("SLEEPCTL_DB", None)
-    subprocess.run([PWSH, "-NoProfile", "-File", str(script)], env=env, check=True,
-                   capture_output=True, timeout=90)
+    subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                   env=env, check=True, capture_output=True, timeout=90)
     run = box / ".run"
     result = json.loads((run / "update.result").read_text(encoding="utf-8-sig"))
     return run, result
 
 
-needs_pwsh = pytest.mark.skipif(not PWSH or os.name == "nt",
-                                reason="needs pwsh (the stand-in venv python is a symlink)")
+needs_pwsh = pytest.mark.skipif(not PWSH, reason="needs PowerShell")
 
 
 @needs_pwsh
