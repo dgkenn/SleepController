@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ from datetime import date, datetime
 from typing import Callable, Optional
 
 from sleepctl.learning.heavy import HEAVY
+
+from app import read_worker
 
 log = logging.getLogger("sleepctl.ready_reply")
 
@@ -52,6 +55,9 @@ class Spec:
     stamp: Optional[str] = "computed_at"    # the reply key that carries the time it was made
     inline_when_changed: bool = False       # rebuild on the request when fresh_fp changed
     fresh_fingerprint: Optional[Callable] = None   # (conn) -> str, what must never look stale
+    inline_when_missing: bool = False       # nothing stored: build on the request (same reply)
+    stamp_stored: bool = False              # a stored copy (not a fresh one) says computed_at
+    live_under_s: float = 0.0               # quicker than this to build: just build it
 
 
 _mem: dict = {}
@@ -60,6 +66,44 @@ _last_start: dict = {}
 _lock = threading.Lock()
 _state = {"night": False}
 _gen: dict = {}
+_code: list = []
+#: one build on a request thread at a time (the others wait, then usually find it done)
+_INLINE = threading.Lock()
+OWNER_KEY = KV_PREFIX + "__owner__"
+
+
+def _code_mark() -> str:
+    """Changes with a deploy, so a reply built by older code is rebuilt."""
+    if not _code:
+        newest = 0.0
+        here = os.path.dirname(os.path.abspath(__file__))
+        for top in (here, os.path.dirname(os.path.abspath(sys.modules["sleepctl"].__file__))):
+            for root, _, files in os.walk(top):
+                for f in files:
+                    if f.endswith(".py"):
+                        newest = max(newest, os.path.getmtime(os.path.join(root, f)))
+        _code.append(str(int(newest)))
+    return _code[0]
+
+
+def owner_mark(conn) -> Optional[str]:
+    try:
+        row = conn.execute("SELECT value FROM settings_kv WHERE key = ?", (OWNER_KEY,)).fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
+def owner_changed(repo) -> None:
+    """The owner just changed something (any write the app sends): what must show at once is
+    rebuilt on its next read."""
+    try:
+        repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?, ?) "
+                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                          (OWNER_KEY, str(time.time_ns())))
+        repo.conn.commit()
+    except Exception:
+        pass
 
 
 def set_night(running: bool) -> None:
@@ -134,30 +178,72 @@ def _age_s(entry: dict) -> float:
         return 1e9
 
 
-def _compute(repo, spec: Spec, variant: str) -> dict:
+def _compute(repo, spec: Spec, variant: str, keep_quick: bool = True) -> dict:
     """Build and store one reply on THIS thread, with ``repo``."""
     t0 = time.monotonic()
     k = _key(repo, spec, variant)
     gen = _gen.get(k, 0)
     fp = spec.fingerprint(repo.conn)          # read BEFORE building: a change during it shows
+    wrote = owner_mark(repo.conn)
     body = spec.build(repo)
     # the build itself may write (the brief offers an action): its own writes are not "news"
     fresh = spec.fresh_fingerprint(repo.conn) if spec.fresh_fingerprint else None
-    if _gen.get(k, 0) != gen:                 # marked dirty while it was being built
+    if spec.inline_when_missing and spec.fingerprint is spec.fresh_fingerprint:
+        fp = fresh                            # what the build itself wrote is not news
+    if _gen.get(k, 0) != gen or (spec.inline_when_missing and owner_mark(repo.conn) != wrote):                 # marked dirty while it was being built
         fp = fresh = None
     at = _now_iso()
     if spec.stamp and isinstance(body, dict):
         body[spec.stamp] = at
     entry = {"body": body, "computed_at": at, "fp": fp, "fresh_fp": fresh,
-             "day": date.today().isoformat(), "took_s": round(time.monotonic() - t0, 2)}
-    _save(repo, spec, variant, entry)
+             "day": date.today().isoformat(), "took_s": round(time.monotonic() - t0, 3),
+             "code": _code_mark()}
+    if keep_quick or not spec.live_under_s or entry["took_s"] >= spec.live_under_s:
+        _save(repo, spec, variant, entry)
+    else:                                     # a quick read writes nothing to the database
+        with _lock:
+            _mem[k] = entry
     return entry
 
 
-def build_background(spec: Spec, variant: str, path: str, force: bool = False
-                     ) -> Optional[threading.Thread]:
-    """Rebuild in a background thread with its own connection. None when one is already running
-    for this reply or one started within the gap (unless ``force``)."""
+def build_here(name: str, variant: str, path: str) -> None:
+    """One rebuild in the worker process (``app/read_worker.py``)."""
+    from app import stored_reads
+    from app.db import get_repo
+    spec = stored_reads.find(name, variant)
+    repo = get_repo()
+    try:
+        repo_path = _path(repo)
+        if path and repo_path != path:
+            raise RuntimeError("the worker has another database")
+        with _lock:
+            _mem.pop((repo_path, name, variant), None)
+        _compute(repo, spec, variant)
+    finally:
+        repo.close()
+
+
+def _built(k: tuple, gen: int, ok: bool) -> None:
+    """The worker finished: read its copy from the store, and if something changed meanwhile
+    mark it stale again."""
+    path, name, variant = k
+    with _lock:
+        _running.pop(k, None)
+        if ok:
+            _mem.pop(k, None)
+    if ok and _gen.get(k, 0) != gen:
+        from app.db import get_repo
+        repo = get_repo()
+        try:
+            mark_dirty(repo, name, variant)
+        finally:
+            repo.close()
+
+
+def build_background(spec: Spec, variant: str, path: str, force: bool = False):
+    """Rebuild behind the reader: in the worker process, or (no worker) on a thread with its
+    own connection. Returns something to ``join``; None when one started within the gap (unless
+    ``force``)."""
     k = (path, spec.name, variant)
     gap = spec.night_gap_s if _state["night"] else spec.min_gap_s
     with _lock:
@@ -167,21 +253,29 @@ def build_background(spec: Spec, variant: str, path: str, force: bool = False
             return None
         _last_start[k] = time.monotonic()
 
-        def run() -> None:
-            try:
-                from app.db import get_repo
-                with HEAVY:
-                    repo = get_repo()
-                    try:
-                        _compute(repo, spec, variant)
-                    finally:
-                        repo.close()
-            except Exception as exc:
-                log.warning("ready reply %s failed: %s", spec.name, type(exc).__name__)
-            finally:
-                with _lock:
-                    _running.pop(k, None)
-        th = threading.Thread(target=run, name=f"ready-{spec.name}", daemon=True)
+        gen = _gen.get(k, 0)
+        job = read_worker.submit({"name": spec.name, "variant": variant, "path": path},
+                                 lambda ok: _built(k, gen, ok))
+        if job is not None:
+            _running[k] = job
+            return job
+
+    def run() -> None:
+        try:
+            from app.db import get_repo
+            with HEAVY:
+                repo = get_repo()
+                try:
+                    _compute(repo, spec, variant)
+                finally:
+                    repo.close()
+        except Exception as exc:
+            log.warning("ready reply %s failed: %s", spec.name, type(exc).__name__)
+        finally:
+            with _lock:
+                _running.pop(k, None)
+    th = threading.Thread(target=run, name=f"ready-{spec.name}", daemon=True)
+    with _lock:
         _running[k] = th
     th.start()
     return th
@@ -204,27 +298,60 @@ def due(repo, spec: Spec, variant: str = "") -> str:
     return ""
 
 
+def _stored(spec: Spec, e: dict) -> dict:
+    body = e["body"]
+    if spec.stamp_stored and isinstance(body, dict):
+        body = dict(body)
+        body.setdefault("computed_at", e.get("computed_at"))
+    return body
+
+
+def _stale_now(repo, spec: Spec, e: dict) -> bool:
+    """A reply that must never look stale, and does."""
+    if not (spec.inline_when_changed and spec.fresh_fingerprint is not None):
+        return False
+    try:
+        return (spec.fresh_fingerprint(repo.conn) != e.get("fresh_fp")
+                or e.get("day") != date.today().isoformat()
+                or (spec.inline_when_missing and e.get("code") != _code_mark()))
+    except Exception:
+        return False
+
+
+def _on_request(repo, spec: Spec, variant: str) -> dict:
+    """Build on the request thread, one at a time."""
+    seen = _load(repo, spec, variant)
+    with _INLINE:
+        e = _load(repo, spec, variant)
+        if e is not None and e is not seen and not _stale_now(repo, spec, e):
+            return e["body"]                  # built while this one waited
+        return _compute(repo, spec, variant, keep_quick=False)["body"]
+
+
 def serve(repo, spec: Spec, variant: str = "") -> dict:
     """The reply for a request: stored, at once. See the module docstring."""
     e = _load(repo, spec, variant)
+    if e is None and spec.inline_when_missing:
+        return _on_request(repo, spec, variant)
     if e is not None:
-        if spec.inline_when_changed and spec.fresh_fingerprint is not None:
+        if spec.live_under_s and e.get("took_s", 0.0) < spec.live_under_s:
+            return _compute(repo, spec, variant, keep_quick=False)["body"]
+        if _stale_now(repo, spec, e):
             try:
-                if (spec.fresh_fingerprint(repo.conn) != e.get("fresh_fp")
-                        or e.get("day") != date.today().isoformat()):
-                    return _compute(repo, spec, variant)["body"]
+                return _on_request(repo, spec, variant)
             except Exception:
-                pass
+                if spec.inline_when_missing:
+                    raise                      # as the live read did: an error, not old data
         why = due(repo, spec, variant)
         if why:
             build_background(spec, variant, _path(repo), force=(why == "day"))
-        return e["body"]
+        return _stored(spec, e)
     th = build_background(spec, variant, _path(repo), force=True)
     if th is not None:
         th.join(FIRST_WAIT_S)
         e = _load(repo, spec, variant)
         if e is not None:
-            return e["body"]
+            return _stored(spec, e)
     return spec.empty(repo)
 
 

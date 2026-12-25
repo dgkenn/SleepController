@@ -69,6 +69,10 @@ def _startup() -> None:
     from app.db import init_schema
     init_schema()  # run the engine + dashboard DDL/migrations ONCE, not on every request/tick
     ensure_bootstrap_user()
+    # Long analyses run in a child process, not under this one's interpreter lock.
+    from app import read_worker
+    from sleepctl.learning import drivers
+    drivers.OFFLOAD = read_worker.offload_drivers if read_worker.enabled() else None
     # Optional: connect the work-shift calendar from CALENDAR_ICS_URL (deploy/.env) without the UI.
     try:
         repo = get_repo()
@@ -788,7 +792,8 @@ def app_crashes_list(repo=Depends(repo_dep), user: str = AuthDep):
 def review_weekly(repo=Depends(repo_dep), user: str = AuthDep):
     """The last 7 nights vs the 4 weeks before, the disruptors that showed up, and one
     suggestion (a ready-made experiment when one fits). sleepctl/learning/weekly_review.py."""
-    return services.weekly_review(repo)
+    from app import stored_reads
+    return stored_reads.serve(repo, "weekly")
 
 
 class NudgesBody(BaseModel):
@@ -866,8 +871,13 @@ def watch_today(repo=Depends(repo_dep), user: str = AuthDep):
     """The day at a glance for the Watch (and the phone's Home): tonight's bed/caffeine times,
     last night, today's caffeine/daylight/drinks, the body clock, a travel plan's day. The Watch
     chooses its screen from this, the clock, and whether it can reach the box at home."""
+    from app import stored_reads
+    return stored_reads.serve(repo, "watch_today")
+
+
+def watch_today_live(repo):
     try:
-        audit = sleep_audit(repo=repo, user=user)
+        audit = sleep_audit(repo=repo, user="")
     except Exception:
         audit = None
     return services.watch_today(repo, audit)
@@ -890,8 +900,13 @@ def day_plan(repo=Depends(repo_dep), user: str = AuthDep):
 def day_energy(repo=Depends(repo_dep), user: str = AuthDep):
     """Today's alertness forecast (sleep pressure + body clock + sleep inertia) every 15 min,
     the best focus window, the afternoon dip, and today's calendar events laid over it."""
+    from app import stored_reads
+    return stored_reads.serve(repo, "day_energy")
+
+
+def day_energy_live(repo):
     try:
-        audit = sleep_audit(repo=repo, user=user)
+        audit = sleep_audit(repo=repo, user="")
     except Exception:
         audit = None
     from app import day_features
@@ -929,8 +944,8 @@ def _plan_onset_latency(repo):
 def disruptor_outcomes(repo=Depends(repo_dep), user: str = AuthDep):
     """Nights with vs without each candidate disruptor (check-in chips, late onset, warm room,
     short night before), on Watch-measured outcomes and how rested you felt."""
-    from sleepctl.learning import disruptors
-    return disruptors.analyse(repo.conn)
+    from app import stored_reads
+    return stored_reads.serve(repo, "disruptors")
 
 
 @app.get("/outcomes/felt")
@@ -2490,7 +2505,9 @@ def _health_watchdog_loop() -> None:
                     pass
                 tick += 1
                 if tick % _ML_REC_REFRESH_EVERY_N_TICKS == 0:
-                    services.refresh_ml_recommendation_cache(repo)
+                    from app import read_worker
+                    if read_worker.submit({"job": "ml_rec"}, lambda ok: None) is None:
+                        services.refresh_ml_recommendation_cache(repo)
             finally:
                 repo.close()
         except Exception:
@@ -4228,8 +4245,13 @@ def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
     """Caffeine on board now, the day's curve, projected mg at bedtime, a personal "last coffee
     by" time (< threshold at lights-out), and what late caffeine did to deep sleep / onset.
     sleepctl/learning/caffeine_model.py."""
+    from app import stored_reads
+    return stored_reads.serve(repo, "day_caffeine")
+
+
+def day_caffeine_live(repo):
     from sleepctl.learning import caffeine_model
-    bed, _ = _tonight_bed_wake(repo, user)
+    bed, _ = _tonight_bed_wake(repo, "")
     return _with_nudge_gate(repo, "caffeine", caffeine_model.summary(repo.conn, in_bed_by=bed))
 
 
@@ -4237,8 +4259,13 @@ def day_caffeine(repo=Depends(repo_dep), user: str = AuthDep):
 def day_light(repo=Depends(repo_dep), user: str = AuthDep):
     """Today's daylight against the morning target, day goal and evening-dimming window, plus
     whether the body clock is drifting from the schedule. sleepctl/learning/daylight_score.py."""
+    from app import stored_reads
+    return stored_reads.serve(repo, "day_light")
+
+
+def day_light_live(repo):
     from sleepctl.learning import daylight_score
-    bed, wake = _tonight_bed_wake(repo, user)
+    bed, wake = _tonight_bed_wake(repo, "")
     return _with_nudge_gate(repo, "daylight",
                             daylight_score.score(repo.conn, in_bed_by=bed, scheduled_wake=wake))
 
@@ -4247,8 +4274,13 @@ def day_light(repo=Depends(repo_dep), user: str = AuthDep):
 def day_meals(repo=Depends(repo_dep), user: str = AuthDep):
     """Today's eating window, a "kitchen closes" time (bedtime - 3 h), and what late dinners do
     to your onset / deep sleep / HRV. sleepctl/learning/meal_timing.py."""
+    from app import stored_reads
+    return stored_reads.serve(repo, "day_meals")
+
+
+def day_meals_live(repo):
     from sleepctl.learning import meal_timing
-    bed, _ = _tonight_bed_wake(repo, user)
+    bed, _ = _tonight_bed_wake(repo, "")
     return _with_nudge_gate(repo, "meal", meal_timing.today(repo.conn, in_bed_by=bed))
 
 

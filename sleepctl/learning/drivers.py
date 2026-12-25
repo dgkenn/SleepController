@@ -310,6 +310,10 @@ KV_KEY = "drivers_analysis_v1"
 #: computes on the reader's time. Background threads and tests leave it False.
 READER: contextvars.ContextVar = contextvars.ContextVar("drivers_reader", default=False)
 
+#: set by the API (app/read_worker.py): run a refresh in another process, so it never holds the
+#: API's interpreter lock. ``(path, today, days) -> something to join``, or None: use a thread.
+OFFLOAD = None
+
 _flights: dict = {}
 _last_kick: dict = {}
 
@@ -487,6 +491,10 @@ def refresh_async(conn, today: Optional[date] = None, days: Optional[int] = None
         if not force and time.monotonic() - _last_kick.get(key, -1e9) < MIN_GAP_S:
             return None
         _last_kick[key] = time.monotonic()
+    if OFFLOAD is not None:
+        job = OFFLOAD(path, today, days)
+        if job is not None:
+            return job
 
     def run() -> None:
         from sleepctl.learning.heavy import HEAVY

@@ -109,7 +109,8 @@ def _warm(repo, now: datetime, out: dict) -> None:
     if _night_running(repo):
         return
     from sleepctl.learning import drivers
-    drivers.analyse(repo.conn, today=now.date(), use_cache=True)
+    if drivers.OFFLOAD is None or drivers.refresh_async(repo.conn, now.date()) is None:
+        drivers.analyse(repo.conn, today=now.date(), use_cache=True)
     out["drivers"] = True
     try:
         import importlib

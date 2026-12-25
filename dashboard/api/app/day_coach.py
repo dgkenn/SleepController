@@ -260,7 +260,8 @@ def send_day_nudges(repo, now: Optional[datetime] = None) -> list:
 # ------------------------------------------------------------------ routes
 @router.get("/day/nap-coach")
 def nap_coach_get(repo=Depends(repo_dep), user: str = AuthDep):
-    return nap_coach(repo)
+    from app import stored_reads
+    return stored_reads.serve(repo, "nap_coach")
 
 
 class NapArmBody(BaseModel):
@@ -297,7 +298,8 @@ def nap_coach_arm(body: NapArmBody | None = None, repo=Depends(repo_dep), user: 
 
 @router.get("/day/shower")
 def shower_get(repo=Depends(repo_dep), user: str = AuthDep):
-    return shower(repo)
+    from app import stored_reads
+    return stored_reads.serve(repo, "shower")
 
 
 @router.get("/day/air")
@@ -308,7 +310,8 @@ def day_air_get(claim: bool = False, room: Optional[str] = None, repo=Depends(re
 
 @router.get("/reports/monthly")
 def monthly_get(repo=Depends(repo_dep), user: str = AuthDep):
-    return monthly(repo)
+    from app import stored_reads
+    return stored_reads.serve(repo, "monthly")
 
 
 class DayNudgesBody(BaseModel):
