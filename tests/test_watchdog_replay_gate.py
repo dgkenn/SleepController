@@ -91,7 +91,7 @@ def _box(tmp_path, mode):
 def _self_update(box):
     functions = "".join(_fn(n) for n in (
         "Get-HeadSha", "Read-ShaRecord", "Read-LastKnownGood", "Save-PendingRollback",
-        "Write-UpdateResult", "Write-ReplayWarn", "Invoke-ReplayGate", "Handle-UpdateRequest",
+        "Write-UpdateResult", "Get-ReplayCrash", "Write-ReplayWarn", "Invoke-ReplayGate", "Handle-UpdateRequest",
         "Invoke-DeployRollback"))
     script = box.parent / "run.ps1"
     script.write_text(f"""
@@ -151,4 +151,7 @@ def test_anything_but_a_real_fail_lets_the_update_through(tmp_path, mode, verdic
     assert (run / "restart.request").read_text().strip() == "all"
     if rule:
         saved = json.loads((run / "replay-gate.result").read_text(encoding="utf-8-sig"))
-        assert saved["rules"] == [rule]
+        assert saved["rules"][0] == rule
+        # what ended it, by type name only: the message ("boom") stays on the computer
+        assert saved["rules"][1:] == {"crash": ["runtimeerror"],
+                                      "bad-call": ["unknown_error"]}.get(mode, [])
