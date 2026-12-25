@@ -858,7 +858,7 @@ final class AppModel {
 
     /// "I was awake" on the night screen: an awakening for tonight's record; the night goes on.
     func noteAwake() async {
-        await run("awakeMark") { try await self.api.nightAwake(reason: "unexplained") }
+        await run("awakeMark") { try await self.api.nightAwake(reason: "unexplained", source: "phone") }
     }
 
     func endSession() async {
