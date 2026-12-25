@@ -9,6 +9,8 @@ struct BedControlSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var manualDial: Double = -4
     @State private var loaded = false
+    /// The last limit chosen, for switching it back on.
+    @AppStorage("autoMax.last") private var lastLimit = AutoLimitText.defaultF
 
     var body: some View {
         let _ = PerfProbe.render("BedControlSheet")
@@ -43,6 +45,10 @@ struct BedControlSheet: View {
                 } footer: {
                     Text(roomLine)
                 }
+                // an older box has no such setting
+                if model.status?.autoLimit != nil {
+                    limitSection
+                }
                 Section("Power") {
                     Toggle("Bed on", isOn: Binding<Bool>(
                         get: { model.shownPower },
@@ -58,6 +64,38 @@ struct BedControlSheet: View {
             }
             .onAppear(perform: loadFromStatus)
         }
+    }
+
+    private var limitSection: some View {
+        let shown: Double = model.shownAutoMax
+        return Section {
+            Toggle(AutoLimitText.title, isOn: Binding<Bool>(
+                get: { model.shownAutoMax > 0 },
+                set: { (on: Bool) in setLimit(on ? lastLimit : 0) }))
+                .accessibilityIdentifier("control.autoMax")
+            if shown > 0 {
+                Stepper(value: Binding<Double>(
+                    get: { model.shownAutoMax },
+                    set: { (f: Double) in setLimit(f) }),
+                        in: AutoLimitText.lowF...AutoLimitText.highF, step: 1) {
+                    Text(AutoLimitText.value(shown)).monospacedDigit().bold()
+                }
+            }
+            SendStateLine(phase: model.phase("autoMax"), retry: { retryLimit() })
+        } footer: {
+            Text(AutoLimitText.help)
+        }
+    }
+
+    private func setLimit(_ f: Double) {
+        let v: Double = f > 0 ? AutoLimitText.clamp(f) : 0
+        if v > 0 { lastLimit = v }
+        Task { await model.setAutoMax(v) }
+    }
+
+    private func retryLimit() {
+        guard let f = model.failedAutoMax else { return }
+        setLimit(f)
     }
 
     private func modeLine(_ mode: String) -> String {

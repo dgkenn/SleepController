@@ -4,8 +4,9 @@ import UserNotifications
 /// Ten-second check-ins without opening the app: local notifications whose buttons are the
 /// answers (Shared/CheckinPlan.swift decides when and what).
 ///
-///   morning   "How did you sleep?" Poor / OK / Great  -> POST /checkin (rested)
-///             then "How was the bed?" Too cold / Just right / Too warm -> POST /checkin/comfort
+///   morning   "How was the bed?" Too cold / Just right / Too warm -> POST /checkin/comfort
+///             then "How did you sleep?" Poor / OK / Great  -> POST /checkin (rested)
+///             (the bed is not asked again once answered for that night, on any device)
 ///   evening   "Any drinks today?" None / One / Two or more
 ///             then "Finished eating for today?" then "How stressful was today?"
 ///             -> POST /checkin/evening, one answer at a time (drinks also go to Health)
@@ -36,6 +37,7 @@ final class CheckinNotifications: @unchecked Sendable {
         static let wasRunning = "checkin.plan.running"
         static let morningAt = "checkin.morning.at"
         static let morningSilent = "checkin.morning.silent"
+        static let morningQuestion = "checkin.morning.question"
         static let morningAsked = "checkin.morning.asked"
         static let eveningAt = "checkin.evening.at"
         static let eveningAsked = "checkin.evening.asked"
@@ -150,10 +152,15 @@ final class CheckinNotifications: @unchecked Sendable {
             cancel(Self.morningID, key: Key.morningAt)
             return
         }
-        if p == pending { return }
+        // while the night runs, the bed's answer on record is the night before's
+        var bedAnswered = false
+        if !running { bedAnswered = (try? await APIClient.shared.comfortAnswered()) ?? false }
+        let question = CheckinQuestion.morningFirst(bedAnswered: bedAnswered)
+        if p == pending, defaults.string(forKey: Key.morningQuestion) == question.rawValue { return }
         defaults.set(p.at, forKey: Key.morningAt)
         defaults.set(p.silent, forKey: Key.morningSilent)
-        schedule(id: Self.morningID, question: .rested, at: p.at, silent: p.silent)
+        defaults.set(question.rawValue, forKey: Key.morningQuestion)
+        schedule(id: Self.morningID, question: question, at: p.at, silent: p.silent)
     }
 
     private func planEvening(now: Date, running: Bool, today: WatchToday?, quiet: QuietHours) async {
@@ -252,6 +259,9 @@ final class CheckinNotifications: @unchecked Sendable {
                 if let t = CheckinAction.boxTemperature(word) {
                     try await APIClient.shared.comfort(temperature: t)
                 }
+                // the morning's notification has been answered, whatever follows
+                defaults.set(Date(), forKey: Key.morningAsked)
+                cancel(Self.morningID, key: Key.morningAt)
             case .drinks(let n):
                 try await APIClient.shared.eveningCheckin(drinks: n)
                 defaults.set(Date(), forKey: Key.eveningAsked)
@@ -275,7 +285,12 @@ final class CheckinNotifications: @unchecked Sendable {
             tell(title: "Not saved", body: "Couldn't reach your bed's computer. Open the app to answer.")
             return
         }
-        if let next = action.question.next {
+        var next: CheckinQuestion? = action.question.next
+        // "How did you sleep?" already answered (the app, the Watch): not asked again
+        if next == .rested, let c = try? await APIClient.shared.checkinStatus(), c.due == false {
+            next = nil
+        }
+        if let next {
             // straight away, without a sound: you are already looking at the phone
             schedule(id: Self.followID + "." + next.rawValue, question: next, at: nil, silent: true)
         }

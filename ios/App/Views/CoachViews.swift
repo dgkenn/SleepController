@@ -176,6 +176,10 @@ struct CheckinCard: View {
     @State private var onset: String?
     @State private var factors: Set<String> = []
     @State private var saved = false
+    /// "How was the bed?": the answer tapped here, and whether it was already answered
+    /// elsewhere (then it is not asked).
+    @State private var bedWord: String?
+    @State private var bedAnswered = false
     /// On its own screen (opened from the Bed tab): says so when nothing is due.
     var standalone = false
 
@@ -192,6 +196,7 @@ struct CheckinCard: View {
                     Label("Saved. Your bed learns from every answer.", systemImage: "checkmark.circle.fill")
                         .font(.subheadline).foregroundStyle(Theme.good)
                 } else {
+                    if !bedAnswered { bedQuestion }
                     Text("How rested do you feel?").font(.headline)
                     HStack(spacing: 8) {
                         ForEach(1...5, id: \.self) { n in
@@ -251,11 +256,38 @@ struct CheckinCard: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
+            .task {
+                if bedWord == nil { bedAnswered = await model.comfortAnswered() }
+            }
         } else if standalone {
             Card {
                 SectionLabel(text: "Morning check-in")
                 Text("Nothing to check in right now. It opens each morning after a night in bed.")
                     .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Asked first, saved on the tap: the same three answers as the notification and the Watch.
+    @ViewBuilder private var bedQuestion: some View {
+        Text(CheckinQuestion.temperature.title).font(.headline)
+        HStack(spacing: 8) {
+            ForEach(CheckinQuestion.temperature.answers) { (c: CheckinChoice) in
+                bedChoice(c)
+            }
+        }
+        SendStateLine(phase: model.phase("comfort"))
+    }
+
+    @ViewBuilder private func bedChoice(_ c: CheckinChoice) -> some View {
+        if case .temperature(let w) = c.action {
+            choice(c.title, selected: bedWord == w, id: "checkin.bed.\(w)") {
+                guard let t = CheckinAction.boxTemperature(w) else { return }
+                bedWord = w
+                Task {
+                    await model.answerComfort(t)
+                    if model.phase("comfort").isFailed { bedWord = nil }
+                }
             }
         }
     }

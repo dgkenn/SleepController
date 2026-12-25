@@ -131,7 +131,7 @@ public enum LocalNotify {
         defaultsKey: "notify.workAir", defaultOn: true)
     public static let morningCheckin = LocalNotifyKind(
         key: "checkin_morning", group: "reports", title: "Morning check-in",
-        why: "After you get up: how you slept and how the bed felt, answered with one tap each.",
+        why: "After you get up: how the bed felt and how you slept, answered with one tap each.",
         defaultsKey: "notify.checkin.morning", defaultOn: true)
     public static let eveningCheckin = LocalNotifyKind(
         key: "checkin_evening", group: "reports", title: "Evening check-in",

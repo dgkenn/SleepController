@@ -148,6 +148,11 @@ let exps = await check("Experiments · list") { try await api.experiments() }
 if let id = exps?.first?.id {
     _ = await check("Experiments · analysis (\(id))") { try await api.analyzeExperiment(id: id) }
 }
+// a box without the report answers 404 (the app hides the row): only a bad reply fails
+_ = await check("Bed · last night's report") { () -> BedReport? in
+    do { return try await api.bedReport() }
+    catch let e as APIError where e.endpointMissing { return nil }
+}
 _ = await check("Bed · insight now") { try await api.insightNow().raw }
 _ = await check("Bed · insight feed") { try await api.insightFeed(limit: 20).feed }
 _ = await check("Watch · today") { try await api.watchToday() }

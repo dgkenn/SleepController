@@ -180,7 +180,7 @@ public final class APIClient: @unchecked Sendable {
     public static func patience(method: String, path: String) -> TimeInterval? {
         guard method == "GET" else { return nil }
         let slow: [String] = ["/datacenter/", "/biomarkers", "/reports/", "/review/", "/fitness/",
-                              "/outcomes/", "/insights/feed", "/insights/alcohol", "/insights/mood",
+                              "/outcomes/", "/bed/report", "/insights/feed", "/insights/alcohol", "/insights/mood",
                               "/nights"]
         for prefix in slow where path.hasPrefix(prefix) {
             return 20

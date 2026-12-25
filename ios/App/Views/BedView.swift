@@ -363,7 +363,8 @@ struct MoreList: View {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { item in
                     if item.offset > 0 { Divider().padding(.leading, 54) }
                     NavigationLink(value: item.element.screen) {
-                        BedRow(icon: item.element.icon, title: item.element.title, value: item.element.value)
+                        BedRow(icon: item.element.icon, title: item.element.title,
+                               sub: item.element.sub, value: item.element.value)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier(item.element.id)
@@ -380,7 +381,8 @@ struct MoreList: View {
                             checkinDue: model.checkinDue,
                             lastNightH: BedMore.lastNightHours(model.recentNights),
                             planLabel: model.today?.dayPlan?.label, setupDone: done,
-                            setupTotal: items.count, setupHidden: setupHidden)
+                            setupTotal: items.count, setupHidden: setupHidden,
+                            bedReport: model.bedReport)
     }
 }
 
@@ -420,6 +422,8 @@ struct BedDetail: View {
             AlarmEditor()
         case .control:
             BedControlSheet()
+        case .bedReport:
+            BedReportView()
         }
     }
 }
