@@ -108,8 +108,9 @@ def last_night_get(date: str = "", repo=Depends(_repo), user: str = AuthDep):
             datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(400, "date must be YYYY-MM-DD")
-    if date:                                   # a named night: as it was, on this thread
-        return last_night(repo, date)
+    if date:                                   # a named night
+        from app import stored_reads
+        return stored_reads.serve(repo, "past_night", date)
     from app import data_replies, ready_reply
     return ready_reply.serve(repo, data_replies.LAST_NIGHT)
 
@@ -172,7 +173,7 @@ def today(repo, now: Optional[datetime] = None) -> dict:
 
     def movement():
         from app import movement_api
-        return movement_api.day_movement(repo=repo, user="")
+        return movement_api.day_movement_live(repo)
 
     def daylight():
         from sleepctl.learning import daylight_score
@@ -207,7 +208,8 @@ def today(repo, now: Optional[datetime] = None) -> dict:
 
 @router.get("/datacenter/today")
 def today_get(repo=Depends(_repo), user: str = AuthDep):
-    return today(repo)
+    from app import stored_reads
+    return stored_reads.serve(repo, "today")
 
 
 # ------------------------------------------------------------------ trends / drivers / records
@@ -231,6 +233,11 @@ def drivers_get(repo=Depends(_repo), user: str = AuthDep):
 
 @router.get("/datacenter/records")
 def records_get(repo=Depends(_repo), user: str = AuthDep):
+    from app import stored_reads
+    return stored_reads.serve(repo, "records")
+
+
+def records_live(repo) -> dict:
     from sleepctl.learning import drivers, records
     findings = _safe(lambda: drivers.analyse(repo.conn).get("findings"), [])
 
@@ -270,6 +277,12 @@ def profiles_get(days: int = 30, repo=Depends(_repo), user: str = AuthDep):
     from sleepctl.learning import profiles
     if days not in profiles.DAYS:
         raise HTTPException(400, "days must be 14, 30 or 90")
+    from app import stored_reads
+    return stored_reads.serve(repo, "profiles", str(days))
+
+
+def profiles_live(repo, days: int) -> dict:
+    from sleepctl.learning import profiles
     return profiles.build(repo.conn, days=days)
 
 
@@ -279,6 +292,12 @@ def deviations_get(days: int = 30, repo=Depends(_repo), user: str = AuthDep):
     from sleepctl.learning import deviations
     if days not in deviations.DAYS:
         raise HTTPException(400, "days must be 14, 30 or 60")
+    from app import stored_reads
+    return stored_reads.serve(repo, "deviations", str(days))
+
+
+def deviations_live(repo, days: int) -> dict:
+    from sleepctl.learning import deviations
     return deviations.build(repo.conn, days=days)
 
 
@@ -287,11 +306,22 @@ def nights_stacked_get(days: int = 14, repo=Depends(_repo), user: str = AuthDep)
     from sleepctl.learning import stacked_nights
     if days not in stacked_nights.DAYS:
         raise HTTPException(400, "days must be 7, 14 or 30")
+    from app import stored_reads
+    return stored_reads.serve(repo, "stacked", str(days))
+
+
+def stacked_live(repo, days: int) -> dict:
+    from sleepctl.learning import stacked_nights
     return stacked_nights.build(repo.conn, days=days)
 
 
 @router.get("/datacenter/weeks")
 def weeks_get(repo=Depends(_repo), user: str = AuthDep):
+    from app import stored_reads
+    return stored_reads.serve(repo, "weeks")
+
+
+def weeks_live(repo) -> dict:
     from sleepctl.learning import weeks
     return weeks.build(repo.conn)
 
@@ -661,7 +691,8 @@ def night_timeline_get(date: str = "", repo=Depends(_repo), user: str = AuthDep)
             datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(400, "date must be YYYY-MM-DD")
-    return night_timeline(repo, date or None)
+    from app import stored_reads
+    return stored_reads.serve(repo, "timeline", date)
 
 
 # ------------------------------------------------------------------ the system, in one read
@@ -749,9 +780,10 @@ def system(repo) -> dict:
                 "min_nights": (s.get("gate") or {}).get("min_nights")}
 
     def model():
-        m = services.ml_overview(repo)
-        return {"confidence": m.get("model_confidence"), "clean_nights": m.get("clean_nights"),
-                "min_nights": m.get("min_nights")}
+        # the model is refitted over every night ever: stored (app/stored_reads.py)
+        from app import stored_reads
+        m = stored_reads.serve(repo, "system_model")
+        return {k: m.get(k) for k in ("confidence", "clean_nights", "min_nights")}
 
     def biomarkers():
         from sleepctl.biomarkers import engine

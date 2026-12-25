@@ -39,8 +39,41 @@ CONTROL_PATHS = ("/status", "/health", "/checkin/status", "/watch/today")
 CONTROL_PREFIXES = ("/tonight",)
 
 
+#: Reads answered from a stored copy (app/stored_reads.py, app/data_replies.py): they take no
+#: turn, so a slow live read never holds them; what one must build is serialised inside
+#: ``ready_reply``.
+STORED_PATHS = ("/brief", "/day/caffeine", "/day/light", "/day/meals", "/day/energy",
+                "/day/movement", "/day/nap-coach", "/day/shower", "/insights/feed",
+                "/insights/now", "/review/weekly", "/outcomes/disruptors", "/reports/monthly",
+                "/datacenter/summary", "/datacenter/last-night", "/datacenter/today",
+                "/datacenter/records", "/datacenter/profiles", "/datacenter/trends", "/datacenter/deviations",
+                "/datacenter/nights-stacked", "/datacenter/weeks",
+                "/datacenter/night-timeline")
+
+#: Writes that are sensors and the phone reporting, not the owner changing something.
+FEED_PREFIXES = ("/apple/", "/watch/ingest", "/signals/", "/nightstand/", "/bcg/", "/hr/",
+                 "/hds", "/pod/", "/bedtemp/", "/room/", "/presence", "/push/", "/app/crash",
+                 "/auth/")
+
+
+#: longest a reply waits for the note of the owner's change
+OWNER_NOTE_S = 0.5
+
+
+def _owner_wrote() -> None:
+    from app import ready_reply
+    from app.db import get_repo
+    repo = get_repo()
+    try:
+        ready_reply.owner_changed(repo)
+    finally:
+        repo.close()
+
+
 def lane_of(path: str) -> str:
     p = (path or "").rstrip("/") or "/"
+    if p in STORED_PATHS:
+        return "stored"
     if p in CONTROL_PATHS or p.startswith(CONTROL_PREFIXES):
         return "control"
     return "heavy"
@@ -73,7 +106,7 @@ class OneReadAtATime:
 
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") != "http" or scope.get("method") != "GET":
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, self._noting_writes(scope, send))
             return
         reader = READER.set(True)
         try:
@@ -84,8 +117,26 @@ class OneReadAtATime:
         finally:
             READER.reset(reader)
 
+    def _noting_writes(self, scope, send):
+        """A change the owner made is noted BEFORE it is answered, so the read the app makes
+        next already shows it."""
+        if (scope.get("type") != "http" or scope.get("method") not in ("POST", "PUT", "DELETE")
+                or (scope.get("path") or "").startswith(FEED_PREFIXES)):
+            return send
+
+        async def noting(message) -> None:
+            if message.get("type") == "http.response.start" and message.get("status", 500) < 300:
+                try:
+                    # never holds a change of yours back: a busy database gets a moment
+                    await asyncio.wait_for(asyncio.to_thread(_owner_wrote), OWNER_NOTE_S)
+                except (Exception, asyncio.TimeoutError):
+                    pass
+            await send(message)
+        return noting
+
     async def _turn(self, scope, receive, send) -> None:
-        lock = self._lock_here(lane_of(scope.get("path") or ""))
+        lane = lane_of(scope.get("path") or "")
+        lock = asyncio.Lock() if lane == "stored" else self._lock_here(lane)
         t0 = time.monotonic()
         await lock.acquire()
         waited = time.monotonic() - t0

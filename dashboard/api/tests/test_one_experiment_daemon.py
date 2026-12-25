@@ -35,6 +35,21 @@ def test_only_the_chosen_experiment_varies():
     assert kept["owner"] == owner and owner not in kept["held"]
 
 
+def test_every_candidate_can_be_asked_about():
+    """2026-12-25 on the box: one check imported a name that does not exist and was skipped."""
+    d, repo = _fresh()
+    skipped = []
+    d._skip = lambda what, exc, **k: skipped.append((what, repr(exc)))
+    names = d._experiment_candidates()
+    assert skipped == [] and set(names) <= set(night_arbiter.ALL)
+    from sleepctl.eval.efficacy import set_efficacy_config
+    set_efficacy_config(repo, {"enabled": True})
+    try:
+        assert "efficacy_standing" in d._experiment_candidates()
+    finally:
+        set_efficacy_config(repo, {"enabled": False})
+
+
 def test_an_experiment_you_start_takes_the_night():
     d, repo = _fresh()
     d._attach_profiles(d.cycle.controller)

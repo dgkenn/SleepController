@@ -603,6 +603,23 @@ wake time read "18 min later / earlier than ...".
   the per-night outcome values the finding was computed from (`with` = the factor was present),
   newest first, at most 120.
 
+## Stored replies (2026-12-25)
+
+The reads the app makes on opening Home, Watch and Data are answered from a stored copy once one
+takes more than 0.12 s to compute (`app/stored_reads.py`, `app/ready_reply.py`); a stored copy
+carries `computed_at`.
+
+- **Now** reads (`/watch/today`, `/insights/*`, `/day/*`, `/datacenter/today`, the night
+  timeline): rebuilt on the request when the owner did something (any write from the app, what the
+  phone logged to Health, what the bed is doing), otherwise served stored and refreshed behind.
+- **History** reads (records, deviations, nights compared, rhythms, weeks, the reports): served
+  stored, rebuilt when a night or a check-in lands, or hourly. A check-in shows there on the read
+  after next.
+- Rebuilds, the drivers analysis and the model refit run in one low-priority child process
+  (`app/read_worker.py`) that ends with the API, so they never hold its interpreter lock.
+  `SLEEPCTL_READ_WORKER=0` puts them back on threads; `SLEEPCTL_LIVE_UNDER_S` moves the 0.12 s.
+- Stored reads take no turn in the read queue (`app/read_queue.py`).
+
 ## Health snapshot
 
 `data_center` in `latest.json` (public): `{"nights": {"ours", "apple_reference",
