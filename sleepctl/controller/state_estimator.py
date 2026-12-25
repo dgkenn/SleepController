@@ -306,7 +306,7 @@ def _absolute_wake(frame, cfg, resting_hr) -> bool:
     return frame.heart_rate >= float(resting_hr) + float(delta)
 
 
-def _actigraphy_wake(frame, cfg) -> bool:
+def _actigraphy_wake(frame, cfg, pim: Optional[float] = None) -> bool:
     """True when the wearable's OWN accelerometer counts say the body is moving right now.
 
     Validated against hard labels: the timestamps of messages the user typed during the night
@@ -333,7 +333,7 @@ def _actigraphy_wake(frame, cfg) -> bool:
     if not hist:
         return False
     window_s = float(getattr(t, "est_stage_actigraphy_wake_window_s", 60.0))
-    thresh = float(getattr(t, "est_stage_actigraphy_wake_pim", 5.0))
+    thresh = float(pim if pim is not None else getattr(t, "est_stage_actigraphy_wake_pim", 5.0))
     try:
         last_t = max(float(s[0]) for s in hist)
         recent_counts = [float(s[1]) for s in hist if float(s[0]) >= last_t - window_s]
@@ -360,7 +360,8 @@ def estimate_sleep_stage(frame, sleep_hr_base, recent, cfg, *,
         return (SleepStage.AWAKE, round(t.est_stage_max_conf, 3), "absolute_wake")
     # Accelerometer wake evidence, for the same reason: the learned stager scored 2/6 against
     # message-timestamp ground truth on a real night, calling three of the misses REM.
-    if _actigraphy_wake(frame, cfg):
+    if (getattr(t, "est_stage_motion_label_enabled", True)
+            and _actigraphy_wake(frame, cfg, getattr(t, "est_stage_motion_label_pim", None))):
         return (SleepStage.AWAKE, round(t.est_stage_max_conf, 3), "actigraphy_wake")
     # PERSONAL STAGER (ml.personal_stager). Always stamps this epoch's full feature vector on
     # the frame for the train/serve log; answers ONLY once its leave-one-night-out gate has

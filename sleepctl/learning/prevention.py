@@ -33,28 +33,31 @@ MIN_PER_ARM = 15
 HORIZON_MIN = 45.0
 
 
-def _rows(conn) -> list:
+def _rows(conn, direction: str = "warm") -> list:
+    """``(applied, caused_wake, dose_f, ts, randomised)`` of the resolved episodes that moved
+    (or would have moved) the bed in ``direction``; warm and cool are never pooled. Rows from
+    before the direction was recorded are warm, and were all randomised."""
     try:
         from sleepctl.learning import bed_faults
         void = tuple(sorted(set(VOID_NIGHTS) | bed_faults.nights(conn)))
-        marks = ",".join("?" * len(void))
-        return conn.execute(
-            "SELECT applied, caused_wake, dose_f, ts FROM steer_events "
-            f"WHERE maneuver = 'preempt' AND resolved = 1 AND "
-            f"COALESCE(night_date, '') NOT IN ({marks})", void).fetchall()
+        have = {r[1] for r in conn.execute("PRAGMA table_info(steer_events)").fetchall()}
+        way = "COALESCE(direction, 'warm')" if "direction" in have else "'warm'"
+        rnd = "COALESCE(randomised, 1)" if "randomised" in have else "1"
+        dose = "dose_f" if "dose_f" in have else "NULL"
+        where, args = f"maneuver = 'preempt' AND resolved = 1 AND {way} = ?", [direction]
+        if "night_date" in have:
+            where += f" AND COALESCE(night_date, '') NOT IN ({','.join('?' * len(void))})"
+            args += void
+        return conn.execute(f"SELECT applied, caused_wake, {dose}, ts, {rnd} FROM steer_events "
+                            f"WHERE {where}", args).fetchall()
     except Exception:
-        try:
-            return [(r[0], r[1], None, r[2]) for r in conn.execute(
-                "SELECT applied, caused_wake, ts FROM steer_events "
-                "WHERE maneuver = 'preempt' AND resolved = 1").fetchall()]
-        except Exception:
-            return []
+        return []
 
 
 def dose_policy(conn, ladder: List[float]) -> Dict[float, tuple]:
-    """{dose: (alpha, beta)} of P(no awakening followed) for acted episodes at that dose."""
+    """{dose: (alpha, beta)} of P(no awakening followed) for acted WARM episodes at that dose."""
     pol = {float(d): list(PRIOR) for d in ladder}
-    for applied, woke, dose, _ in _rows(conn):
+    for applied, woke, dose, _, _r in _rows(conn):
         if not applied or dose is None or woke is None:
             continue
         d = min(pol, key=lambda x: abs(x - float(dose)))
@@ -68,8 +71,8 @@ def _rate(n_woke: int, n: int) -> Optional[float]:
     return round(n_woke / n, 3) if n else None
 
 
-def summary(conn) -> dict:
-    rows = _rows(conn)
+def _verdict(conn, direction: str) -> dict:
+    rows = [r for r in _rows(conn, direction) if r[4]]     # randomised nights only
     acted = [r for r in rows if r[0] and r[1] is not None]
     held = [r for r in rows if not r[0] and r[1] is not None]
     ra, rh = _rate(sum(1 for r in acted if r[1]), len(acted)), _rate(
@@ -81,18 +84,24 @@ def summary(conn) -> dict:
         z = diff / se
         verdict = ("prevents awakenings" if z > 1.64 else
                    "makes awakenings more likely" if z < -1.64 else "no clear effect yet")
+    return {"acted": len(acted), "withheld": len(held), "wake_rate_acted": ra,
+            "wake_rate_withheld": rh, "prevented_share": diff, "verdict": verdict}
+
+
+def summary(conn) -> dict:
+    """The warm pre-empt's verdict (top level), the cool one's apart (``cool``)."""
+    out = _verdict(conn, "warm")
     by_dose = {}
-    for r in acted:
+    for r in [r for r in _rows(conn) if r[0] and r[1] is not None]:
         if r[2] is None:
             continue
         k = f"{float(r[2]):+.1f}"
         n, w = by_dose.get(k, (0, 0))
         by_dose[k] = (n + 1, w + (1 if r[1] else 0))
-    return {"acted": len(acted), "withheld": len(held), "wake_rate_acted": ra,
-            "wake_rate_withheld": rh, "prevented_share": diff, "verdict": verdict,
+    return {**out, "cool": _verdict(conn, "cool"),
             # Of the withheld episodes, how often an awakening really followed: the trigger's
             # precision (acted ones are changed by the treatment).
-            "trigger_precision": rh,
+            "trigger_precision": out["wake_rate_withheld"],
             "by_dose": {k: {"episodes": n, "wake_rate": _rate(w, n)} for k, (n, w)
                         in sorted(by_dose.items())},
             "recall": _recall(conn)}

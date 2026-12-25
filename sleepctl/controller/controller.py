@@ -26,11 +26,12 @@ from sleepctl.controller.precursor import PrecursorDetector
 from sleepctl.controller.sleep_onset import SleepOnsetDetector
 from sleepctl.controller.smart_wake import SmartWakeRoutine
 from sleepctl.controller.state_estimator import estimate_sleep_stage
+from sleepctl.ml import personal_stager
 from sleepctl.controller.state_machine import SleepStateMachine
 from sleepctl.controller.wake_risk import WakeRiskAssessor
 from sleepctl.controller.thermal import ThermalController
 from sleepctl.controller.thermal_latency import ThermalLatencyModel
-from sleepctl.controller.calibration import fahrenheit_to_level
+from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
 from sleepctl.controller.wake_detection import WakeDetector
 from sleepctl.models import (
     ContextRecord,
@@ -159,6 +160,11 @@ class SleepController:
         self.last_steer = None              # last SteerDecision (telemetry)
         self.pending_steer_event = None     # consumed + logged by the cycle
         self.pending_preempt_event = None   # consumed + logged by the cycle (maneuver "preempt")
+        # Which way the hand has been going lately (learning.hand_changes; set by the daemon).
+        self.recent_cooler_hand = False     # a cooler change tonight or in the last 3 nights
+        self.running_hot = False            # ...often enough that pre-emption may not warm
+        # False on a night another experiment has (learning.night_arbiter): always act.
+        self.preempt_withhold_on = True
         self._preempt_episode = None        # tonight's current pre-empt episode: {"act": bool}
         self.last_preempt_withheld = False
         self._preempt_rng = None            # tests may inject an object with .random()
@@ -1338,6 +1344,8 @@ class SleepController:
             return curve
 
         if frame.is_stale(cfg.tunables.stale_data_seconds) and not wake_window_open:
+            self._stage_source = "sensor"
+            self._apply_marker(frame, now)
             level = self.thermal.to_level(self._last_target_f)
             decision = self._build(
                 now, self.sm.state, objective, ThermalIntent.STABILIZE,
@@ -1387,6 +1395,8 @@ class SleepController:
                     self.last_wake_event = arousal.wake_event
                 except Exception:
                     pass  # observation must never break the do-no-harm hold
+            self._stage_source = "sensor"
+            self._apply_marker(frame, now)
             level = self.thermal.to_level(self._last_target_f)
             reason = (f"data quality low (score={data_quality.score:.2f}"
                      f"{', ' + data_quality.top_reason if data_quality.top_reason else ''}); "
@@ -1433,8 +1443,11 @@ class SleepController:
         # estimator answers, fused with the Pod's history through the nowcast, which weighs
         # it by its age. If the estimator has nothing this tick, the Pod's label is kept.
         pod_held = None
-        if (getattr(self, "pod_label_demoted", False)
-                and getattr(cfg.tunables, "pod_label_learned_order", True)
+        # A personal stager that passed its held-out gate against these very labels leads too.
+        demoted = (getattr(self, "pod_label_demoted", False)
+                   and getattr(cfg.tunables, "pod_label_learned_order", True))
+        personal = personal_stager.leads_live(cfg)
+        if ((demoted or personal)
                 and cfg.tunables.estimate_stage_from_vitals
                 and frame.stage is not SleepStage.UNKNOWN
                 and not getattr(frame, "stage_source", None)):
@@ -1465,6 +1478,10 @@ class SleepController:
                 # MEASURED resting HR (not the trailing pool) -- the absolute wake anchor. None
                 # until the resting baseline is learned, which disables that test on its own.
                 resting_hr=(self.resting_baseline or {}).get("hr"))
+            # Only the personal model was to take the Pod's place: anything else does not.
+            if (pod_held is not None and not demoted and est is not None
+                    and not str(est[2]).startswith("personal")):
+                est = None
             if est is not None:
                 # Probabilities, the class-prior correction and the late-Eight-Sleep nowcast
                 # (controller.stage_prior). Fails soft to the stager's own label.
@@ -1527,6 +1544,8 @@ class SleepController:
 
         if pod_held is not None and not self._stage_estimated:
             frame.stage, frame.stage_confidence = pod_held
+
+        self._apply_marker(frame, now)
 
         arousal = None
         wake_detected = False
@@ -1642,8 +1661,10 @@ class SleepController:
                 if raw_preempt:
                     ep = getattr(self, "_preempt_episode", None)
                     if ep is None:
+                        randomised = bool(getattr(self, "preempt_withhold_on", True))
                         frac = max(0.0, min(0.5, float(
                             getattr(cfg.tunables, "preempt_withhold_frac", 0.0) or 0.0)))
+                        frac = frac if randomised else 0.0
                         # Drawn from the episode's start minute, not a free-running RNG: effectively
                         # random across real nights, yet a replay or backtest of the same night
                         # reproduces the same assignment.
@@ -1651,7 +1672,15 @@ class SleepController:
                                 else _episode_draw(now))
                         act = draw >= frac
                         dose = self._episode_dose(now, cfg)
-                        ep = self._preempt_episode = {"act": act, "dose": dose}
+                        # The direction is fixed for the whole episode. A sleeper running hot
+                        # is never warmed: the same dose cools, with its own record.
+                        direction = "cool" if self._hot_now() else "warm"
+                        if direction == "cool" and dose is None:
+                            dose = max(0.0, float(getattr(cfg.tunables, "preempt_warm_f",
+                                                          0.5) or 0.0))
+                        ep = self._preempt_episode = {"act": act, "dose": dose,
+                                                      "direction": direction,
+                                                      "anchor": self._last_target_f}
                         suspended = bool(getattr(self, "actuation_suspended", False))
                         # An episode raised by a heat sign for a sleeper pre-emption may only warm
                         # is answered with a HOLD (dose 0, _preempt_nudge_f): logging it as an
@@ -1660,7 +1689,7 @@ class SleepController:
                         why = set(getattr(getattr(self, "last_wake_risk", None), "reasons",
                                           None) or []) | set(getattr(getattr(
                                               self, "last_precursor", None), "reasons", None) or [])
-                        if (why & heat and not bool(getattr(
+                        if (why & heat and direction == "warm" and not bool(getattr(
                                 cfg.tunables, "settle_cooling_allowed", True))):
                             ep["heat_hold"] = True
                         elif suspended:
@@ -1674,7 +1703,8 @@ class SleepController:
                                 "ts": now, "applied": 1 if act else 0,
                                 "stage_before": frame.stage.value if frame.stage else None,
                                 "frac_of_night": 0.0, "horizon_min": PREEMPT_EVENT_HORIZON_MIN,
-                                "evidence_backed": bool(evidence_backed), "dose_f": dose}
+                                "evidence_backed": bool(evidence_backed), "dose_f": dose,
+                                "direction": direction, "randomised": 1 if randomised else 0}
                     if not ep["act"]:
                         self._preempt_cool = False
                         self.last_preempt_withheld = True
@@ -1987,8 +2017,13 @@ class SleepController:
             settle_nudge = max(settle_nudge or 0.0, recovery_warm)
         # A pre-empt's warmth ADDS to the phase schedule (a rescue after an awakening does not:
         # the larger applies, docs/THERMAL_SCHEDULE.md).
+        self.thermal.preempt_cool_target_f = (
+            self._preempt_cool_target()
+            if getattr(self, "_preempt_cool", False) and state is ControllerState.MAINTENANCE
+            else None)
         self.thermal.settle_additive = bool(
             getattr(self, "_preempt_cool", False)
+            and self.thermal.preempt_cool_target_f is None
             and not (recovery_warm > 0.0 and state is ControllerState.WAKE_RECOVERY))
         target_f, level = self.thermal.resolve(
             intent, objective, cfg.profile.hot_sleeper, self._last_target_f,
@@ -2337,6 +2372,7 @@ class SleepController:
         self.last_wake_cause = None
         self._manual_awake = None
         self._manual_wake_cause = None
+        self._marker_at = None
         self._curve_awake_until = None
         self.onset_assumed = False
         self.curve_active = False
@@ -2387,6 +2423,25 @@ class SleepController:
 
     #: A temperature change by hand this recent means awake now (note_manual_awakening).
     MANUAL_AWAKE_S = 90.0
+
+    #: How long a declared awakening holds the live stage label at awake.
+    MARKER_AWAKE_S = 120.0
+
+    def note_marker(self, at) -> None:
+        """The sleeper marked themselves awake at ``at`` (any ``marker_vs_stage`` source)."""
+        self._marker_at = at
+
+    def _apply_marker(self, frame, now) -> None:
+        """A DECLARED awakening (``note_marker``) is the label for its window, whatever any
+        stager says. "+marker" on the source keeps it out of every score of the stagers."""
+        marked = getattr(self, "_marker_at", None)
+        if marked is None or (self.sm.state is ControllerState.IDLE and frame.presence is not True):
+            return
+        if not -30.0 <= (now - marked).total_seconds() <= self.MARKER_AWAKE_S:
+            return
+        self._stage_source = f"{self._stage_source}+marker"
+        frame.stage, frame.stage_confidence = SleepStage.AWAKE, 0.95
+        frame.stage_source = self._stage_source
 
     def note_manual_awakening(self, now, warmer: bool) -> bool:
         """The sleeper changed the bed's temperature by hand in the night: they were awake.
@@ -2697,6 +2752,7 @@ class SleepController:
             if getattr(self, "onset_source", None) == "bed_sensors":
                 why += " (sleep seen by the bed's own sensors)"
         self.thermal.settle_additive = False
+        self.thermal.preempt_cool_target_f = None
         target_f, level = self.thermal.resolve(
             intent, objective, cfg.profile.hot_sleeper, self._last_target_f, None, None, now=now)
         target_f, level = self._apply_session_bounds(state, target_f, level, intent=intent)
@@ -3357,8 +3413,10 @@ class SleepController:
         sleeper again. Halfway also keeps 2026-12-06 fixed (six cooler steps off a 97 F bed
         walked a ceiling of "a degree under the last one" to 58 F): it now lands near 77 F.
 
-        The latest hand wins: a cooler change drops a floor above the new ceiling, a warmer one
-        lifts a ceiling under the new floor. Cleared when the session ends."""
+        The latest hand wins: a cooler change drops a floor above the new ceiling and never
+        leaves one above the temperature just chosen (90 F by mistake, put right to 72 F three
+        minutes later, left a floor of 79.7 F that warmed the bed again when the hour was up); a
+        warmer one lifts a ceiling under the new floor. Cleared when the session ends."""
         from sleepctl.controller.calibration import level_to_fahrenheit
         try:
             prior = float(prior_target_f)
@@ -3412,6 +3470,8 @@ class SleepController:
             floor = getattr(self, "session_floor_f", None)
             if floor is not None and floor > self.session_ceiling_f:
                 self.session_floor_f = None
+            elif floor is not None:
+                self.session_floor_f = min(floor, chosen)
         self.user_overrides = (getattr(self, "user_overrides", []) + [{
             "prior_target_f": prior, "warmer": bool(warmer), "level": level,
             "floor_f": getattr(self, "session_floor_f", None),
@@ -3421,6 +3481,40 @@ class SleepController:
         """Was the latest change by hand tonight a cooler one?"""
         o = getattr(self, "user_overrides", None)
         return bool(o) and not o[-1].get("warmer")
+
+    def induction_cap_f(self) -> Optional[float]:
+        """The warmest Auto may make the bed while you fall asleep, or None (nothing to cap
+        against). The learned temperature plus ``induction_max_over_neutral_f``, with no margin
+        after a recent cooler change; never above tonight's ceiling. A warmer change by your own
+        hand tonight raises it to what you chose."""
+        cap = None
+        last = (getattr(self, "user_overrides", None) or [None])[-1]
+        if self.thermal.neutral_is_measured:
+            margin = max(0.0, float(getattr(self.cfg.tunables,
+                                            "induction_max_over_neutral_f", 2.0)))
+            if self.recent_cooler_hand or self._hand_cooled():
+                margin = 0.0
+            cap = float(self.thermal.profile.neutral_f) + margin
+            if last and last.get("warmer") and last.get("level") is not None:
+                cap = max(cap, level_to_fahrenheit(int(last["level"])))
+        ceiling = getattr(self, "session_ceiling_f", None)
+        if ceiling is not None:
+            cap = float(ceiling) if cap is None else min(cap, float(ceiling))
+        return cap
+
+    def _hot_now(self) -> bool:
+        """Has the hand been going towards cold? A change tonight speaks for itself; before one,
+        the recent nights (learning.hand_changes)."""
+        o = getattr(self, "user_overrides", None)
+        return (not o[-1].get("warmer")) if o else bool(getattr(self, "running_hot", False))
+
+    def _preempt_cool_target(self) -> Optional[float]:
+        """The target of a COOL pre-empt episode: its dose under where the bed was when the
+        episode started (not under the last command, which would walk the bed down)."""
+        ep = getattr(self, "_preempt_episode", None) or {}
+        if ep.get("direction") != "cool" or ep.get("anchor") is None:
+            return None
+        return float(ep["anchor"]) - float(ep.get("dose") or 0.0)
 
     def ceiling_in_force(self, state, intent=None) -> Optional[float]:
         """Tonight's ceiling where it binds: asleep, and the wake window before its warm ramp
@@ -3711,6 +3805,9 @@ class SleepController:
         may go) and half a degree (so it still acts). The fixed -2 F used to override the
         learner outright; on this user's nights the water it landed on (67 F) carried three
         times the per-tick awakening rate of 69 F."""
+        ep = getattr(self, "_preempt_episode", None) or {}
+        if ep.get("direction") == "cool":
+            return -float(ep.get("dose") or 0.0)
         if not bool(getattr(cfg.tunables, "settle_cooling_allowed", True)):
             # Pre-emption may not COOL this user: 68F woke them (2026-09-19), and their
             # awakenings are cold ones. The pre-empt warms instead: by this episode's learned
@@ -3866,10 +3963,13 @@ class SleepController:
         # path -- clamps, holds, the guardrail, the blind curve -- ends in a Decision, and
         # several of them warm after _apply_session_bounds (the comfort band's cool edge).
         cap = self.ceiling_in_force(state, intent)
+        why_cap = "tonight's ceiling"
+        if state is ControllerState.INDUCTION:
+            cap, why_cap = self.induction_cap_f(), "the bedtime limit"
         if cap is not None and target_f > cap + 1e-9:
             prev = (self._recent_decisions[-1].target_temp_f
                     if self._recent_decisions else target_f)
-            reason = f"{reason}; held at tonight's ceiling {cap:.1f}F (was {target_f:.1f}F)"
+            reason = f"{reason}; held at {why_cap} {cap:.1f}F (was {target_f:.1f}F)"
             target_f, level = cap, self.thermal.to_level(cap)
             action = self._action_for(prev, cap)
             self._last_target_f = cap

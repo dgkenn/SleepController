@@ -347,6 +347,9 @@ def init_schema(path: str | None = None) -> None:
 READ_INDEXES: list[tuple[str, str]] = [
     ("idx_apple_health_metric_ts",
      "CREATE INDEX IF NOT EXISTS idx_apple_health_metric_ts ON apple_health(metric, ts)"),
+    # one night of the bed's minute-by-minute record (app/bed_report.py)
+    ("idx_state_history_ts",
+     "CREATE INDEX IF NOT EXISTS idx_state_history_ts ON state_history(ts)"),
 ]
 
 

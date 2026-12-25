@@ -24,6 +24,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import Field, field_validator
 
 from app import bridge, phone_alarm, services
+from sleepctl.controller import warm_limit
 from app.config import settings
 # Every body model below rejects NaN/Infinity (StrictModel); every JSON body is parsed strictly
 # and every response sends a stored NaN as null (see app/request_safety.py).
@@ -603,11 +604,12 @@ def wake_light(body: LightBody, repo=Depends(repo_dep), user: str = AuthDep):
 
 class AwakeBody(BaseModel):
     reason: str = "unexplained"      # noise | bathroom | mind | unexplained (too_cold/too_warm: the dial)
+    source: Literal["watch", "phone"] = "watch"   # older apps send none: the Watch
 
 
 @app.post("/night/awake")
 def night_awake(body: AwakeBody, repo=Depends(repo_dep), user: str = AuthDep):
-    """"I'm awake right now" from the Watch in the night, WITHOUT ending the night: a declared
+    """"I'm awake right now" from the Watch or the phone in the night, WITHOUT ending the night: a declared
     awakening with its cause. Ground truth for the wake detector (``marker_vs_stage``, like a
     marker gesture) and, through the daemon, an awakening in tonight's causes and the morning
     "why". Hot / cold go through the dial instead (the change itself declares the awakening)."""
@@ -619,11 +621,11 @@ def night_awake(body: AwakeBody, repo=Depends(repo_dep), user: str = AuthDep):
     repo.conn.execute(
         "INSERT INTO events (ts, category, severity, code, message, data) VALUES (?,?,?,?,?,?)",
         (datetime.now().isoformat(), "sensor", "info", "marker_vs_stage",
-         f"awake ({reason}) from the Watch while the stager said {stage or 'unknown'}",
-         json.dumps({"stage_at_marker": stage, "kind": "watch_awake", "reason": reason,
+         f"awake ({reason}) from the {body.source} while the stager said {stage or 'unknown'}",
+         json.dumps({"stage_at_marker": stage, "kind": f"{body.source}_awake", "reason": reason,
                      "declared_awake": True})))
     repo.conn.commit()
-    return _enqueue(repo, "declared_awake", {"reason": reason})
+    return _enqueue(repo, "declared_awake", {"reason": reason, "source": body.source})
 
 
 class AutopilotBody(BaseModel):
@@ -2166,6 +2168,8 @@ def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep
             raise HTTPException(422, f"{k} must be true or false")
         if kind is float and (finite_or_none(v) is None or isinstance(v, str)):
             raise HTTPException(422, f"{k} must be a finite number")
+        if k == warm_limit.KEY and not warm_limit.valid(v):
+            raise HTTPException(422, f"{k} must be 0 (off) or 65 to 95")
     for k, v in body.values.items():
         old = repo.conn.execute("SELECT value FROM settings_kv WHERE key=?", (k,)).fetchone()
         repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES (?,?) "
@@ -2187,6 +2191,8 @@ _SETTINGS_KEYS: dict = {
     "simple_control": bool,
     # Your bedtime curve (dial values, read by the daemon each minute): docs/BEDTIME_CURVE.md.
     "bedtime_curve_enabled": bool,
+    # Auto is never warmer than this water temperature (0 = off): docs/BED_CONTROL.md.
+    warm_limit.KEY: float,
     **{k: float for k in ("bedtime_get_in_dial", "bedtime_sleep_dial", "bedtime_cool_hold_min",
                           "bedtime_ramp_min", "bedtime_ready_from_hour")},
     **{k: float for k in ("neutral_temp_f", "deep_bias_temp_f", "wake_ramp_temp_f",
@@ -2215,6 +2221,7 @@ def _config_defaults() -> dict:
         "thermal_trial": bool(getattr(AppConfig.default().thermal_trial, "enabled", False)),
         # Simple mode: the bed is your temperature + a bedtime warm start + a rise for the alarm.
         "simple_control": False,
+        warm_limit.KEY: warm_limit.DEFAULT_F,
         # Your bedtime curve: cool to get in, warming while you fall asleep.
         "bedtime_curve_enabled": True,          # on for the live bed (run_daemon.py)
         "bedtime_get_in_dial": t.bedtime_get_in_dial, "bedtime_sleep_dial": t.bedtime_sleep_dial,
@@ -2436,6 +2443,11 @@ def _health_watchdog_loop() -> None:
         try:
             repo = get_repo()
             try:
+                try:    # keep .run/verity.auto in step with the armband-backup setting
+                    from app import armband_backup
+                    armband_backup.sync_file(repo)
+                except Exception:
+                    pass
                 services.evaluate_and_sync_health_alerts(repo)
                 try:
                     services.wellness_nudges(repo)
@@ -2447,11 +2459,6 @@ def _health_watchdog_loop() -> None:
                     pass
                 try:    # no-Watch mode: replay the box's own nights once a day, store the gate
                     _no_watch_gate_refresh(repo)
-                except Exception:
-                    pass
-                try:    # keep .run/verity.auto in step with the armband-backup setting
-                    from app import armband_backup
-                    armband_backup.sync_file(repo)
                 except Exception:
                     pass
                 try:    # the evening "charge your Watch" reminder (docs/NO_WATCH.md)
@@ -3765,6 +3772,10 @@ _OPERATIONAL_MANIFEST: list[dict] = [
     {"method": "GET", "path": "/status", "gate": "session",
      "params": [], "description": "Live controller status: state/mode/temps/device/schedule/alerts.",
      "example": "GET /status"},
+    {"method": "GET", "path": "/bed/report", "gate": "session",
+     "params": ["night=YYYY-MM-DD"],
+     "description": "Every temperature asked of the bed that night and what the bed did.",
+     "example": "GET /bed/report"},
     {"method": "GET", "path": "/tonight", "gate": "session",
      "params": [], "description": "Tonight's control snapshot + schedule + ML recommendation.",
      "example": "GET /tonight"},
@@ -4298,6 +4309,11 @@ app.include_router(routines_api.router)
 from app import hub_api  # noqa: E402
 
 app.include_router(hub_api.router)
+
+# What the bed was asked for last night, and what it did (app/bed_report.py)
+from app import bed_report  # noqa: E402
+
+app.include_router(bed_report.router)
 
 from app import bed_sides  # noqa: E402
 

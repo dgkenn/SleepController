@@ -82,7 +82,7 @@ public enum CheckinPlan {
     public static let eveningBeforeBedMin: Double = 120
     public static let defaultBed = "22:30"
 
-    /// The morning check-in ("How did you sleep?").
+    /// The morning check-in ("How was the bed?", then "How did you sleep?").
     /// - While a night runs: `morningAfterWakeMin` after `wake`, silent (never during a night
     ///   with sound). Nothing if there is no wake time to go by.
     /// - Once the night is over and the check-in is still due (04:00-12:00): `morningAfterEndMin`
@@ -200,13 +200,19 @@ public enum CheckinQuestion: String, Sendable, CaseIterable {
         }
     }
 
+    /// The morning notification's question: the bed first (the answer most often lost when it
+    /// came second), or straight to sleep when the bed was already answered for that night.
+    public static func morningFirst(bedAnswered: Bool) -> CheckinQuestion {
+        bedAnswered ? .rested : .temperature
+    }
+
     /// The question that follows straight after an answer (a second notification).
     public var next: CheckinQuestion? {
         switch self {
-        case .rested: return .temperature
+        case .temperature: return .rested
         case .drinks: return .meal
         case .meal: return .stress
-        case .temperature, .stress, .coffee: return nil
+        case .rested, .stress, .coffee: return nil
         }
     }
 }

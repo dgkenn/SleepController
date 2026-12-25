@@ -214,18 +214,24 @@ enum QuickLogButtonTitle {
     }
 }
 
-/// Morning, after "How rested?": how the bed felt, one tap (`POST /checkin/comfort`).
+/// Morning, first: how the bed felt, one tap (`POST /checkin/comfort`); "How rested?" follows.
+/// `comfort.lastDate` = today once it is settled: answered (here or anywhere) or skipped.
 struct WatchComfortCheck: View {
     @Environment(WatchModel.self) private var model
-    @AppStorage("checkin.lastDate") private var restedDate = ""
     @AppStorage("comfort.lastDate") private var comfortDate = ""
     @State private var sending = false
     @State private var failed = false
 
     private var today: String { NudgeLedger.dayKey(Date()) }
 
+    private var due: Bool {
+        let h = Calendar.current.component(.hour, from: Date())
+        return model.configured && comfortDate != today && (5..<14).contains(h)
+            && !(model.status?.isSessionRunning ?? false)
+    }
+
     var body: some View {
-        if model.configured, restedDate == today, comfortDate != today {
+        if due {
             VStack(spacing: 4) {
                 Text(CheckinQuestion.temperature.title).font(.footnote)
                 HStack(spacing: 3) {
@@ -236,11 +242,18 @@ struct WatchComfortCheck: View {
                             .accessibilityIdentifier("watch.comfort." + Self.word(choice.action))
                     }
                 }
+                Button("Skip") { comfortDate = today }
+                    .font(.caption2).buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("watch.comfort.skip")
                 if failed {
                     Text("Couldn't reach the bed; try again.").font(.caption2).foregroundStyle(.orange)
                 }
             }
             .disabled(sending)
+            .task {
+                // answered on the phone already: straight on to "How rested?"
+                if (try? await APIClient.shared.comfortAnswered()) == true { comfortDate = today }
+            }
         }
     }
 

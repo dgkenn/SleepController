@@ -8,6 +8,7 @@ with variable early wake times. ``from_yaml`` lets these be overridden per deplo
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
+from typing import Optional
 
 
 # Control-policy priority order: when signals conflict, earlier wins.
@@ -142,6 +143,12 @@ class Tunables:
     # How far below the sleeping neutral the post-opener settle goes (F). 0 = settle AT the
     # temperature you sleep at; it was 2.0 (68 F for a 70 F neutral), which felt freezing.
     induction_cool_dip_f: float = 0.0
+    #: In Auto, nothing while you fall asleep (bedtime curve, warm start, room bias) runs more
+    #: than this above your learned temperature (water F); not above it at all after a cooler
+    #: change by hand tonight or on the last 3 nights. A warmer change of yours still wins.
+    #: 2026-12-23 the bedtime curve took the bed to +30 (90 F) against an 82 F neutral and was
+    #: turned down three times in the next two hours.
+    induction_max_over_neutral_f: float = 2.0
     onset_cold_settle_temp_f: float = 60.0  # really-cold opener target (seeds the profile)
     # Nap mode thresholds (literature-backed: Brooks & Lack 2006; Patterson 2023).
     nap_power_max_min: int = 25      # <= this -> power nap (stay light, avoid SWS, cap wake)
@@ -791,6 +798,10 @@ class Tunables:
     acc_resp_max_age_s: float = 120.0
     est_stage_actigraphy_wake_pim: float = 5.0
     est_stage_actigraphy_wake_window_s: float = 60.0
+    # The LABEL override alone (the wake detector's own motion witness keeps the values above).
+    # Set only by the nightly replay (learning.motion_wake_tuning) after a held-out win.
+    est_stage_motion_label_enabled: bool = True
+    est_stage_motion_label_pim: Optional[float] = None   # None = est_stage_actigraphy_wake_pim
     # HARD clamp of the commanded target to the personal comfort band (from the comfort sweep /
     # repo.get_comfort_profile), applied only in MAINTENANCE/WAKE_RECOVERY. The guardrail only
     # WARNS about an out-of-band target and the sole hard clamp is the device's 55-110 F range,
@@ -924,6 +935,11 @@ class Tunables:
     bedtime_cool_hold_min: float = 3.0
     bedtime_ramp_min: float = 12.0
     bedtime_ready_from_hour: int = 20
+    #: Nobody gets in: the bedtime wait is switched off this long after the planned bedtime
+    #: (after the wait started when there is none), once the bed's live sensor has read empty
+    #: for ``empty_bed_confirm_min``. 0 = never. docs/BED_CONTROL.md.
+    empty_bed_off_hours: float = 3.0
+    empty_bed_confirm_min: float = 30.0
     curve_blind_after_min: float = 10.0
     rem_warm_offset_f: float = 1.5  # small warm bias in REM (Autopilot RCT) above neutral
     level_min: int = -100

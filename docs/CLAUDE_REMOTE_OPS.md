@@ -153,6 +153,21 @@ narrowly on purpose:
   `validate_env.ps1` reports `FAIL`, the watchdog logs `CRITICAL`, writes `.run/update.result`
   and `.run/watchdog.alert`, and leaves the currently-running processes exactly as they were —
   it will not restart into code it can't confirm is sane.
+- **The replay gate** (`sleepctl/eval/update_gate.py`) then runs the NEW code against this box's
+  own last nights before anything restarts: the real daemon on a copy of the database, with a
+  simulated clock and bed, fed the recorded sensor frames and changes by hand, plus three made-up
+  nights. No network, nothing sent to the Pod. It blocks the update when Auto would go above the
+  warm limit (`auto_max_f`), would go back above what you turned down from, when a change by hand
+  would not reach the bed within 60 s or not be held, or when the control loop raises. A block
+  puts the running commit back on disk, restarts nothing, and that commit is not auto-redeployed
+  for 6 h unless a newer one arrives. If the gate is missing, crashes or runs past 120 s the
+  update goes ahead with a WARN. The health snapshot's `replay_gate` holds verdict, counts and
+  rule names; the detail is in `.run/replay-gate.out` on the box. To run it by hand:
+  `python -m sleepctl.eval.update_gate --db <path> --json`. `SLEEPCTL_REPLAY_GATE=0` in
+  `deploy\.env` switches it off. On your recorded nights only a rule the running code does not
+  already break holds an update back (`.run/replay-gate.baseline`, set by the first run and moved
+  only by an update that goes ahead); on the made-up nights any broken rule does. It needs free
+  disk for a copy of the database plus 2 GB, else it warns and steps aside.
 - **Every self-update request is logged** to the structured event log
   (`category="remote_action"`, `code="update_request"`) with the branch name, for audit.
 
@@ -171,6 +186,7 @@ narrowly on purpose:
     "git_ok": true,
     "git_output": "<tail of the fetch+reset output>",
     "validate_verdict": "PASS",
+    "replay_verdict": "PASS",
     "restarted": true,
     "summary": "update to 'main' succeeded (validate=PASS) -- restart requested"
   }

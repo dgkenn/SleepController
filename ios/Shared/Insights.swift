@@ -115,8 +115,9 @@ public extension APIClient {
 
     /// "I'm awake right now" in the night, with why (noise / bathroom / mind / unexplained).
     /// The night goes on; the box counts the awakening and its cause.
-    func nightAwake(reason: String) async throws {
-        try await request("POST", "/night/awake", json: ["reason": reason])
+    /// `source`: "watch" or "phone" (an older box ignores it).
+    func nightAwake(reason: String, source: String = "watch") async throws {
+        try await request("POST", "/night/awake", json: ["reason": reason, "source": source])
     }
 
     func checkinStatus() async throws -> CheckinStatus {

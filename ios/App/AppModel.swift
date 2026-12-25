@@ -22,6 +22,10 @@ final class AppModel {
     private var pendingAt: Date?
     var shownMode: String { pendingMode ?? status?.mode ?? "auto" }
     var shownPower: Bool { pendingPower ?? status?.powerOn ?? true }
+    /// "Never warmer than" as just chosen (°F, 0 = off), until the box shows it.
+    var pendingAutoMax: Double?
+    private var pendingAutoMaxAt: Date?
+    var shownAutoMax: Double { pendingAutoMax ?? status?.autoLimit?.setting ?? 0 }
     /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
     /// the Bed tab then shows the offline card with direct Eight Sleep control.
     var boxUnreachable = false
@@ -117,6 +121,10 @@ final class AppModel {
     var place: Place = .unknown
     private var todayAt: Date?
     private var roomAt: Date?
+
+    /// Last night's asked temperatures (GET /bed/report), every 10 min; nil on an older box.
+    var bedReport: BedReport?
+    private var bedReportAt: Date?
 
     // The Bed tab's hero ("the one thing now") and insight feed, from the box. Both are kept
     // for the next launch like `today`, so the screen opens as it was and nothing jumps.
@@ -303,6 +311,8 @@ final class AppModel {
             let pendingOld = Date().timeIntervalSince(pendingAt ?? .distantPast) > 15
             if let m = pendingMode, s.mode == m || pendingOld { pendingMode = nil }
             if let p = pendingPower, s.powerOn == p || pendingOld { pendingPower = nil }
+            let limitOld = Date().timeIntervalSince(pendingAutoMaxAt ?? .distantPast) > 90
+            if let f = pendingAutoMax, s.autoLimit?.shows(f) == true || limitOld { pendingAutoMax = nil }
             if error != nil && busy == nil { error = nil }
             boxUnreachable = false
             confirmOptimistic(s)
@@ -373,10 +383,22 @@ final class AppModel {
             nightsAt = Date()
             if let n = try? await api.nights(limit: 21) { recentNights = n }
         }
+        await refreshBedReport(force: force)
         if roomAt == nil || Date().timeIntervalSince(roomAt!) > 900 {
             roomAt = Date()
             await RoomSensors.shared.sync()
             await WorkRoomAir.shared.sync()
+        }
+    }
+
+    /// A box without the report (404) hides the row; any other failure keeps what showed.
+    func refreshBedReport(force: Bool = false) async {
+        if !force, let at = bedReportAt, Date().timeIntervalSince(at) < 600 { return }
+        bedReportAt = Date()
+        do {
+            bedReport = try await api.bedReport()
+        } catch {
+            if let e = error as? APIError, e.endpointMissing { bedReport = nil }
         }
     }
 
@@ -734,6 +756,35 @@ final class AppModel {
         }
     }
 
+    /// Auto's warm limit, shown at once; a failure puts the old value back (`failedAutoMax`
+    /// keeps the choice for Retry).
+    var failedAutoMax: Double?
+
+    func setAutoMax(_ f: Double) async {
+        pendingAutoMax = f
+        pendingAutoMaxAt = Date()
+        failedAutoMax = nil
+        await run("autoMax", latestWins: true, confirm: { (s: BedStatus) -> Bool in
+            s.autoLimit?.shows(f) == true
+        }) {
+            try await self.api.setAutoMax(f)
+        }
+        if phase("autoMax").isFailed, !inFlight.contains("autoMax") {
+            failedAutoMax = pendingAutoMax ?? f
+            pendingAutoMax = nil
+        }
+    }
+
+    /// "How was the bed?" in the morning check-in: saved on the tap.
+    func answerComfort(_ temperature: String) async {
+        await run("comfort") { try await self.api.comfort(temperature: temperature) }
+    }
+
+    /// Answered already for last night (here, in a notification, on the Watch)?
+    func comfortAnswered() async -> Bool {
+        (try? await api.comfortAnswered()) ?? false
+    }
+
     /// A Manual temperature (°F of water): applied by the daemon within a second.
     func setManualTemp(_ f: Double) async {
         await run("temp", latestWins: true) { try await self.api.setTemp(f) }
@@ -803,6 +854,11 @@ final class AppModel {
         await run("bedtime", confirm: { (s: BedStatus) -> Bool in s.isSessionRunning }) {
             try await Bedtime.start(sessionRunning: running)
         }
+    }
+
+    /// "I was awake" on the night screen: an awakening for tonight's record; the night goes on.
+    func noteAwake() async {
+        await run("awakeMark") { try await self.api.nightAwake(reason: "unexplained", source: "phone") }
     }
 
     func endSession() async {

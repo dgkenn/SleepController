@@ -107,22 +107,30 @@ class ThermalResponseMonitor:
                                  device, target, gap)
 
         first_dev = window[0][2]
-        # progress = movement of the device level in the commanded direction
-        progress = (device - first_dev) if gap > 0 else (first_dev - device)
+        # progress = movement of the device level in the commanded direction: toward the target
+        # from where the window STARTED. Judged from the current gap, a colder bed that warmed up
+        # to its target and a little past it read as "commanded to cool, moved the wrong way"
+        # (2026-12-23: -39 -> -11, target -20).
+        start_gap = target - first_dev
+        if abs(start_gap) > self.at_target_margin:
+            gap_to_close = start_gap
+        else:
+            gap_to_close = gap                  # it started there: any move now is a drift
+        progress = (device - first_dev) if gap_to_close > 0 else (first_dev - device)
 
         # Expected progress from the MEASURED rate (if calibrated): rate * elapsed window,
         # capped by the remaining gap, and we only demand a fraction of it. This raises the bar
         # for a fast-measured bed (catches a real stall) and lowers it for a slow one (avoids a
         # false alarm), while never dropping below the static floor.
         elapsed_min = (window[-1][0] - window[0][0]).total_seconds() / 60.0
-        rate = self._heat_rate if gap > 0 else self._cool_rate
+        rate = self._heat_rate if gap_to_close > 0 else self._cool_rate
         threshold = self.min_progress
         expected = None
         if rate:
-            expected = min(abs(gap), rate * elapsed_min)
+            expected = min(abs(gap_to_close), rate * elapsed_min)
             threshold = max(self.min_progress, 0.3 * expected)
 
-        verb = "warming" if gap > 0 else "cooling"
+        verb = "warming" if gap_to_close > 0 else "cooling"
         if progress >= threshold:
             return ThermalHealth("ramping", True,
                                  f"{verb}: device level {first_dev} -> {device} toward {target}",
@@ -158,15 +166,15 @@ class ThermalResponseMonitor:
         # water level explain a bed that sits still; they do not explain one that reverses.
         if progress < 0:
             return ThermalHealth("stalled", False,
-                                 f"commanded to {'warm' if gap > 0 else 'cool'} but device level "
-                                 f"moved the WRONG WAY ({first_dev} -> {device}, target {target}) "
+                                 f"commanded to {'warm' if gap_to_close > 0 else 'cool'} "
+                                 f"but device level moved the WRONG WAY ({first_dev} -> {device}, target {target}) "
                                  f"— the loop runs but is not following us: check whether the "
                                  f"side is powered on, whether commands are reaching the device, "
                                  f"and whether a schedule/Autopilot holds a different setpoint",
                                  device, target, gap)
 
         return ThermalHealth("stalled", False,
-                             f"commanded to {'warm' if gap > 0 else 'cool'} but device level did "
+                             f"commanded to {'warm' if gap_to_close > 0 else 'cool'} but device level did "
                              f"not move at all ({first_dev} -> {device} over "
                              f"{self.window_min} min{expect_txt}) — check water level, cover "
                              f"connection, or hardware",

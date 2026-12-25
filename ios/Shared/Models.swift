@@ -130,6 +130,10 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var appHold: AppHold?
     /// Did the bed take the last level the controller sent it (nil on an older box).
     public var bedDelivery: BedDelivery?
+    /// The measured surface under you (nil: none recent, nobody in bed, or an older box).
+    public var bedSurface: BedSurface?
+    /// Auto's warm limit (nil on an older box).
+    public var autoLimit: AutoLimit?
 
     public init() {}
 

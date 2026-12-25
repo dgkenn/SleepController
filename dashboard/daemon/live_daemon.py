@@ -76,6 +76,8 @@ from sleepctl.storage.backup import maybe_run_backup
 
 import command_spec as cs
 from app_hold import AppHoldMixin
+from auto_limit import AutoLimitMixin
+from bed_rest import BedRestMixin
 from app import bridge
 
 TEMP_MIN_F, TEMP_MAX_F = cs.TEMP_MIN_F, cs.TEMP_MAX_F
@@ -111,7 +113,7 @@ def _parse_wake_dt(wake_time):
         return None
 
 
-class LiveDashboardDaemon(AppHoldMixin):
+class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
     @property
     def dry_run(self) -> bool:
         return self._dry_run
@@ -461,7 +463,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._skip("onset event log", exc)
 
     def _end_session(self, reason: str = "session ended by user",
-                     clear_alarm: bool = False) -> None:
+                     clear_alarm: bool = False, by_you: bool = True) -> None:
         """End the current session: the controller goes IDLE (not just relabelled) and stays
         there until the next explicit start.
 
@@ -476,10 +478,13 @@ class LiveDashboardDaemon(AppHoldMixin):
         self.nap_hard_deadline, self._nap_replanned = None, False
         self._induce_note = None
         self._onset_logged_ts = None
-        # A manual temperature or a phone override belonged to the session that just ended.
+        # A manual temperature or a phone override belonged to the session that just ended. A
+        # temperature you set in the app is yours for its whole window: only you end it, not a
+        # nap running out (``by_you`` False).
         self.mode = "auto"
-        self._user_override = None
-        self._end_app_hold("the night was ended")
+        if by_you or not self._app_hold_active():
+            self._user_override = None
+            self._end_app_hold("the night was ended")
         if clear_alarm:
             self.wake = None
             self.context.required_wake_time = None
@@ -560,6 +565,98 @@ class LiveDashboardDaemon(AppHoldMixin):
                           "left out of what the bed learns")
         except Exception as exc:
             self._skip("faulty nights scan", exc)
+
+    # ------------------------------------------------- one experiment at a time
+    def _night_experiment(self) -> dict:
+        """Tonight's one varying experiment (learning.night_arbiter), chosen once per night."""
+        try:
+            from sleepctl import experiments as ex
+            from sleepctl.learning import night_arbiter
+            nd = self.cycle.night_date(datetime.now())
+            rec = night_arbiter.decide(self.repo.conn, nd,
+                                       not self._simple() and ex.hand_experiment_active(self.repo),
+                                       self._experiment_candidates)
+            self._arbitrated_night = nd
+            if rec.pop("new", False):
+                self._log(f"experiments: tonight only {rec['owner'] or 'nothing'} varies; held "
+                          f"at their default: {', '.join(rec['held'])}")
+            return rec
+        except Exception as exc:
+            self._skip("experiment arbiter", exc, note="nothing is varied tonight")
+            return {}
+
+    def _varies(self, name: str) -> bool:
+        return self._night_experiment().get("owner") == name
+
+    def _experiment_candidates(self) -> list:
+        """What could actually vary the bed tonight."""
+        if self._simple():
+            return []
+        t, cfg, conn = self.cfg.tunables, self.cfg, self.repo.conn
+        out = ["deepening", "wake_ramp"]
+
+        def add(name, test) -> None:
+            try:
+                if test():
+                    out.append(name)
+            except Exception as exc:
+                self._skip(f"experiment candidate {name}", exc)
+
+        def overnight() -> bool:
+            if self._autopilot_on():
+                from sleepctl.learning import autopilot
+                return autopilot.can_explore(conn, float(getattr(t, "late_phase_warm_f", 1.0)))
+            row = conn.execute(
+                "SELECT value FROM settings_kv WHERE key='thermal_trial'").fetchone()
+            return bool(json.loads(row[0]) if row and row[0] not in (None, "")
+                        else cfg.thermal_trial.enabled)
+
+        def standing() -> bool:
+            from sleepctl.eval.efficacy import get_config
+            return get_config(conn)["enabled"]
+
+        def auto() -> bool:
+            from sleepctl.learning import auto_experiments
+            return not self._autopilot_on() and auto_experiments.enabled()
+
+        # the bedtime curve replaces the warm-opener cascade, so there is nothing to vary in it
+        add("bedtime", lambda: not getattr(t, "bedtime_curve_enabled", False))
+        add("overnight", overnight)
+        add("efficacy", lambda: cfg.efficacy_trial.enabled)
+        add("controller_trial", lambda: getattr(t, "controller_trial_enabled", False))
+        add("efficacy_standing", standing)
+        add("auto_program", auto)
+        add("preempt_withhold", lambda: float(t.preempt_withhold_frac or 0) > 0)
+        add("preempt_dose", lambda: len(t.preempt_dose_ladder_f or []) > 1)
+        return out
+
+    def _restore_preempt_gates(self) -> None:
+        """Undo a sham or static night's disabled pre-emption on the long-lived controller."""
+        ctl, t = self.cycle.controller, self.cfg.tunables
+        for det, key in (("wake_risk_assessor", "wake_risk_preempt_threshold"),
+                         ("precursor_detector", "precursor_preempt_threshold")):
+            if getattr(ctl, det, None) is not None:
+                getattr(ctl, det).preempt_threshold = getattr(t, key)
+
+    def _refresh_hand_history(self, now) -> None:
+        """Which way the hand has gone lately (learning.hand_changes), and, when the night has
+        turned over with no session running, the new night's experiment."""
+        try:
+            nd = self.cycle.night_date(datetime.now())      # the arbiter's own clock
+            if (getattr(self, "_arbitrated_night", None) not in (None, nd)
+                    and not self._session_running()):
+                self._attach_profiles(self.cycle.controller)
+            mono = time.monotonic()
+            if mono - getattr(self, "_hand_read", -1e9) < 300.0:
+                return
+            self._hand_read = mono
+            from sleepctl.learning import hand_changes
+            got = hand_changes.recent(self.repo.conn, now)
+            ctl = self.cycle.controller
+            ctl.recent_cooler_hand = got["recent_cooler"]
+            ctl.running_hot = got["running_hot"]
+        except Exception as exc:
+            self._skip("hand history", exc)
 
     def _attach_profiles(self, controller: SleepController) -> None:
         self._scan_bed_faults()      # before anything below learns from those nights
@@ -650,7 +747,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                 controller.thermal.set_measured_neutral(float(comfort["neutral_f"]))
             # ...and then on what you have actually been CHOOSING in bed (Manual settings,
             # hands on the Pod), which outranks a summer sweep: the band is re-centred on it.
-            # Warmer choices are taken at once; cooler ones part-way per night of evidence.
+            # Warmer and cooler choices are learned alike, at most 4 F a night.
             # Works with or without a stored band. sleepctl/learning/comfort_revealed.py.
             try:
                 from sleepctl.learning import comfort_revealed as cr
@@ -766,15 +863,20 @@ class LiveDashboardDaemon(AppHoldMixin):
             yday = datetime.now().timetuple().tm_yday
             ons = learn_onset(onset_records(self.repo),
                               base_f=self.cfg.tunables.onset_warm_nudge_f, mode=mode)
-            self._onset_warm_f = next_onset_warm_f(ons.onset_warm_f, yday)
+            # Only tonight's one experiment varies (learning.night_arbiter); else the best.
+            vary_bed = self._varies("bedtime")
+            self._onset_warm_f = (next_onset_warm_f(ons.onset_warm_f, yday) if vary_bed
+                                  else ons.onset_warm_f)
             controller.set_onset_warm(self._onset_warm_f)
             # 3-phase onset opener: learn the really-cold depth (per night-type) + explore, and
             # A/B whether tonight runs the brief warm pulse (both arms keep getting sampled).
             cold = learn_cold_settle(onset_records(self.repo),
                                      base_f=self.cfg.tunables.onset_cold_settle_temp_f, mode=mode)
-            self._onset_cold_settle_f = next_cold_settle_f(cold.onset_cold_settle_f, yday)
+            self._onset_cold_settle_f = (next_cold_settle_f(cold.onset_cold_settle_f, yday)
+                                         if vary_bed else cold.onset_cold_settle_f)
             controller.set_onset_cold_settle(self._onset_cold_settle_f)
-            self._warm_pulse_on, _ = decide_warm_pulse(onset_records(self.repo), yday)
+            self._warm_pulse_on, _ = decide_warm_pulse(onset_records(self.repo), yday,
+                                                       explore=vary_bed)
             if self._simple():
                 # simple mode: a fixed warm start every night (recorded as what it is, so the
                 # onset learner is not credited with an arm it never delivered)
@@ -788,8 +890,9 @@ class LiveDashboardDaemon(AppHoldMixin):
             from sleepctl.learning.deepening import (
                 deepening_records, learn_deepening, next_steer_mode)
             self._deepen_policy = learn_deepening(deepening_records(self.repo), mode=mode)
-            steer_mode = next_steer_mode(self._deepen_policy,
-                                         datetime.now().timetuple().tm_yday)
+            steer_mode = (next_steer_mode(self._deepen_policy,
+                                          datetime.now().timetuple().tm_yday)
+                          if self._varies("deepening") else "act")
             controller.set_steer_policy(
                 actuate=self._deepen_policy.enabled and steer_mode == "act")
             # Personalized awakening prediction: tune the precursor detector to the trajectory that
@@ -803,9 +906,11 @@ class LiveDashboardDaemon(AppHoldMixin):
             # was computed for the dashboard but never handed to the controller.
             try:
                 from sleepctl.learning.prevention import dose_policy
+                controller.preempt_withhold_on = self._varies("preempt_withhold")
                 controller.preempt_dose_policy = dose_policy(
                     self.repo.conn, list(getattr(self.cfg.tunables, "preempt_dose_ladder_f",
-                                                 [0.5, 1.0, 1.5])))
+                                                 [0.5, 1.0, 1.5]))) \
+                    if self._varies("preempt_dose") else None
             except Exception as exc:
                 self._skip("prevention dose policy", exc)
             try:
@@ -879,20 +984,23 @@ class LiveDashboardDaemon(AppHoldMixin):
             # with active exploration so the curve gets sampled. Sets tonight's wake-ramp temp.
             tw = learn_thermal_wake(thermal_wake_records(self.repo),
                                     base_f=self.cfg.tunables.wake_ramp_temp_f)
-            self._wake_thermal_f = next_wake_f(tw.wake_f, datetime.now().timetuple().tm_yday)
+            self._wake_thermal_f = (next_wake_f(tw.wake_f, datetime.now().timetuple().tm_yday)
+                                    if self._varies("wake_ramp") else tw.wake_f)
             base = replace(base, wake_ramp_f=self._wake_thermal_f)
             # The standing program (learning.auto_experiments): concludes / adopts / starts the
             # next "Auto:" experiment, judged on the Apple-measured recovery score. Never touches
             # an experiment started by hand.
-            if self._simple():
-                # simple mode: no experiment program, no experiment arm on the bed
+            owner = None if self._simple() else self._night_experiment().get("owner")
+            if owner not in ("auto_program", "user_experiment"):
+                # simple mode, or another experiment has tonight: no arm on the bed
                 prof, arm = base, None
             else:
                 try:
                     from sleepctl.learning.auto_experiments import labels_actionable
                     from sleepctl.learning.auto_experiments import tick as _auto_tick
-                    auto = _auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
-                                      superseded=self._autopilot_on())
+                    auto = (_auto_tick(self.repo, labels_actionable(self.repo, self.cfg),
+                                       superseded=self._autopilot_on())
+                            if owner == "auto_program" else {"action": "waiting"})
                     if auto.get("action") not in ("off", "waiting", "running"):
                         self._log(f"experiment program: {auto}")
                 except Exception as exc:
@@ -915,8 +1023,11 @@ class LiveDashboardDaemon(AppHoldMixin):
         try:
             from sleepctl.eval.efficacy import apply_efficacy_arm
             base_eff = controller.thermal.profile
-            eff_prof, eff_info = apply_efficacy_arm(
-                self.repo, self.cfg, controller, self.cycle.night_date(datetime.now()), base_eff)
+            eff_prof, eff_info = base_eff, None
+            if self._varies("efficacy_standing"):
+                eff_prof, eff_info = apply_efficacy_arm(
+                    self.repo, self.cfg, controller,
+                    self.cycle.night_date(datetime.now()), base_eff)
             controller.set_setpoints(eff_prof)
             self.efficacy_arm = eff_info
             if eff_info:
@@ -955,6 +1066,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                              else "the Pod's label leads") + f" -- {pol.get('reason')}")
         except Exception as exc:
             self._skip("live stage order", exc)
+        try:    # the motion wake override as last night's replay left it (shipped: on at 5)
+            from sleepctl.learning import motion_wake_tuning as mwt
+            mwt.apply(ctrl.cfg.tunables, mwt.setting(self.repo.conn))
+        except Exception as exc:
+            self._skip("motion wake setting", exc)
 
     def _apply_night_type(self, hint: str) -> None:
         try:
@@ -975,9 +1091,14 @@ class LiveDashboardDaemon(AppHoldMixin):
         # mid-night restart cannot re-roll the arm.
         try:
             from sleepctl.eval.trial_apply import apply_trial_arm
-            self.trial_arm = apply_trial_arm(
-                self.repo, self.cfg, self.cycle.controller,
-                self.cycle.night_date(datetime.now()), self.context.night_type)
+            if self._varies("controller_trial"):
+                self.trial_arm = apply_trial_arm(
+                    self.repo, self.cfg, self.cycle.controller,
+                    self.cycle.night_date(datetime.now()), self.context.night_type)
+            else:
+                self.trial_arm = None
+                self._restore_preempt_gates()
+                self.cycle.controller.trial_stabilizer_enabled = False
             if self.trial_arm:
                 # Deliberately NOT logged with the policy name: the daemon log is visible to the
                 # user and printing the arm would defeat the blinding the trial exists to protect.
@@ -1022,7 +1143,16 @@ class LiveDashboardDaemon(AppHoldMixin):
         try:
             from sleepctl.learning import autopilot
             nd = self.cycle.night_date(datetime.now())
+            owner = self._night_experiment().get("owner")
             cur = autopilot._kv_get(self.repo.conn, autopilot.KV_PLAN, {}) or {}
+            phase = cur.get("explore_phase")
+            if cur.get("night_date") == nd and phase and owner != "overnight":
+                # planned before another experiment took the night: back to the best offset
+                cur["offsets"][phase] = cur["best"][phase]
+                cur.update(explore_phase=None,
+                           why="no exploring tonight (another experiment has tonight)")
+                autopilot._kv_set(self.repo.conn, autopilot.KV_PLAN, cur)
+                autopilot.record_plan_history(self.repo.conn, cur)
             if cur.get("night_date") != nd:
                 late = float(getattr(self.cfg.tunables, "late_phase_warm_f", 1.0) or 0.0)
                 sham = (self.efficacy_trial_arm or {}).get("arm") == "sham"
@@ -1031,12 +1161,13 @@ class LiveDashboardDaemon(AppHoldMixin):
                                      room_temp_f=room_f if room_f is not None
                                      else self.context.room_temp_est_f,
                                      night_type=self.context.night_type, sham=sham,
-                                     late_warm_f=late)
+                                     late_warm_f=late, explore=owner == "overnight")
                 # Your experiment's arm (learning.experiments): written INTO tonight's plan so
                 # the autopilot scores what was delivered.
                 try:
                     from sleepctl.experiments import phase_offsets_for_tonight, tonight_params
-                    arm = tonight_params(self.repo, nd)
+                    arm = (tonight_params(self.repo, nd)
+                           if owner in ("user_experiment", "auto_program") else None)
                     new = phase_offsets_for_tonight(arm, cur.get("offsets"))
                     if new is not None:
                         cur["offsets"] = new
@@ -1103,6 +1234,10 @@ class LiveDashboardDaemon(AppHoldMixin):
                 self._log("thermal dose-trial: skipped (efficacy micro-trial assigned SHAM tonight)")
                 return
 
+            if not self._varies("overnight"):
+                self.thermal_trial_arm = None
+                self._log("thermal dose-trial: held (another experiment has tonight)")
+                return
             from sleepctl.ml.thermal_trial import apply_trial_arm
             base = self.cycle.controller.thermal.profile
             context = {"night_type": self.context.night_type, "session_mode": self.session_mode,
@@ -1130,6 +1265,10 @@ class LiveDashboardDaemon(AppHoldMixin):
             self.efficacy_trial_arm = None      # simple mode: no trials
             return
         try:
+            if not self._varies("efficacy"):
+                self.efficacy_trial_arm = None
+                self._restore_preempt_gates()
+                return
             from sleepctl.ml.efficacy_trial import apply_trial_arm
             base = self.cycle.controller.thermal.profile
             context = {"night_type": self.context.night_type, "session_mode": self.session_mode,
@@ -1314,6 +1453,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._skip("other side", exc)
 
     async def _set_level(self, level: int, retry: bool = False) -> None:
+        level = self._limit_level(level)        # Auto's warm limit (auto_limit.py)
         if not self.dry_run:
             # Recorded BEFORE it is sent: a write that fails outright is one the bed never took,
             # and is sent again rather than its old reading being taken for a hand on the bed.
@@ -1398,6 +1538,17 @@ class LiveDashboardDaemon(AppHoldMixin):
     _GUARD_STREAK = 2
     #: Minimum spacing between re-asserts.
     _GUARD_REASSERT_EVERY_S = 120.0
+    #: The Pod's phase levels are re-parked once ours has moved this far from them, no more
+    #: often than this (a cloud read and write each time).
+    PARK_MOVED = 3
+    PARK_EVERY_S = 300.0
+    #: A value we replaced on the Pod may still be applied by it for this long. Kept short: a
+    #: person setting that same temperature in the Eight Sleep app looks exactly like it.
+    PARK_OLD_S = 180.0
+    #: ...and once we have put ours back over it, the same value coming again after this long is
+    #: a person, whose temperature wins.
+    PARK_AGAIN_S = 90.0
+    PARK_TIMEOUT_S = 10.0
     _GUARD_KV_KEY = "pod_guard"
 
     def _pod_guard_enabled(self) -> bool:
@@ -1616,6 +1767,8 @@ class LiveDashboardDaemon(AppHoldMixin):
         """Hold the get-in temperature before bed (a change made on the Pod is honoured, as by
         day). Written on a change or a keepalive, like Manual."""
         from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
+        if await self._bed_rest(frame, now):
+            return                               # nobody got in: off for the night (bed_rest.py)
         dial = float(getattr(self.cfg.tunables, "bedtime_get_in_dial", -2.0))
         level = int(round(max(-10.0, min(10.0, dial)) * 10))
         ctl = self.cycle.controller
@@ -1626,12 +1779,16 @@ class LiveDashboardDaemon(AppHoldMixin):
             # kept them at dial -2 (~76 F) for four hours.
             level = int(fahrenheit_to_level(float(ctl.thermal.profile.neutral_f)))
             dial = level / 10.0
+        wanted = level
+        level = self._limit_level(level)
+        dial = level / 10.0
         # the curve starts from here when you get in (its first tick is not a slew from 85 F)
         ctl._last_target_f = float(level_to_fahrenheit(level))
         if not self._slept_tonight(now):
             # tonight's warm-only offset on the get-in hold (last night's cold wrist; thermal
             # strategy, 0 = as before). The controller keeps the plain get-in as its start.
-            level = max(level, self._prewarm_hold_level())
+            wanted = max(wanted, self._prewarm_hold_level())
+            level = self._limit_level(wanted)
             dial = level / 10.0
             try:
                 self._note_prewarm(frame, now, level)
@@ -1641,6 +1798,8 @@ class LiveDashboardDaemon(AppHoldMixin):
             await self._guard_pod(frame, now)
         if self._user_override_active(now):
             return
+        if wanted > level:
+            self._note_auto_limited(float(level_to_fahrenheit(wanted)))
         mono = time.monotonic()
         last = getattr(self, "_pre_bed_written", None)
         if last and last[0] == level and mono - last[1] < self.MANUAL_KEEPALIVE_S:
@@ -1892,6 +2051,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                 "user_override_active": bool(uo and datetime.now() < uo.get("until", datetime.now())),
                 "user_override_level": uo.get("level") if uo else None,
                 "reasserts_24h": len(recent),
+                # of those, the Pod applying a level WE had stored on it (not another writer)
+                "parked_reasserts_24h": sum(1 for t in recent if t.get("own_parked")),
+                "last_was_parked": bool(last and last.get("own_parked")),
+                "parked_levels": ([self._parked_level]
+                                  if getattr(self, "_parked_level", None) is not None else []),
                 "last_at": last["at"].isoformat() if last else None,
                 "last_observed_level": last["observed"] if last else None,
                 "last_commanded_level": last["commanded"] if last else None,
@@ -1985,6 +2149,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                           and abs(int(sched_target) - int(cmd)) >= self._GUARD_DELTA)
             if phase_echo:
                 foreign = True
+            # It is our own stored value coming back, not another writer: fixed at once.
+            own_parked = bool(phase_echo and self._is_our_parked_level(sched_target))
             # A held manual level giving way to one of OUR recent levels is the app's own
             # override lapsing (or the user putting it back), not a second manual change.
             uo = getattr(self, "_user_override", None)
@@ -2045,19 +2211,36 @@ class LiveDashboardDaemon(AppHoldMixin):
                 self._guard_streak = 0
                 return False
             self._guard_streak = getattr(self, "_guard_streak", 0) + 1
-            if self._guard_streak < self._GUARD_STREAK:
+            if self._guard_streak < self._GUARD_STREAK and not own_parked:
                 return False
             accepted = sched_target if schedule_fight else accepted
             last_re = getattr(self, "_guard_last_reassert", None)
-            if last_re is not None and (now - last_re).total_seconds() < self._GUARD_REASSERT_EVERY_S:
+            if (not own_parked and last_re is not None
+                    and (now - last_re).total_seconds() < self._GUARD_REASSERT_EVERY_S):
                 return False
             self._guard_last_reassert = now
             self._guard_streak = 0
             observed = int(accepted)
             await self._set_level(int(cmd))
             log = getattr(self, "_guard_reassert_log", [])
-            log.append({"at": now, "observed": observed, "commanded": int(cmd)})
+            log.append({"at": now, "observed": observed, "commanded": int(cmd),
+                        "own_parked": own_parked})
             self._guard_reassert_log = log[-200:]
+            if own_parked:
+                back = getattr(self, "_parked_put_back", None)
+                if back is None or abs(observed - back[0]) > 2 or (
+                        now - back[1]).total_seconds() > self.PARK_OLD_S:
+                    self._parked_put_back = (observed, now)
+                self._log(f"pod guard: the Pod applied the level we had parked on it earlier "
+                          f"({observed}); ours is now {int(cmd)} -- putting ours back and "
+                          f"updating the parked level")
+                self._emit_event("device", "info", "parked_level_reapplied",
+                                 f"the Pod applied our earlier parked level ({observed}); "
+                                 f"put back to {int(cmd)}",
+                                 {"observed_level": observed, "commanded_level": int(cmd)})
+                if self._parked_stale(int(cmd)):
+                    await self._park_phase_levels("it applied the old one")
+                return True
             self._log(f"pod guard: the bed's {'schedule' if schedule_fight else 'accepted'} target "
                       f"read {observed} against our {int(cmd)} -- something else is driving it; "
                       f"re-asserting ours as a timed override")
@@ -2104,9 +2287,24 @@ class LiveDashboardDaemon(AppHoldMixin):
         if not known:
             return True
         try:
-            return any(abs(int(level) - int(v)) <= 2 for v in known)
+            return (any(abs(int(level) - int(v)) <= 2 for v in known)
+                    or self._is_our_parked_level(level))
         except Exception:
             return True
+
+    def _is_our_parked_level(self, level) -> bool:
+        """Is ``level`` a value WE stored on the Pod: the one there now, or one we replaced
+        minutes ago (the Pod can still be applying it)?"""
+        now = datetime.now()
+        ours = [v for v, at in getattr(self, "_old_parked", [])
+                if (now - at).total_seconds() <= self.PARK_OLD_S]
+        back = getattr(self, "_parked_put_back", None)       # (level, when)
+        if (back is not None and abs(int(level) - int(back[0])) <= 2
+                and (now - back[1]).total_seconds() > self.PARK_AGAIN_S):
+            ours = []
+        if getattr(self, "_parked_level", None) is not None:
+            ours.append(self._parked_level)
+        return any(abs(int(level) - int(v)) <= 2 for v in ours)
 
     async def _park_phase_levels(self, why: str) -> None:
         """Keep the Pod's own sleep-phase levels at the controller's level, so its phase
@@ -2120,8 +2318,15 @@ class LiveDashboardDaemon(AppHoldMixin):
                 from sleepctl.controller.calibration import fahrenheit_to_level
                 level = fahrenheit_to_level(
                     float(self.cycle.controller.thermal.profile.neutral_f))
-            res = await self.client.park_phase_levels(int(level))
+            self._park_tried_at = datetime.now()
+            res = await self._park_capped(int(level))
             before = res.get("before") or {}
+            prev = getattr(self, "_parked_level", None)
+            if res.get("changed") and prev is not None:
+                self._old_parked = [(v, at) for v, at in getattr(self, "_old_parked", [])
+                                    if (datetime.now() - at).total_seconds() <= self.PARK_OLD_S
+                                    ] + [(prev, datetime.now())]
+            self._parked_level = int(res["level"])
             self._eight_phase_levels = (
                 [int(res["level"])] * 3 if res.get("changed") else
                 [int(v) for v in before.values() if isinstance(v, (int, float))])
@@ -2130,6 +2335,41 @@ class LiveDashboardDaemon(AppHoldMixin):
                           f"{res['before']}")
         except Exception as exc:
             self._log(f"could not park Eight Sleep phase levels ({why}): {exc!r}")
+
+    def _parked_stale(self, level: int) -> bool:
+        """Is what the Pod has stored away from ``level``? True when that is not known."""
+        stored = getattr(self, "_eight_phase_levels", None) or (
+            [self._parked_level] if getattr(self, "_parked_level", None) is not None else [])
+        return not stored or any(abs(int(level) - int(v)) >= self.PARK_MOVED for v in stored)
+
+    async def _keep_phase_levels_current(self) -> None:
+        """Keep the Pod's stored phase levels at what we command NOW, not what we commanded at
+        the last hourly check: the Pod applies them on its own (2026-12-23 21:28: parked at 30,
+        ours since 12, the bed jumped to 30). Runs after the tick's writes, rate limited, and
+        steps aside for a change you have waiting."""
+        if (self.dry_run or not self.power_on or self.paused or self.away
+                or not hasattr(self.client, "park_phase_levels")
+                or (getattr(self, "comfort", None) is not None and not self.comfort.done)):
+            return
+        cmd = getattr(self, "_last_commanded_level", None)
+        if cmd is None or not self._parked_stale(int(cmd)):
+            return
+        if not (self.mode == "manual" or self._session_running() or self._app_hold_active()
+                or self._pre_bed_window(self.client.now())):
+            return
+        if self._app_hold_active() and self._app_hold.get("state") != "on":
+            return                                   # your temperature is still on its way
+        tried = getattr(self, "_park_tried_at", None)
+        if tried is not None and (datetime.now() - tried).total_seconds() < self.PARK_EVERY_S:
+            return
+        try:
+            if self.repo.conn.execute(
+                    "SELECT 1 FROM commands WHERE status='pending' LIMIT 1").fetchone():
+                return                               # your tap first
+            await asyncio.wait_for(self._park_phase_levels("our level moved"),
+                                   self.PARK_TIMEOUT_S)
+        except Exception as exc:
+            self._skip("parked levels", exc)
 
     async def _disable_hot_flash(self, why: str) -> None:
         """Keep Eight Sleep's Hot Flash mode off (only the controller sets the temperature).
@@ -2189,6 +2429,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             changed = True
             self._last_applied_commands.append(t)
             try:
+                self._bed_touched(t, p)
                 if t == "stop":
                     # EMERGENCY STOP is a safety override: hard-off the side ALWAYS, even in
                     # dry-run. A silent no-op emergency stop is exactly what you don't want.
@@ -2382,11 +2623,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                     self._light_off_until = None
                     self._start_light_dose("manual", minutes=p.get("minutes"), manual=True)
                 elif t == "declared_awake":
-                    # the Watch's "Why are you awake?" (POST /night/awake): count the awakening
+                    # "Why are you awake?" (POST /night/awake, Watch or phone): count it
                     try:
                         ok = self.cycle.controller.note_declared_awakening(
                             self.client.now(), str(p.get("reason") or "unexplained"))
-                        self._log(f"night: awake ({p.get('reason')}) declared on the Watch"
+                        self._log(f"night: awake ({p.get('reason')}) declared on the {p.get('source') or 'watch'}"
                                   + ("" if ok else " -- not asleep yet, not counted"))
                     except Exception as exc:
                         self._skip("declared awakening", exc)
@@ -3052,7 +3293,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                     target = ts.offset_target(today, cur, band.get("cool_edge_f"), hi,
                                               getattr(ctl, "session_floor_f", None))
                     why = f"thermal strategy {target - today:+.1f}F"
-            cap = ctl.ceiling_in_force(decision.state, decision.thermal_intent)
+            cap = (ctl.induction_cap_f() if state == "induction"
+                   else ctl.ceiling_in_force(decision.state, decision.thermal_intent))
             if cap is not None and target > max(cap, today):
                 # tonight's ceiling (your cooler change) is the last word: no offset above it
                 target = max(cap, today)
@@ -3272,7 +3514,14 @@ class LiveDashboardDaemon(AppHoldMixin):
         """The steady hold's correction may not warm past tonight's ceiling (your own level
         stands, whatever it is)."""
         cap = getattr(self.cycle.controller, "session_ceiling_f", None)
-        if desired is None or level is None or cap is None:
+        if desired is None or level is None:
+            return desired
+        limited = self._limit_level(int(desired))
+        if limited < int(desired):
+            from sleepctl.controller.calibration import level_to_fahrenheit
+            self._note_auto_limited(float(level_to_fahrenheit(int(desired))))
+            desired = limited
+        if cap is None:
             return desired
         return min(int(desired),
                    max(int(level), int(self.cycle.controller.thermal.to_level(float(cap)))))
@@ -4089,6 +4338,8 @@ class LiveDashboardDaemon(AppHoldMixin):
             return False
         if self.mode == "manual":
             return True
+        if self._bed_resting() and not self._session_running():
+            return False
         if self._user_override_active(datetime.now()):
             return False      # a hand on the phone owns it for the hold
         return bool(self._session_running()
@@ -4163,6 +4414,25 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._skip("thermal sampling", exc)
 
     # ------------------------------------------------------------------ snapshot
+    def _bed_surface(self, frame) -> Optional[dict]:
+        """Eight Sleep's own measured bed surface (``tempBedC``, minutes old) for the app. None
+        unless somebody is in bed and the reading side is known to be yours."""
+        try:
+            reader = getattr(self.client, "bed_surface_reading", None)
+            got = reader() if callable(reader) else None
+            if not got or self._hold_occupied(frame) is not True:
+                return None
+            assigned = self._safe_device_status().get("assigned_side")
+            from sleepctl.controller import split_sides
+            mine = split_sides.sleep_side(self.repo.conn)
+            if assigned not in ("left", "right", "both") or (
+                    mine and assigned != "both" and assigned != mine):
+                return None
+            return {"f": round(float(got[0]), 1), "at": got[1].isoformat()}
+        except Exception as exc:
+            self._skip("bed surface reading", exc)
+            return None
+
     def _snapshot(self, decision, frame, error: Optional[str] = None) -> dict:
         target = decision.target_temp_f if decision else None
         if self.mode == "manual" and self.manual_target_f is not None:
@@ -4203,6 +4473,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                       "room_temp_est_f": getattr(frame, "room_temp_est_f", None) if frame else None,
                       "eight_sensors": getattr(self.client, "sensor_inventory", None),
                       "bed_presence": frame.presence if frame else None,
+                      "bed_surface": self._bed_surface(frame),
                       "dry_run": self.dry_run, "session_mode": self.session_mode,
                       # True once the Pod refused an alarm WRITE (402/403). Published
                       # so /diag, the health branch and the preflight can all say plainly that
@@ -4232,6 +4503,9 @@ class LiveDashboardDaemon(AppHoldMixin):
                       "bed_delivery": self._delivery.summary(),
                       # A temperature you set: on the bed, being sent, or not taken; until when.
                       "app_hold": self._app_hold_summary(),
+                      # Auto's "never warmer than" limit, and the empty bed switched off.
+                      "auto_limit": self._auto_limit_status(),
+                      "bed_rest": self._bed_rest_status(),
                       # The other side of the bed (split sides); see app/bed_sides.py.
                       "sides": getattr(self, "_split_out", None),
                       "thermal_trial": self.thermal_trial_arm,
@@ -6576,6 +6850,7 @@ class LiveDashboardDaemon(AppHoldMixin):
     # ------------------------------------------------------------------ cycles
     async def control_tick(self) -> None:
         await self._apply_commands()
+        self._auto_limiting = False              # set again below if Auto is held back now
         await self._heal_away()
         # Comfort calibration owns the bed while active: hold the current step and publish state,
         # bypassing the normal control decision (you're rating settled temperatures).
@@ -6609,6 +6884,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self.context.room_temp_est_f = round(float(frame.room_temp_est_f), 1)
         self._refresh_precomp(now)
         self._refresh_room(frame, now)
+        self._refresh_hand_history(now)
         self._apply_thermal_strategy(frame, now)
         self._refresh_shift_plan()
         decision = None
@@ -6633,13 +6909,20 @@ class LiveDashboardDaemon(AppHoldMixin):
             except Exception as exc:
                 self._skip("night events", exc)
             self._no_watch_tick(now)
+            try:    # a tap / gesture / dial turn: the live label is awake for its window
+                from sleepctl.learning.wake_truth import latest_awake_marker
+                marked = latest_awake_marker(self.repo.conn, datetime.now())
+                if marked is not None:
+                    self.cycle.controller.note_marker(now - (datetime.now() - marked))
+            except Exception as exc:
+                self._skip("awake marker", exc)
             self._stage_log_before(frame, now)
             decision = self.cycle.decide(frame, self.context, now)
             self._save_session_bounds()
             if self._session_running():
                 self._last_session_seen_at = now
             # the thermal strategy's offset rides on the command (the controller keeps its own)
-            decision = self._strategy_actuate(decision, now)
+            decision = self._limit_decision(self._strategy_actuate(decision, now))
             # shadow only: computes and logs what a bed-surface loop would command
             self._surface_shadow_tick(frame, decision, now)
             self._log_new_awakenings(frame)
@@ -6653,6 +6936,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                 if self._session_running():
                     await self._guard_pod(frame, now)
             elif self.mode == "auto":
+                if self._session_running():
+                    self._lift_bed_rest("a session started")
                 idle_writes = bool(getattr(self.cfg.tunables, "idle_pod_writes", False))
                 if self._pre_bed_window(now) and not idle_writes:
                     try:
@@ -6727,6 +7012,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                                          "+ light wake" if permanent else
                                          "retrying next tick; if this says 'no alarm slot', "
                                          "create one wake alarm in the Eight Sleep app once"))
+            await self._enforce_auto_limit()
             # your chosen level, held steady on the measured surface (live: surface_hold_live)
             if self.mode in ("manual", "auto"):
                 await self._steady_hold_tick(frame, now)
@@ -6740,6 +7026,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                                  {"from": self._prev_state.value, "to": decision.state.value})
             self._prev_state = decision.state
         self._last_decision = decision
+        await self._keep_phase_levels_current()    # after this tick's writes
         self._maybe_alarm_light()         # the lamp at the alarm time set in the app
         await self._tend_snooze(now)      # a snooze that has run out rings again
         await self._tend_pod_ring(decision, frame, now)   # vibration at the smart-wake moment
@@ -6763,7 +7050,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             # Ending the nap here is not the user getting up: the phone keeps ringing through
             # the IDLE transition this causes on the next tick.
             self._phone_alarm_hold_idle = getattr(self, "_phone_alarm", None)
-            self._end_session("nap deadline reached")
+            self._end_session("nap deadline reached", by_you=False)
 
     async def command_tick(self) -> bool:
         """Fast path for realtime control: apply queued overrides and snapshot now.
@@ -6795,7 +7082,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                             "stop", "safe_default"}
             if (self._last_decision is None
                     or session_cmds & set(getattr(self, "_last_applied_commands", []) or [])):
-                decision = self.cycle.decide(frame, self.context, now)
+                decision = self._limit_decision(
+                    self.cycle.decide(frame, self.context, now))
                 self._maybe_replan_nap()
                 self._maybe_log_onset()
             else:

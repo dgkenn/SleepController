@@ -15,6 +15,15 @@ import os
 
 import app.diagnostics as diag
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _the_band_is_in_use(monkeypatch):
+    # 2026-12-25: band advice is only given while the armband is switched on
+    # (test_bed_false_alarms.py covers the Watch).
+    monkeypatch.setenv("SLEEPCTL_VERITY", "1")
+
 
 def _log(tmp_path, lines):
     with open(os.path.join(tmp_path, "verity.log"), "w") as fh:

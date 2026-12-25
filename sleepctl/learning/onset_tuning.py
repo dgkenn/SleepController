@@ -169,7 +169,8 @@ _MIN_CREDIBLE_ONSET_LATENCY_MIN = 3.0
 
 
 def decide_warm_pulse(records: List[dict], night_index: int, min_nights: int = 8,
-                      min_per_arm: int = 3, margin_min: float = 1.5) -> tuple:
+                      min_per_arm: int = 3, margin_min: float = 1.5,
+                      explore: bool = True) -> tuple:
     """A/B the optional warm pulse: does the brief warm nudge (from the cold-primed state) get YOU
     to sleep faster, or is cold->cool alone better? Splits nights into pulse-on vs pulse-off, compares
     mean onset latency, and picks the clearly-faster arm once both arms have enough nights. Until then
@@ -212,6 +213,8 @@ def decide_warm_pulse(records: List[dict], night_index: int, min_nights: int = 8
     if len(usable) < min_per_arm * 2:
         return True, ("running the warm pulse: too few credible onset latencies to A/B it yet "
                       "(a corrupted latency cannot decide this)")
+    if not explore:
+        return True, "running the warm pulse: another experiment has tonight"
     run = (night_index % 2 == 0)
     return run, "exploring both arms — not enough evidence yet to fix the warm pulse"
 

@@ -46,12 +46,27 @@ def env(auth_client, tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ the setting
-def test_default_is_off_and_nothing_changes_by_itself(env):
+def test_never_chosen_means_the_armband_is_the_backup(env):
+    # 2026-12-25: the owner asked for this; the default was "off" before.
     ab, repo, run = env
-    assert ab.get_mode(repo) == "off"
-    assert not (run / "verity.auto").exists()
+    assert ab.get_mode(repo) == "auto"
+    ab.sync_file(repo)                       # what the API does at start: the watchdog launches it
+    assert (run / "verity.auto").exists()
+
+
+def test_an_explicit_off_stays_off(env):
+    ab, repo, run = env
+    ab.set_mode(repo, "off")
+    ab.sync_file(repo)
+    assert ab.get_mode(repo) == "off" and not (run / "verity.auto").exists()
     g = ab.gate(repo, "verity", NOW)
     assert g["use"] is True and g["state"] == "off"           # legacy behaviour untouched
+
+
+def test_a_generic_heart_rate_broadcaster_never_fights_the_watch(env):
+    ab, repo, _ = env
+    _watch_rows(repo, seconds_ago=10)
+    assert ab.gate(repo, "ble_hr", NOW)["use"] is False
 
 
 def test_the_switch_writes_the_run_file_the_watchdog_reads(env):
@@ -148,6 +163,7 @@ def _ingest(repo, source, hr, t=None):
 def test_off_mode_the_armband_ingests_as_ever(env):
     ab, repo, _ = env
     from app import bridge
+    ab.set_mode(repo, "off")
     out = _ingest(repo, "verity", 61.0)
     assert out["ok"] and not out.get("standby")
     assert bridge.read_cardiac_sample(repo.conn)["source"] == "verity"
@@ -185,7 +201,12 @@ def test_auto_without_a_watch_the_armband_drives_and_history_keeps_its_source(en
 def test_the_endpoint_reads_and_sets_the_mode(auth_client, tmp_path, monkeypatch):
     from app import bridge
     monkeypatch.setattr(bridge, "run_dir", lambda: str(tmp_path))
-    assert auth_client.get("/armband/backup").json()["mode"] == "off"
+    # 2026-12-25: never chosen is "auto" now (the owner's choice), so clear any earlier choice
+    repo = _repo()
+    repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('verity_backup','verity_backup_state')")
+    repo.conn.commit()
+    repo.close()
+    assert auth_client.get("/armband/backup").json()["mode"] == "auto"
     r = auth_client.put("/armband/backup", json={"mode": "auto"})
     assert r.status_code == 200 and r.json()["mode"] == "auto" and r.json()["state"] in (
         "standby", "backup")
@@ -193,3 +214,31 @@ def test_the_endpoint_reads_and_sets_the_mode(auth_client, tmp_path, monkeypatch
     assert auth_client.put("/armband/backup", json={"mode": "sometimes"}).status_code == 422
     assert auth_client.put("/armband/backup", json={"mode": "off"}).json()["state"] == "off"
     assert not (tmp_path / "verity.auto").exists()
+
+
+# ------------------------------------------------------------------ a band nobody is wearing
+def test_a_backup_band_not_worn_is_never_a_red_check(env, monkeypatch):
+    ab, repo, run = env
+    from app import diagnostics, services
+    monkeypatch.delenv("SLEEPCTL_VERITY", raising=False)
+    ab.sync_file(repo)
+    repo.conn.execute("DELETE FROM live_cardiac")
+    repo.conn.commit()
+    services._kv_set_json(repo, "wearable_battery", {
+        "pct": 3, "ts": _iso(datetime.now(timezone.utc)), "source": "verity"})
+    for check in (diagnostics._check_wearable_reachable(repo, str(run)),
+                  diagnostics._check_wearable_battery(repo)):
+        assert check["status"] == "info" and check["remedy"] is None, check
+    assert "backup" in diagnostics._check_wearable_reachable(repo, str(run))["detail"]
+
+
+def test_a_backup_band_on_standby_sends_no_notifications(env, monkeypatch):
+    ab, repo, _ = env
+    from app import services
+    monkeypatch.delenv("SLEEPCTL_VERITY", raising=False)
+    ab.sync_file(repo)
+    sent = []
+    monkeypatch.setattr(services, "_push_wearable_link", lambda *a: sent.append(a))
+    for state in ("connected", "lost"):
+        services.ingest_hr(repo, {"source": "verity", "link": state, "streams": []})
+    assert sent == []

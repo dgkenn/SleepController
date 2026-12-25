@@ -1,0 +1,45 @@
+import XCTest
+
+final class AutoLimitTests: XCTestCase {
+    private func status(_ json: String) throws -> BedStatus {
+        try JSON.decoder.decode(BedStatus.self, from: Data(json.utf8))
+    }
+
+    func testStatusCarriesTheLimit() throws {
+        let s = try status(#"{"state": "idle", "auto_limit": {"max_f": 78.0, "on": true, "limiting": true}}"#)
+        XCTAssertEqual(s.autoLimit, AutoLimit(maxF: 78, on: true, limiting: true))
+        XCTAssertEqual(s.autoLimit?.setting, 78)
+        XCTAssertEqual(AutoLimitText.limitingLine(s.autoLimit), "Auto is at your 78°F limit")
+        // an older box and a wrong shape never cost the status
+        XCTAssertNil(try status(#"{"state": "idle"}"#).autoLimit)
+        XCTAssertNil(try status(#"{"state": "idle", "auto_limit": null}"#).autoLimit)
+        XCTAssertEqual(try status(#"{"state": "idle", "auto_limit": 7}"#).state, "idle")
+    }
+
+    func testOffMeansOff() {
+        XCTAssertEqual(AutoLimit(maxF: 0, on: false).setting, 0)
+        XCTAssertEqual(AutoLimit(maxF: 78, on: false).setting, 0)
+        XCTAssertNil(AutoLimitText.limitingLine(AutoLimit(maxF: 0, on: false, limiting: true)))
+        XCTAssertNil(AutoLimitText.limitingLine(AutoLimit(maxF: 78, on: true, limiting: false)))
+        XCTAssertTrue(AutoLimit(maxF: 78, on: true).shows(78))
+        XCTAssertFalse(AutoLimit(maxF: 78, on: true).shows(0))
+    }
+
+    func testWholeDegreesTheBoxAccepts() {
+        XCTAssertEqual(AutoLimitText.clamp(77.6), 78)
+        XCTAssertEqual(AutoLimitText.clamp(50), 65)
+        XCTAssertEqual(AutoLimitText.clamp(120), 95)
+        XCTAssertEqual(AutoLimitText.clamp(.nan), 78)
+        XCTAssertEqual(AutoLimitText.value(78), "78°F · dial \(Dial.format(Dial.dial(fahrenheit: 78)))")
+    }
+
+    func testTheBedLineSaysSoOnlyWhileAutoSteers() {
+        let l = AutoLimit(maxF: 78, on: true, limiting: true)
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: true, holdUntil: nil, hold: nil,
+                                            autoLimit: l), "Auto is at your 78°F limit")
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: true, holdUntil: "11:04 pm", hold: nil,
+                                            autoLimit: l), "Yours until 11:04 pm, then Auto")
+        XCTAssertEqual(BedReadout.ownerLine(mode: "manual", powerOn: true, holdUntil: nil, hold: nil,
+                                            autoLimit: l), "Manual: the bed stays where you set it")
+    }
+}

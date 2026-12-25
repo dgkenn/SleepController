@@ -203,6 +203,8 @@ def build(conn, labels: Optional[Dict[float, str]] = None,
         night = r.get("night_date")
         nights.add(night)
         final = r.get("final_stage")
+        if "+marker" in str(r.get("final_source") or ""):
+            final = None                  # the sleeper's own word, not a stager's
         add(per, per_nights, "final", truth, final, night)
         src = str(r.get("final_source") or "none").split("+")[0]
         add(by_final, by_final_nights, src, truth, final, night)

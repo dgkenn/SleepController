@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from sleepctl.benchmarks import NightMode, perfect_sleep_index
 from sleepctl.config import AppConfig
+from sleepctl.controller import warm_limit
 from sleepctl.controller.sleep_plan import plan_night
 from sleepctl.ml.confounders import clean_rows
 from sleepctl.ml.dataset import build_feature_rows
@@ -327,6 +328,29 @@ def _watch_stream(repo) -> dict:
         return {"live": False, "age_s": None, "worn": worn}
 
 
+#: A bed-surface reading older than this says nothing about the bed now.
+BED_SURFACE_MAX_AGE_MIN = 180.0
+
+
+def bed_surface(rt: dict) -> "dict | None":
+    """``{"f", "at", "age_min"}``: Eight Sleep's measured bed surface (the daemon publishes it
+    only with somebody in bed on your side). None when old, or when the box is stale."""
+    extra = rt.get("extra") or {}
+    got = extra.get("bed_surface")
+    if rt.get("stale") or extra.get("bed_presence") is False or not isinstance(got, dict):
+        return None
+    try:
+        at = datetime.fromisoformat(str(got["at"]))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - at).total_seconds() / 60.0
+        if not 0 <= age <= BED_SURFACE_MAX_AGE_MIN:
+            return None
+        return {"f": float(got["f"]), "at": at.isoformat(), "age_min": round(age, 1)}
+    except Exception:
+        return None
+
+
 def build_status(repo) -> dict:
     rt = bridge.read_runtime_state(repo.conn, settings.runtime_stale_seconds)
     nights = repo.recent_nights(1)
@@ -361,12 +385,15 @@ def build_status(repo) -> dict:
         # Your own temperature: sending | on | not_following, until when (daemon app_hold.py)
         "app_hold": extra.get("app_hold"),
         "bed_delivery": extra.get("bed_delivery"),
+        # Auto's "never warmer than" limit (the setting itself, so a change shows at once)
+        "auto_limit": _auto_limit(repo, extra),
         "curve": extra.get("curve"),                                # docs/NO_SIGNAL_CURVE.md
         "watch_stream": _watch_stream(repo),                       # is the Watch sending?
         # What is reading tonight, in one calm object (app/night_source.py):
         # {source, since, works, missing, line}
         "night_source": night_source.status(repo, rt),
         "comfort_f": (extra.get("comfort_revealed") or {}).get("neutral_f"),
+        "bed_surface": bed_surface(rt),                            # measured, minutes old
         "bed_presence": extra.get("bed_presence"),
         "device": extra.get("device"),                             # online/water/priming/alarm
         "session_mode": extra.get("session_mode"),
@@ -386,6 +413,12 @@ def build_status(repo) -> dict:
         "schedule": schedule_brief(repo),
     }
 
+
+
+def _auto_limit(repo, extra: dict) -> dict:
+    max_f = warm_limit.read(repo.conn)
+    return {"max_f": max_f, "on": bool(max_f),
+            "limiting": bool(max_f and (extra.get("auto_limit") or {}).get("limiting"))}
 
 
 def bed_now(rt: dict) -> dict:
@@ -2279,6 +2312,12 @@ def _record_wearable_link(repo, state: str, streams: list, source: str = "verity
 
     if state in ("charging", "off_arm"):
         return          # logged above; the daemon reads it to end the session, nothing to page
+    try:
+        from app import armband_backup
+        if armband_backup.standing_by(repo):
+            return      # the backup coming and going while the Watch reads you is not news
+    except Exception:
+        pass
     if state == "connected":
         title = "Armband connected"
         names = [str(x) for x in streams]
@@ -2522,6 +2561,11 @@ def wearable_pipeline(repo, run_dir: str | None = None) -> dict:
     # then it is in use after all and its own verdicts say more than "Watch idle".
     band_reporting = (str(link.get("source") or "") not in ("", "apple_watch")
                       and link_age is not None and link_age < 1200)
+    try:    # a backup band on standby does not turn a quiet Watch into a band fault
+        from app import armband_backup
+        band_reporting = band_reporting and not armband_backup.backup_only()
+    except Exception:
+        pass
 
     # ---- hr -------------------------------------------------------------------------------
     card = bridge.read_cardiac_sample(repo.conn) or {}
@@ -2874,10 +2918,10 @@ def ingest_hr(repo, payload: dict) -> dict:
     # used only while the Watch has no fresh heart rate. On standby they are dropped here, so the
     # two devices are never fused into one stream and the live channel has one writer. Off (the
     # default), nothing changes.
-    if source == "verity":
+    if source in ("verity", "ble_hr"):
         try:
             from app import armband_backup
-            if not armband_backup.gate(repo, "verity")["use"]:
+            if not armband_backup.gate(repo, source)["use"]:
                 return {"ok": True, "standby": True, "ingested": 0, "usable": False,
                         "source": source}
         except Exception:
@@ -3986,7 +4030,7 @@ _NIGHT_WINDOW_END_HOUR = 9           # bed presence isn't (yet) known, e.g. righ
 # night/with confirmed presence (see ``check_and_alert_failures``).
 _THERMAL_FAILURE_CODES = {"stuck_prime", "reduced_capacity", "low_water", "frozen_telemetry"}
 _NIGHT_FAILURE_CODES = ({"device_offline", "reservoir_empty", "stuck_commands", "bed_not_following",
-                        "data_stale_at_night"} | _THERMAL_FAILURE_CODES)
+                        "data_stale_at_night", "hold_temperature"} | _THERMAL_FAILURE_CODES)
 _NIGHT_FAILURE_LAST_SENT_PREFIX = "night_failure_last_sent__"  # + code -> settings_kv: ISO ts
 # Night INFORMATION pushes (not failures): the bed is coping, but you'd want to know. Their
 # throttle is sticky (not cleared when the condition ends) and long, so a Watch that drops
@@ -4059,8 +4103,12 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
     # on 2026-12-21/22 that went two nights without a word. Not said twice when it is offline.
     dv = extra.get("bed_delivery")
     ah = extra.get("app_hold")
-    lost = ((isinstance(dv, dict) and dv.get("state") == "failed")
-            or (isinstance(ah, dict) and ah.get("state") == "not_following"))
+    # A temperature you set speaks for itself (below), once per temperature.
+    lost = isinstance(dv, dict) and dv.get("state") == "failed" and not isinstance(ah, dict)
+    if isinstance(ah, dict) and not out:
+        alert = _hold_alert(ah)
+        if alert:
+            out.append(alert)
     if lost and not out:
         off = isinstance(dv, dict) and dv.get("side_off") is True
         out.append({
@@ -4100,6 +4148,31 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
         })
 
     return out
+
+
+def _hold_alert(ah: dict) -> "dict | None":
+    """The one push for a temperature you set (daemon app_hold.py decides ``problem``)."""
+    kind = ah.get("problem") or ("not_taken" if ah.get("state") == "not_following" else None)
+    if kind == "not_taken" and ah.get("state") == "on":
+        return None                             # it took it after all
+    if kind not in ("not_taken", "slow", "drift") or ah.get("target_f") is None:
+        return None
+    want = f"{float(ah['target_f']):.0f}°F"
+    bed = ah.get("bed_f")
+    now = f" (it is at {float(bed):.0f}°F)" if isinstance(bed, (int, float)) else ""
+    title, body = {
+        "not_taken": ("Your bed temperature was not taken",
+                      f"The bed has not taken your {want}. In the Eight Sleep app, check that "
+                      "your side is on and that you are set to the side you sleep on."),
+        "slow": ("Your bed is slow to get there",
+                 f"The bed has not reached your {want} in the usual time{now}. Check the water "
+                 "level and the hose; in the Eight Sleep app, check that your side is on."),
+        "drift": ("Your bed moved off your temperature",
+                  f"The bed has been away from your {want} for 10 minutes{now}. Check in the "
+                  "Eight Sleep app that your side is on, and check the water level."),
+    }[kind]
+    return {"code": "hold_temperature", "severity": "critical", "title": title,
+            "body": body + " It is still being sent.", "once": str(ah.get("at")), "kind": kind}
 
 
 def _detect_thermal_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
@@ -4233,7 +4306,7 @@ def check_and_alert_failures(repo) -> list[dict]:
     # Auto-clear any per-condition throttle whose condition is no longer active, so the NEXT
     # time it appears it re-alerts right away rather than waiting out the rest of the hour.
     # (Not the information pushes: theirs is sticky on purpose, see _NIGHT_INFO_CODES.)
-    for code in _NIGHT_FAILURE_CODES - active_codes - _NIGHT_INFO_CODES:
+    for code in _NIGHT_FAILURE_CODES - active_codes - _NIGHT_INFO_CODES - {"hold_temperature"}:
         key = _NIGHT_FAILURE_LAST_SENT_PREFIX + code
         if _kv_get_json(repo, key):
             _kv_set_json(repo, key, None)
@@ -4246,7 +4319,8 @@ def check_and_alert_failures(repo) -> list[dict]:
     comfort_matters = live and not dry_run and night_context
     device_health_matters = live and not dry_run and (night_context or device_active)
 
-    if not (comfort_matters or device_health_matters):
+    if not (comfort_matters or device_health_matters
+            or (live and not dry_run and any(c.get("once") for c in conditions))):
         for cond in conditions:
             try:
                 repo.log_event("alert", "info", cond["code"],
@@ -4260,6 +4334,8 @@ def check_and_alert_failures(repo) -> list[dict]:
     for cond in conditions:
         code_matters = (device_health_matters if cond["code"] in _THERMAL_FAILURE_CODES
                         else comfort_matters)
+        if cond.get("once"):            # you set it just now: whatever the hour
+            code_matters = live and not dry_run
         if not code_matters:
             try:
                 repo.log_event("alert", "info", cond["code"],
@@ -4271,16 +4347,21 @@ def check_and_alert_failures(repo) -> list[dict]:
         key = _NIGHT_FAILURE_LAST_SENT_PREFIX + cond["code"]
         last_sent = _kv_get_json(repo, key)
         should_push = True
-        if last_sent:
+        if cond.get("once"):
+            should_push = last_sent != cond["once"]
+        elif last_sent:
             try:
                 age = (now - datetime.fromisoformat(last_sent)).total_seconds()
                 should_push = age >= cond.get("rate_limit_s", _NIGHT_FAILURE_RATE_LIMIT_S)
             except Exception:
                 should_push = True
         try:
-            repo.log_event("alert",
-                           "warn" if should_push and cond["code"] not in _NIGHT_INFO_CODES
-                           else "info", cond["code"], cond["body"], cond)
+            if not cond.get("once"):
+                repo.log_event("alert",
+                               "warn" if should_push and cond["code"] not in _NIGHT_INFO_CODES
+                               else "info", cond["code"], cond["body"], cond)
+            elif should_push:                      # listed in the morning's bed report
+                repo.log_event("alert", "warn", "bed_temp_alert", cond["body"], cond)
         except Exception:
             pass
         if should_push:
@@ -4289,7 +4370,7 @@ def check_and_alert_failures(repo) -> list[dict]:
             _phone_push(repo, cond["title"], cond["body"],
                         tag=f"sleepctl-night-{cond['code']}",
                         level=cond.get("level", "time-sensitive"), subscriptions=subs)
-            _kv_set_json(repo, key, now.isoformat())
+            _kv_set_json(repo, key, cond.get("once") or now.isoformat())
 
     return result
 

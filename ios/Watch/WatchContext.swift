@@ -39,8 +39,8 @@ struct WatchContextView: View {
                         NavigationLink("Breathe") { WatchBreatheView() }
                         WatchDial()
                     case .morning:
-                        WatchCheckin()
                         WatchComfortCheck()
+                        WatchCheckin()
                         LastNightCard()
                         WatchDayPlanCard()
                         DaylightCard(morning: true)

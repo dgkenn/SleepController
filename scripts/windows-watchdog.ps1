@@ -279,6 +279,68 @@ function Write-UpdateResult($record) {
     }
 }
 
+# --- replay gate: the new code against this box's own recorded nights, before it goes live --------
+# python -m sleepctl.eval.update_gate runs the NEW daemon on a copy of the database, with a
+# simulated clock and bed: no network, nothing sent to the Pod. Only a real verdict of FAIL (exit
+# code 2 AND the result file saying so) holds the update back. A gate that is missing, crashes or
+# overruns is a WARN and the update goes ahead: a bug in the gate must never stop a fix reaching
+# the bed. .run\replay-gate.result holds verdict, counts and rule names only (it is published);
+# the detail stays in .run\replay-gate.out. SLEEPCTL_REPLAY_GATE=0 in deploy\.env switches it off.
+$script:replayResultFile = Join-Path $run "replay-gate.result"
+$script:replayBudgetS = 90          # the gate stops itself here ...
+$script:replayTimeoutS = 120        # ... and is killed here
+function Write-ReplayWarn([string]$rule) {
+    try {
+        (@{ verdict = "WARN"; rules = @($rule); counts = @{} } | ConvertTo-Json) |
+            Set-Content -Path $script:replayResultFile -Encoding ASCII
+    } catch {}
+    Log "WARN: replay gate: $rule -- the update goes ahead without it"
+}
+function Invoke-ReplayGate([string]$python) {
+    try {
+        if ($env:SLEEPCTL_REPLAY_GATE -eq "0") { return "SKIPPED" }
+        Remove-Item -Path $script:replayResultFile -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path (Join-Path $Root "sleepctl/eval/update_gate.py"))) {
+            Write-ReplayWarn "gate_missing"
+            return "WARN"
+        }
+        $argLine = '-m sleepctl.eval.update_gate --json --budget-s {0} --result "{1}" --baseline "{2}"' -f $script:replayBudgetS, $script:replayResultFile, (Join-Path $run "replay-gate.baseline")
+        if ($env:SLEEPCTL_DB) { $argLine += ' --db "{0}"' -f $env:SLEEPCTL_DB }
+        $prevPythonPath = $env:PYTHONPATH
+        $env:PYTHONPATH = (@($Root, (Join-Path $Root "dashboard/api"), (Join-Path $Root "dashboard/daemon"), (Join-Path $Root "pyEight")) -join [IO.Path]::PathSeparator)
+        try {
+            $p = Start-Process -FilePath $python -ArgumentList $argLine -WorkingDirectory $Root -NoNewWindow -PassThru `
+                -RedirectStandardOutput (Join-Path $run "replay-gate.out") -RedirectStandardError (Join-Path $run "replay-gate.err") -ErrorAction Stop
+        } finally { $env:PYTHONPATH = $prevPythonPath }
+        $null = $p.Handle       # PowerShell 5.1 loses ExitCode unless the handle is read early
+        try { $p.PriorityClass = "BelowNormal" } catch {}      # the running daemon comes first
+        if (-not $p.WaitForExit($script:replayTimeoutS * 1000)) {
+            # /T: the venv python.exe is a launcher with the real interpreter as its child
+            if ($env:OS -eq "Windows_NT") { & taskkill /T /F /PID $p.Id *> $null }
+            else { $p.Kill() }
+            Write-ReplayWarn "gate_timeout"
+            return "WARN"
+        }
+        $code = $p.ExitCode
+        $report = $null
+        if (Test-Path $script:replayResultFile) {
+            $report = (Get-Content -Path $script:replayResultFile -Raw | ConvertFrom-Json)
+        }
+        $verdict = $null
+        if ($report) { $verdict = [string]$report.verdict }
+        $expected = @{ 0 = "PASS"; 1 = "WARN"; 2 = "FAIL" }
+        if ($null -eq $code -or -not $expected.ContainsKey([int]$code) -or $verdict -ne $expected[[int]$code]) {
+            Write-ReplayWarn "gate_crash"
+            return "WARN"
+        }
+        Log ("replay gate: {0} {1}" -f $verdict, (@($report.rules) -join ","))
+        return $verdict
+    } catch {
+        Write-ReplayWarn "gate_crash"
+        return "WARN"
+    }
+}
+
 function Handle-UpdateRequest {
     if (-not (Test-Path $script:updateRequestFile)) { return }
     $branch = $null
@@ -348,8 +410,25 @@ function Handle-UpdateRequest {
             }
         }
 
+        # Then the new code against the recorded nights (see Invoke-ReplayGate).
+        $replayVerdict = "SKIPPED"
+        if ($gitOk -and $validateVerdict -ne "FAIL" -and (Get-HeadSha) -ne $priorSha) {
+            $replayVerdict = Invoke-ReplayGate (Join-Path $Root ".venv\Scripts\python.exe")
+        }
+
         $restarted = $false
-        if ($gitOk -and $validateVerdict -ne "FAIL") {
+        if ($replayVerdict -eq "FAIL") {
+            # Put the running commit back on disk now: left there, any later crash-restart would
+            # load the blocked code. An earlier deploy still on probation stays armed.
+            $earlier = $script:pendingRollback
+            $script:pendingRollback = @{ priorSha = $priorSha; branch = $branch; deployedSha = (Get-HeadSha) }
+            Invoke-DeployRollback "replay gate FAIL -- see .run\replay-gate.result" -BeforeRestart
+            $script:pendingRollback = $earlier
+            Save-PendingRollback $earlier
+            $summary = "update to '$branch' BLOCKED by the replay gate -- the running code is unchanged"
+            Log "CRITICAL: self-update: $summary"
+            Write-Alert "self-update BLOCKED for branch '$branch' by the replay gate -- see .run\replay-gate.result"
+        } elseif ($gitOk -and $validateVerdict -ne "FAIL") {
             # reuse the EXISTING restart.request protocol -- never kill a process directly here
             Set-Content -Path $script:restartRequestFile -Value "all" -Encoding ASCII
             $restarted = $true
@@ -399,7 +478,7 @@ function Handle-UpdateRequest {
 
         Write-UpdateResult @{
             timestamp = $ts; branch = $branch; git_ok = $gitOk; git_output = $gitOutputTail
-            validate_verdict = $validateVerdict; restarted = $restarted; summary = $summary
+            validate_verdict = $validateVerdict; replay_verdict = $replayVerdict; restarted = $restarted; summary = $summary
         }
     } catch {
         Log "CRITICAL: self-update handler crashed: $_"
@@ -1552,7 +1631,9 @@ function Read-DeployFailed { return (Read-ShaRecord $script:deployFailedFile) }
 # than reset onto itself. Never retries more than once per update (pendingRollback is cleared
 # unconditionally below) -- a rollback target that ALSO fails its smoke test just logs CRITICAL
 # again on that next pass rather than bouncing forever.
-function Invoke-DeployRollback([string]$why) {
+function Invoke-DeployRollback([string]$why, [switch]$BeforeRestart) {
+    # -BeforeRestart (replay gate): the new code never ran, so go back to exactly the commit that
+    # is still running and restart nothing.
     $rb = $script:pendingRollback
     $script:pendingRollback = $null
     Save-PendingRollback $null
@@ -1566,7 +1647,8 @@ function Invoke-DeployRollback([string]$why) {
         } catch { Log "WARN: could not record the failed deploy: $_" }
     }
     $target = $null; $source = $null
-    $lkg = Read-LastKnownGood
+    $lkg = $null
+    if (-not $BeforeRestart) { $lkg = Read-LastKnownGood }
     if ($lkg) {
         & git -C $Root cat-file -e "$($lkg.sha)^{commit}" 2>$null
         if ($LASTEXITCODE -eq 0) { $target = [string]$lkg.sha; $source = "last-known-good commit" }
@@ -1583,7 +1665,9 @@ function Invoke-DeployRollback([string]$why) {
         Write-Alert "smoke test FAILED on $failing and the rollback target ($source) is that same commit -- no rollback, needs manual attention"
         return
     }
-    Log "CRITICAL: smoke test FAILED after self-update to '$branch' ($failing) -- rolling back to the $source $target"
+    $check = "smoke test FAILED after"
+    if ($BeforeRestart) { $check = "replay gate FAILED for the" }
+    Log "CRITICAL: $check self-update to '$branch' ($failing) -- rolling back to the $source $target"
     try {
         $resetOut = & git -C $Root reset --hard $target 2>&1
         $resetOk = ($LASTEXITCODE -eq 0)
@@ -1591,6 +1675,10 @@ function Invoke-DeployRollback([string]$why) {
         if (-not $resetOk) {
             Log "CRITICAL: rollback 'git reset --hard $target' FAILED -- system is left on the broken deploy"
             Write-Alert "auto-rollback FAILED (git reset to $target failed) -- system is on a broken deploy, needs manual attention"
+            return
+        }
+        if ($BeforeRestart) {
+            Log "rollback: $source $target is back on disk (nothing restarted: it is what is running)"
             return
         }
         Write-Alert "auto-rolled-back self-update (branch '$branch') after smoke test failure -- reverted to the $source $target"
@@ -1727,7 +1815,7 @@ function Check-AutoUpdate {
             $failedAgeH = ((Get-Date) - (Get-Item $script:deployFailedFile).LastWriteTime).TotalHours
             if ($failedAgeH -lt $script:deployFailedRetryHours) {
                 if ($script:deployFailedLoggedSha -ne $remote) {
-                    Log ("auto-update: origin/{0} ({1}) failed its smoke test and was rolled back -- not redeploying it for {2} h unless origin moves on" -f $script:deployBranch, $remote, $script:deployFailedRetryHours)
+                    Log ("auto-update: origin/{0} ({1}) failed its smoke test or replay gate and was rolled back -- not redeploying it for {2} h unless origin moves on" -f $script:deployBranch, $remote, $script:deployFailedRetryHours)
                     $script:deployFailedLoggedSha = $remote
                 }
                 return

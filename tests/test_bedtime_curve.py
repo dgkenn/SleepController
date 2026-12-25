@@ -18,6 +18,9 @@ def _ctl(on=True):
     cfg.tunables.bedtime_curve_enabled = on
     c = SleepController(cfg)
     c.thermal.set_measured_neutral(85.0)
+    # These tests are about the curve's shape; the bedtime limit over the learned temperature
+    # (induction_max_over_neutral_f) has its own tests in test_learning_both_ways.py.
+    c.cfg.tunables.induction_max_over_neutral_f = 20.0
     c.comfort_profile = {"cool_edge_f": 83.0, "warm_edge_f": 88.0, "neutral_f": 85.0}
     c.assumed_onset_latency_min = 25.0
     c._last_target_f = GET_IN                  # the evening hold

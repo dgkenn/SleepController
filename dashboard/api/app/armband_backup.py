@@ -2,8 +2,8 @@
 
 Until now the armband was all or nothing: ``SLEEPCTL_VERITY=1`` in a file only the owner edits,
 and while it was on its samples won against the Watch's. This module makes it a runtime setting
-(``settings_kv`` ``verity_backup``): ``off`` (the default; nothing changes by itself) or
-``auto``.
+(``settings_kv`` ``verity_backup``): ``auto`` (the default, the owner's choice 2026-12-25)
+or ``off`` (only when somebody chose it).
 
 In ``auto`` the forwarder runs (the watchdog launches it when ``.run/verity.auto`` exists; this
 module keeps that file in step with the setting) but its samples are USED only while the Watch has
@@ -19,7 +19,9 @@ Hysteresis, so the two never flap:
 
 While on standby the armband's samples are dropped at ``services.ingest_hr`` (nothing stored,
 nothing published); its link and battery reports still go through. Only the armband
-(``source == "verity"``) is gated, and only in ``auto``.
+(``source == "verity"``, or an unnamed heart-rate broadcaster the forwarder picked up,
+``ble_hr``) is gated, and only in ``auto``. A backup band nobody is wearing is not a fault:
+:func:`backup_only` keeps its checks and notifications quiet.
 """
 
 from __future__ import annotations
@@ -58,7 +60,20 @@ def _put(repo, key, value) -> None:
 
 def get_mode(repo) -> str:
     v = _kv(repo, MODE_KV)
-    return v if v in MODES else "off"
+    return v if v in MODES else "auto"
+
+
+def backup_only(run_dir: Optional[str] = None) -> bool:
+    """The forwarder is running only as the backup (``SLEEPCTL_VERITY`` did not switch the band
+    on): not wearing or charging it is normal."""
+    from app.diagnostics import strap_enabled
+    path = os.path.join(run_dir, RUN_FILE) if run_dir else _run_file()
+    return os.path.exists(path) and not strap_enabled()
+
+
+def standing_by(repo) -> bool:
+    """Backup only, and not the source right now: nothing about it is worth a notification."""
+    return backup_only() and not (_kv(repo, STATE_KV) or {}).get("active")
 
 
 def _run_file() -> str:
@@ -114,7 +129,7 @@ def gate(repo, source: str, now: Optional[datetime] = None) -> dict:
     behaviour from before this feature)."""
     now = now or datetime.now(timezone.utc)
     try:
-        if source != "verity" or get_mode(repo) != "auto":
+        if source not in ("verity", "ble_hr") or get_mode(repo) != "auto":
             return {"use": True, "state": "off"}
         st = _kv(repo, STATE_KV) or {}
         active = bool(st.get("active"))

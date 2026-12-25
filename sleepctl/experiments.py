@@ -301,6 +301,17 @@ _ARM_SETPOINT_DELTAS = {
 }
 
 
+def _current(repo) -> list:
+    """Active experiments, the ones you started before the standing program's ("Auto: ...")."""
+    return sorted(list_experiments(repo, status="active"),
+                  key=lambda e: str(e.get("name") or "").startswith("Auto: "))
+
+
+def hand_experiment_active(repo) -> bool:
+    return any(not str(e.get("name") or "").startswith("Auto: ")
+               for e in list_experiments(repo, status="active"))
+
+
 def apply_experiment_arm(repo, date: str, profile):
     """Apply the active experiment's assigned arm to tonight's SetpointProfile (CLOSES the n-of-1
     loop: arms were scheduled but never applied). Returns ``(profile_for_tonight, arm_info)``.
@@ -311,7 +322,7 @@ def apply_experiment_arm(repo, date: str, profile):
     """
     if profile is None:
         return profile, None
-    active = list_experiments(repo, status="active")
+    active = _current(repo)
     if not active:
         return profile, None
     exp = active[0]  # one active thermal experiment at a time
@@ -337,7 +348,7 @@ def tonight_params(repo, date: str) -> Optional[dict]:
     """Tonight's arm of the active experiment with its params (for arms the BED does not apply
     through the setpoint profile: autopilot phase deltas, a caffeine cutoff, a bedtime shift).
     ``{"exp_id", "name", "arm": "a"|"b"|"washout", "label", "params"}`` or None."""
-    active = list_experiments(repo, status="active")
+    active = _current(repo)
     if not active:
         return None
     exp = active[0]

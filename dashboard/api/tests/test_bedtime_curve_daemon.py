@@ -83,8 +83,9 @@ def test_after_a_session_tonight_the_bed_waits_warm_not_at_the_get_in_cool():
     d.cycle.controller.thermal.set_measured_neutral(84.0)
     d._last_session_seen_at = datetime(2026, 12, 10, 0, 15)
     _run(d._hold_pre_bed_level(None, datetime(2026, 12, 10, 0, 25)))
-    from sleepctl.controller.calibration import fahrenheit_to_level
-    assert writes == [int(fahrenheit_to_level(84.0))]
+    from sleepctl.controller import warm_limit
+    # deliberate (2026-12-25): the wait is Auto, so a warm neutral stops at the 78 F limit
+    assert writes == [warm_limit.cap_level(78.0)]
     # ...but the next evening starts cool again
     d2, _, w2 = _daemon()
     d2._last_session_seen_at = datetime(2026, 12, 10, 0, 15)

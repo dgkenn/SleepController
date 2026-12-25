@@ -9,7 +9,7 @@ share an input are never counted as independent votes.
 | Source | Input | PSG validation | Role |
 |---|---|---|---|
 | Apple Watch stages | Watch accelerometer (+HR) | Independent: 4-class kappa 0.53-0.60; misses ~half of N3 (calls it core) | **Reference** (with its known deep under-call as a prior) |
-| Eight Sleep | Bed sensor (BCG) | Vendor claim only (78 % accuracy) | Independent modality; earns a vote by agreeing with Apple |
+| Eight Sleep | Bed sensor (BCG), and the Watch's heart rate through Health | Vendor claim only (78 % accuracy) | Earns a vote by agreeing with Apple, but not by copying it; fallback on nights without the Watch |
 | OpenVitals | Watch HR | Author's: kappa 0.51 (Walch), 0.24 on DREAMT | **The live stager** (`ml/openvitals/live.py`) |
 | Our learned stager | Watch HR | None on this user (0.24 vs Apple) | Fallback when OpenVitals has no answer |
 | AutoSleep | Watch motion + HR | None | Sleep/wake + nightly totals only (its "Deep" is not N3) |
@@ -20,10 +20,16 @@ share an input are never counted as independent votes.
    and `wearable_consensus.staging_trust` grades the live stager against it first.
 2. **Correlated sources do not vote twice.** OpenVitals and our learned stager both read the Watch
    heart rate, and OpenVitals is now the live stager. So it is removed from the consensus
-   `REFERENCES`: a stager may not vote on the label it is graded against. AutoSleep in "Apple
-   Sleep" mode re-uses Apple's stages and is gated as an echo (kappa >= 0.95 vs Apple).
-3. **Eight Sleep is tracked against Apple every night.** It is the only fully independent source,
-   and it is the route to a bed-only stager.
+   `REFERENCES`: a stager may not vote on the label it is graded against. Any gated rater that
+   agrees with Apple at kappa >= 0.85 is an **echo** (two independent consumer stagers cannot
+   agree better than two human PSG scorers do): it does not vote where Apple staged, until it
+   falls below 0.75. Where Apple is then the only voter, its stage stands at the lowest
+   confidence that counts.
+3. **Eight Sleep is tracked against Apple every night,** and is the route to a bed-only stager.
+   On a night without the Watch its finished stages are a **fallback** label (marked
+   `fallback`, confidence 0.70-0.75): never training or calibration truth, never a night towards
+   the personal stager's 8, and half a night towards the trust gate.
+   AutoSleep's nightly sleep total is only checked for plausibility (within an hour).
 4. **The live stager is re-tuned each morning, conservatively.** Four per-class log offsets are
    fitted on a causal replay of each Apple night.
    - With fewer than 3 nights they are shrunk by n/(n+2).
@@ -52,3 +58,14 @@ share an input are never counted as independent votes.
 Sources: Apple Watch Series 8 vs PSG (PMC11511193, PMC12038347); OpenVitals README; Eight Sleep's
 2024 algorithm post; Dawid-Skene independence assumption (arXiv 2601.22336); Muse S Athena
 (PMC12782022); ZMax/DreamentoScorer (bioRxiv 2023.08.18.553744).
+
+## Wake truth and the wrist-motion override
+
+- A tapped awakening (armband gesture, `POST /night/awake` from the Watch or the phone, a dial
+  change) sets the live label awake at once, and is the awake label of the epochs around it when
+  the personal stager trains and when the wake threshold is calibrated. It is scored against the
+  label over the 3 minutes around it, not the single instant it arrived. Times given in the wake
+  review count half; a bare "awake about N times" from the check-in counts a quarter.
+- The wrist-motion "awake" override is replayed every morning with it off and at other
+  thresholds (`learning/motion_wake_tuning.py`) and changes only on a held-out win over 5+
+  nights that never catches fewer marked awakenings.

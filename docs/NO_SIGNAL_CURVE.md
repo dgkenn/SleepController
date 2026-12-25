@@ -83,10 +83,10 @@ and the watchdog keeps the previous run's log as `daemon.prev.log` (diag file `d
 so a deploy no longer erases the night's record.
 
 The comfort learner then took the user's 92 °F rescue (held 05:47-noon after the freeze) as
-their comfortable temperature: 81 → 92 °F, band 90-95 °F, for the next night. A warmer night
-now raises the learned temperature by at most `MAX_RISE_PER_NIGHT_F` (4 °F) above the earlier
-nights' (`comfort_revealed.blend`): 85 °F, not 92 °F. A consistently warmer choice still gets
-there, over nights.
+their comfortable temperature: 81 → 92 °F, band 90-95 °F, for the next night. One night now
+moves the learned temperature at most `MAX_MOVE_PER_NIGHT_F` (4 °F), warmer or cooler
+(`comfort_revealed.revealed`): 85 °F, not 92 °F. A consistent choice still gets there, over
+nights.
 
 ## A night with no heart rate is not "abandoned" (2026-12-10)
 

@@ -33,3 +33,8 @@ Limits: the 2 °F-per-minute slew applies. The variability cap (3 °F in any 8 m
 it would stretch −2 → +3 to about 37 minutes, so you would be asleep before feeling it, and
 the curve is your explicit choice while you are awake. Once you are asleep both apply again.
 The library default is off (`sleepctl/config.py`); the live daemon turns it on.
+
+## How warm it may get
+
+The sleep dial is limited to 2 °F above your learned temperature, and to no more than it after a
+recent cooler change (docs/SELF_LEARNING.md). A warmer change by your hand tonight wins.

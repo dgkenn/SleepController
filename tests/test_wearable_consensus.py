@@ -273,7 +273,9 @@ def test_openvitals_earns_its_vote_over_three_agreeing_nights(repo):
                                for i in (0, N - 1)])
     repo.conn.commit()
     rnd = random.Random(7)
-    noisy = lambda conn, times: [truth(i % N) if rnd.random() > 0.15 else "light"   # noqa: E731
+    # 2026-12: a rater agreeing with Apple at 0.85 or more counts as an echo now, so the
+    # "independent but good" one here is noisier than it was (0.15 -> 0.35)
+    noisy = lambda conn, times: [truth(i % N) if rnd.random() > 0.35 else "light"   # noqa: E731
                                  for i in range(len(times))]
     rep = wc.build(repo.conn, replay=None, openvitals=noisy)
     g = rep["openvitals_gate"]
