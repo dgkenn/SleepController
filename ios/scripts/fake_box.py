@@ -207,6 +207,8 @@ def build_app(dirpath: str):
     lock = threading.Lock()
     # states the daemon can't be put in quickly, answered here instead of by the API
     force = {"checkin": False, "alert": False}
+    # "Never warmer than", kept here ONLY while the API doesn't know `auto_max_f` (422)
+    limit = {"f": 78.0}
 
     # The Bed tab's hero and insight feed (GET /insights/now, GET /insights/feed, POST
     # /insights/feed/{id}/dismiss). Answered here ONLY while the API itself has no such route
@@ -273,9 +275,20 @@ def build_app(dirpath: str):
                     data, resp = await _json_of(resp)
                     if not (data or {}).get("available"):
                         resp = JSONResponse(_bed_report_standin())
+            if request.method == "PUT" and path == "/settings" and resp.status_code == 422:
+                try:
+                    values = json.loads(body)["values"]
+                except (ValueError, KeyError, TypeError):
+                    values = {}
+                if list(values) == ["auto_max_f"]:
+                    limit["f"] = float(values["auto_max_f"])
+                    resp = JSONResponse({"ok": True})
             if request.method == "GET" and path == "/status" and resp.status_code == 200:
                 # nor a measured surface temperature: 50 minutes old, as the real one is late
                 data, resp = await _json_of(resp)
+                if isinstance(data, dict) and "auto_limit" not in data:
+                    data["auto_limit"] = {"max_f": limit["f"], "on": limit["f"] > 0, "limiting": False}
+                    resp = JSONResponse(data)
                 if isinstance(data, dict) and not data.get("bed_surface"):
                     then = datetime.now().astimezone() - timedelta(minutes=50)
                     data["bed_surface"] = {"f": 85.0, "at": then.isoformat(timespec="seconds"),
@@ -382,6 +395,11 @@ def build_app(dirpath: str):
             elif name == "clear":
                 force["checkin"] = force["alert"] = False
                 insight_dismissed.clear()
+                limit["f"] = 78.0
+                try:                          # "How was the bed?" unanswered again
+                    c.execute("UPDATE wake_review SET temperature = NULL")
+                except Exception:
+                    pass
             else:
                 return JSONResponse({"ok": False, "error": f"unknown scenario {name}"}, 400)
             c.commit()
@@ -517,6 +535,8 @@ BUTTON_CALLS = [
     ("Auto", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
     ("View", "POST", "/tonight/mode", {"mode": "view"}, "set_mode", lambda s: s.get("mode") == "view"),
     ("Auto again", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
+    ("Never warmer than", "PUT", "/settings", {"values": {"auto_max_f": 78}}, None,
+     lambda s: (s.get("auto_limit") or {}).get("on") is True),
     ("Bed off", "POST", "/control/power-off", None, "power_off", lambda s: s.get("power_on") is False),
     ("Bed on", "POST", "/control/power-on", None, "power_on", lambda s: s.get("power_on") is True),
     ("Set alarm", "POST", "/tonight/wake", {"wake_time": "07:15", "window_min": 30,

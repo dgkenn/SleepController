@@ -194,6 +194,11 @@ public struct EveningCheckin: Codable, Equatable, Sendable {
     public var done: Bool?
 }
 
+private struct ReviewReply: Codable {
+    struct Filed: Codable { var temperature: String? }
+    var review: Filed?
+}
+
 private struct UndoReply: Codable {
     var removed: Int?
 }
@@ -220,6 +225,13 @@ public extension APIClient {
     func comfort(temperature: String) async throws {
         let body: [String: Any] = ["temperature": temperature]
         try await request("POST", "/checkin/comfort", json: body)
+    }
+
+    /// Has "How was the bed?" been answered for last night, on any device? Read from the
+    /// night's review (`GET /tonight/wake-review`).
+    func comfortAnswered() async throws -> Bool {
+        let data = try await request("GET", "/tonight/wake-review")
+        return try decode(ReviewReply.self, data).review?.temperature != nil
     }
 
     /// The evening check-in, any part of it (`POST /checkin/evening`).

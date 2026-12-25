@@ -704,6 +704,26 @@ final class PhoneFlowTests: CrawlTestCase {
         XCTAssertTrue(missed.exists, describeScreen())
     }
 
+    /// Control's "Never warmer than": switched off, the box is told and the value goes.
+    func testAutoLimitSwitch() {
+        launch(localHour: 13)
+        tab("Bed")
+        XCTAssertTrue(tapScrolling("bed.control", opened: { [unowned self] in
+            self.app.navigationBars["Control"].exists
+        }), describeScreen())
+        let toggle = app.switches["control.autoMax"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 15), describeScreen())
+        let mark = box.requestMark
+        // a switch flips on its knob, at the row's right end
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(waitUntil(10) {
+            box.requests(since: mark).contains { $0.path == "/settings" && $0.status < 400 }
+        }, describeScreen())
+        XCTAssertTrue(waitUntil(10) {
+            ((box.status()["auto_limit"] as? [String: Any])?["on"] as? Bool) == false
+        }, "the box shows the limit off")
+    }
+
     /// The night screen's "I was awake": one tap reaches the bed and the night goes on.
     func testIWasAwakeIsOneTap() {
         box.scenario("night")
@@ -735,6 +755,16 @@ final class PhoneFlowTests: CrawlTestCase {
         step(flow, "the check-in opens from the Bed tab in the morning", true)
         let save = app.buttons["checkin.save"]
         step(flow, "Save waits for \"rested\"", save.exists && !save.isEnabled)
+        let bed = app.buttons["checkin.bed.right"]
+        if bed.waitForExistence(timeout: 10) {
+            let c0 = box.requestMark
+            bed.tap()
+            step(flow, "the bed question is first and saves on the tap", waitUntil(10) {
+                box.requests(since: c0).contains { $0.path == "/checkin/comfort" && $0.status < 400 }
+            })
+        } else {
+            step(flow, "the bed question is first", false, describeScreen())
+        }
         for id in ["checkin.rested.4", "checkin.groggy.A bit", "checkin.wakes.1", "checkin.onset.normal",
                    "checkin.factor.stress"] {
             let b = app.buttons[id]

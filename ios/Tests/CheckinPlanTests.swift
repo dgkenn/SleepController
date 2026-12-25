@@ -184,6 +184,13 @@ final class CheckinPlanTests: XCTestCase {
         XCTAssertEqual(Set(CheckinQuestion.allCases.map(\.category)).count, CheckinQuestion.allCases.count)
     }
 
+    func testTheBedIsAskedFirstAndNotTwice() {
+        XCTAssertEqual(CheckinQuestion.morningFirst(bedAnswered: false), .temperature)
+        XCTAssertEqual(CheckinQuestion.morningFirst(bedAnswered: true), .rested)
+        XCTAssertEqual(CheckinQuestion.temperature.answers.map(\.title),
+                       ["Too cold", "Just right", "Too warm"])
+    }
+
     func testOtherIdentifiersAreNotCheckins() {
         XCTAssertNil(CheckinAction.parse("SLEEPCTL_SNOOZE"))
         XCTAssertNil(CheckinAction.parse("SLEEPCTL_A.rested.superb"))
@@ -203,8 +210,9 @@ final class CheckinPlanTests: XCTestCase {
     }
 
     func testTheQuestionsFollowEachOther() {
-        XCTAssertEqual(CheckinQuestion.rested.next, .temperature)
-        XCTAssertNil(CheckinQuestion.temperature.next)
+        // the order was swapped on purpose: asked second, "How was the bed?" was rarely answered
+        XCTAssertEqual(CheckinQuestion.temperature.next, .rested)
+        XCTAssertNil(CheckinQuestion.rested.next)
         XCTAssertEqual(CheckinQuestion.drinks.next, .meal)
         XCTAssertEqual(CheckinQuestion.meal.next, .stress)
         XCTAssertNil(CheckinQuestion.stress.next)

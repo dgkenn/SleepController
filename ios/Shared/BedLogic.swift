@@ -477,7 +477,7 @@ public enum BedReadout {
     public static func ownerLine(mode: String, powerOn: Bool, holdUntil: String?,
                                  hold: HoldInfo?, appHold: AppHold? = nil,
                                  deviceLevel: Double? = nil, now: Date = Date(),
-                                 phoneUntil: Date? = nil) -> String {
+                                 phoneUntil: Date? = nil, autoLimit: AutoLimit? = nil) -> String {
         if !powerOn { return "Bed off · turn it on under Control" }
         if mode != "view",
            let line = HeldTemp.ownerLine(appHold, deviceLevel: deviceLevel, now: now,
@@ -507,7 +507,7 @@ public enum BedReadout {
                 if let f = steady { return "Your setting is held steady at \(f), then Auto" }
                 return "Your setting is held for now, then Auto"
             }
-            return "Auto: Autopilot is steering the bed"
+            return AutoLimitText.limitingLine(autoLimit) ?? "Auto: Autopilot is steering the bed"
         }
     }
 

@@ -188,6 +188,7 @@ ios/
     NotificationPrefs.swift   the notification centre: the box's settings + catalog (GET/PUT /notifications/prefs), the phone's own notifications and their switches (LocalNotify), the cap's ledger (NudgeLedger) and rules (NotifyRules), all tested
     Coverage.swift            Your data: GET /coverage models, DataSource rows, CoverageMath (meter, "Finish setup (n left)", what arrived from a source), tested
     BedReport.swift           GET /bed/report (decoded field by field, 404 = hidden), the words for each asked temperature, /status `bed_surface` ("surface 85°F, 50 min ago"), the night's "I was awake" button (POST /night/awake)
+    AutoLimit.swift           "Never warmer than": /status `auto_limit`, PUT /settings `auto_max_f` (0 = off), the Bed tab's "Auto is at your 78°F limit"
     PlainWords.swift          the one sentence a card leads with (movement, caffeine, body clock, last meal); the shared words (Colder / Hotter), tested
     MetricGrammar.swift       the ONE grammar every number is shown in (pure, tested): MetricDisplay from plain values (value + unit, your range, tone only outside it, trend arrow + words, "not enough data"), SparkLayout, your usual ranges by measure key
     NightTimeline.swift       a night on one time axis (pure, tested): GET /datacenter/night-timeline, each 1-minute series thinned to <= 600 chart points (runs break at gaps), stage segments, markers, "every value at this minute" readout, hour ticks; the same from /nights/{date}/samples for an older box
@@ -301,6 +302,7 @@ ios/
     QuickLogTests.swift       what a tap logs, the Undo window, today's totals, the evening's drinks, the box's replies
     CheckinPlanTests.swift    quiet hours, when the morning / evening check-in goes, every button's identifier round trip, answers on the box's scales
     NotificationPrefsTests.swift  the box's settings JSON, the phone's switches and defaults, quiet hours + cap on the phone's coaching, the ledger
+    AutoLimitTests.swift      `auto_limit` decodes, off / on, the clamp, the Bed tab's line
     BedReportTests.swift      /bed/report decodes (whole, wrong types), its words and row, the surface line, "I was awake"
     CoverageTests.swift       GET /coverage JSON, the meter and its sentence, what arrived from a source, "Finish setup (n left)", the plain-language sentences
   UITests/                    the UI lane (`[ui]`), against scripts/fake_box.py (the real API + daemon, a simulated Pod)

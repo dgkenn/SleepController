@@ -244,12 +244,13 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     }
 }
 
-/// Morning: "How rested?" in one tap. Goes to the box's check-in (0-10 scale), which the
+/// Morning, after the bed question (`WatchComfortCheck`): "How rested?" in one tap. Goes to the box's check-in (0-10 scale), which the
 /// learners judge nights against (felt vs measured, disruptor analysis). Once a day, 5-14 h.
 struct WatchCheckin: View {
     @Environment(WatchModel.self) private var model
     @AppStorage("checkin.lastDate") private var lastDate = ""
     @AppStorage("mood.lastDate") private var moodDate = ""
+    @AppStorage("comfort.lastDate") private var comfortDate = ""
     @State private var sending = false
     @State private var failed = false
     /// Rested is tapped; grogginess is next (the alarm's wake tuning learns from it).
@@ -263,7 +264,8 @@ struct WatchCheckin: View {
 
     private var due: Bool {
         let h = Calendar.current.component(.hour, from: Date())
-        return model.configured && lastDate != today && (5..<14).contains(h)
+        return model.configured && lastDate != today && comfortDate == NudgeLedger.dayKey(Date())
+            && (5..<14).contains(h)
             && !(model.status?.isSessionRunning ?? false)
     }
 

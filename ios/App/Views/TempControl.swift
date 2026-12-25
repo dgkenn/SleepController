@@ -213,7 +213,8 @@ struct TempReadout: View {
             let owner: String = BedReadout.ownerLine(mode: mode, powerOn: on, holdUntil: until,
                                                      hold: hold, appHold: boxHold,
                                                      deviceLevel: model.status?.deviceLevel,
-                                                     now: tl.date, phoneUntil: guess)
+                                                     now: tl.date, phoneUntil: guess,
+                                                     autoLimit: model.status?.autoLimit)
             VStack(alignment: .leading, spacing: 5) {
                 line(nowText, icon: "thermometer.medium")
                     .accessibilityIdentifier("bed.now")
