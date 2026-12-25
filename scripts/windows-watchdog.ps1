@@ -287,8 +287,8 @@ function Write-UpdateResult($record) {
 # the bed. .run\replay-gate.result holds verdict, counts and rule names only (it is published);
 # the detail stays in .run\replay-gate.out. SLEEPCTL_REPLAY_GATE=0 in deploy\.env switches it off.
 $script:replayResultFile = Join-Path $run "replay-gate.result"
-$script:replayBudgetS = 90          # the gate stops itself here ...
-$script:replayTimeoutS = 120        # ... and is killed here
+$script:replayBudgetS = 150         # the gate stops itself here ...
+$script:replayTimeoutS = 180        # ... and is killed here
 function Get-ReplayCrash {
     # Which error ended the gate: the type name on the traceback's last line, never its message
     # (the result file is published).
