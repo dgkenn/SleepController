@@ -935,6 +935,11 @@ class Tunables:
     bedtime_cool_hold_min: float = 3.0
     bedtime_ramp_min: float = 12.0
     bedtime_ready_from_hour: int = 20
+    #: Nobody gets in: the bedtime wait is switched off this long after the planned bedtime
+    #: (after the wait started when there is none), once the bed's live sensor has read empty
+    #: for ``empty_bed_confirm_min``. 0 = never. docs/BED_CONTROL.md.
+    empty_bed_off_hours: float = 3.0
+    empty_bed_confirm_min: float = 30.0
     curve_blind_after_min: float = 10.0
     rem_warm_offset_f: float = 1.5  # small warm bias in REM (Autopilot RCT) above neutral
     level_min: int = -100

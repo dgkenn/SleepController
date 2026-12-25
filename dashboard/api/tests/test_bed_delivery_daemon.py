@@ -58,9 +58,17 @@ class Clock:
         self.t += timedelta(seconds=s)
 
 
+def _no_warm_limit(repo):
+    """For tests of write mechanics that use levels above Auto's 78 F limit as stand-ins for
+    "the controller's level": switch the limit off (its own tests: test_auto_limit.py)."""
+    repo.conn.execute("INSERT OR REPLACE INTO settings_kv (key, value) VALUES ('auto_max_f', '0')")
+    repo.conn.commit()
+
+
 def _setup(monkeypatch, bed):
     d, client, repo = _daemon()
-    for k in ("pod_guard", "pod_our_levels", "user_override_hold", "bed_fault_nights", "app_hold"):
+    for k in ("pod_guard", "pod_our_levels", "user_override_hold", "bed_fault_nights", "app_hold",
+              "auto_max_f"):
         repo.conn.execute("DELETE FROM settings_kv WHERE key=?", (k,))
     repo.conn.commit()
     d._our_levels, d._user_override, d._guard_enabled_cache = [], None, None
@@ -130,6 +138,7 @@ def test_a_lost_write_of_the_controllers_is_sent_again_within_a_minute(monkeypat
 def test_a_write_that_raises_is_retried_and_not_taken_for_a_hand(monkeypatch):
     bed = Bed(-20)
     d, repo, clock, tick = _setup(monkeypatch, bed)
+    _no_warm_limit(repo)
     tick()
     good = d.client.set_heating_level
 
@@ -149,6 +158,7 @@ def test_a_write_that_raises_is_retried_and_not_taken_for_a_hand(monkeypatch):
 def test_a_bed_that_stays_off_is_retried_then_reported_then_recovers(monkeypatch):
     bed = Bed(-20)
     d, repo, clock, tick = _setup(monkeypatch, bed)
+    _no_warm_limit(repo)
     bed.off = bed.deaf = True             # off before we wrote: it never heard us
     _run(d._check_delivery(bed.frame()))
     _run(d._set_level(20))

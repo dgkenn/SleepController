@@ -76,6 +76,8 @@ from sleepctl.storage.backup import maybe_run_backup
 
 import command_spec as cs
 from app_hold import AppHoldMixin
+from auto_limit import AutoLimitMixin
+from bed_rest import BedRestMixin
 from app import bridge
 
 TEMP_MIN_F, TEMP_MAX_F = cs.TEMP_MIN_F, cs.TEMP_MAX_F
@@ -111,7 +113,7 @@ def _parse_wake_dt(wake_time):
         return None
 
 
-class LiveDashboardDaemon(AppHoldMixin):
+class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
     @property
     def dry_run(self) -> bool:
         return self._dry_run
@@ -461,7 +463,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._skip("onset event log", exc)
 
     def _end_session(self, reason: str = "session ended by user",
-                     clear_alarm: bool = False) -> None:
+                     clear_alarm: bool = False, by_you: bool = True) -> None:
         """End the current session: the controller goes IDLE (not just relabelled) and stays
         there until the next explicit start.
 
@@ -476,10 +478,13 @@ class LiveDashboardDaemon(AppHoldMixin):
         self.nap_hard_deadline, self._nap_replanned = None, False
         self._induce_note = None
         self._onset_logged_ts = None
-        # A manual temperature or a phone override belonged to the session that just ended.
+        # A manual temperature or a phone override belonged to the session that just ended. A
+        # temperature you set in the app is yours for its whole window: only you end it, not a
+        # nap running out (``by_you`` False).
         self.mode = "auto"
-        self._user_override = None
-        self._end_app_hold("the night was ended")
+        if by_you or not self._app_hold_active():
+            self._user_override = None
+            self._end_app_hold("the night was ended")
         if clear_alarm:
             self.wake = None
             self.context.required_wake_time = None
@@ -1448,6 +1453,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._skip("other side", exc)
 
     async def _set_level(self, level: int, retry: bool = False) -> None:
+        level = self._limit_level(level)        # Auto's warm limit (auto_limit.py)
         if not self.dry_run:
             # Recorded BEFORE it is sent: a write that fails outright is one the bed never took,
             # and is sent again rather than its old reading being taken for a hand on the bed.
@@ -1761,6 +1767,8 @@ class LiveDashboardDaemon(AppHoldMixin):
         """Hold the get-in temperature before bed (a change made on the Pod is honoured, as by
         day). Written on a change or a keepalive, like Manual."""
         from sleepctl.controller.calibration import fahrenheit_to_level, level_to_fahrenheit
+        if await self._bed_rest(frame, now):
+            return                               # nobody got in: off for the night (bed_rest.py)
         dial = float(getattr(self.cfg.tunables, "bedtime_get_in_dial", -2.0))
         level = int(round(max(-10.0, min(10.0, dial)) * 10))
         ctl = self.cycle.controller
@@ -1771,12 +1779,16 @@ class LiveDashboardDaemon(AppHoldMixin):
             # kept them at dial -2 (~76 F) for four hours.
             level = int(fahrenheit_to_level(float(ctl.thermal.profile.neutral_f)))
             dial = level / 10.0
+        wanted = level
+        level = self._limit_level(level)
+        dial = level / 10.0
         # the curve starts from here when you get in (its first tick is not a slew from 85 F)
         ctl._last_target_f = float(level_to_fahrenheit(level))
         if not self._slept_tonight(now):
             # tonight's warm-only offset on the get-in hold (last night's cold wrist; thermal
             # strategy, 0 = as before). The controller keeps the plain get-in as its start.
-            level = max(level, self._prewarm_hold_level())
+            wanted = max(wanted, self._prewarm_hold_level())
+            level = self._limit_level(wanted)
             dial = level / 10.0
             try:
                 self._note_prewarm(frame, now, level)
@@ -1786,6 +1798,8 @@ class LiveDashboardDaemon(AppHoldMixin):
             await self._guard_pod(frame, now)
         if self._user_override_active(now):
             return
+        if wanted > level:
+            self._note_auto_limited(float(level_to_fahrenheit(wanted)))
         mono = time.monotonic()
         last = getattr(self, "_pre_bed_written", None)
         if last and last[0] == level and mono - last[1] < self.MANUAL_KEEPALIVE_S:
@@ -2305,7 +2319,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                 level = fahrenheit_to_level(
                     float(self.cycle.controller.thermal.profile.neutral_f))
             self._park_tried_at = datetime.now()
-            res = await self.client.park_phase_levels(int(level))
+            res = await self._park_capped(int(level))
             before = res.get("before") or {}
             prev = getattr(self, "_parked_level", None)
             if res.get("changed") and prev is not None:
@@ -2415,6 +2429,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             changed = True
             self._last_applied_commands.append(t)
             try:
+                self._bed_touched(t, p)
                 if t == "stop":
                     # EMERGENCY STOP is a safety override: hard-off the side ALWAYS, even in
                     # dry-run. A silent no-op emergency stop is exactly what you don't want.
@@ -3499,7 +3514,14 @@ class LiveDashboardDaemon(AppHoldMixin):
         """The steady hold's correction may not warm past tonight's ceiling (your own level
         stands, whatever it is)."""
         cap = getattr(self.cycle.controller, "session_ceiling_f", None)
-        if desired is None or level is None or cap is None:
+        if desired is None or level is None:
+            return desired
+        limited = self._limit_level(int(desired))
+        if limited < int(desired):
+            from sleepctl.controller.calibration import level_to_fahrenheit
+            self._note_auto_limited(float(level_to_fahrenheit(int(desired))))
+            desired = limited
+        if cap is None:
             return desired
         return min(int(desired),
                    max(int(level), int(self.cycle.controller.thermal.to_level(float(cap)))))
@@ -4316,6 +4338,8 @@ class LiveDashboardDaemon(AppHoldMixin):
             return False
         if self.mode == "manual":
             return True
+        if self._bed_resting() and not self._session_running():
+            return False
         if self._user_override_active(datetime.now()):
             return False      # a hand on the phone owns it for the hold
         return bool(self._session_running()
@@ -4479,6 +4503,9 @@ class LiveDashboardDaemon(AppHoldMixin):
                       "bed_delivery": self._delivery.summary(),
                       # A temperature you set: on the bed, being sent, or not taken; until when.
                       "app_hold": self._app_hold_summary(),
+                      # Auto's "never warmer than" limit, and the empty bed switched off.
+                      "auto_limit": self._auto_limit_status(),
+                      "bed_rest": self._bed_rest_status(),
                       # The other side of the bed (split sides); see app/bed_sides.py.
                       "sides": getattr(self, "_split_out", None),
                       "thermal_trial": self.thermal_trial_arm,
@@ -6823,6 +6850,7 @@ class LiveDashboardDaemon(AppHoldMixin):
     # ------------------------------------------------------------------ cycles
     async def control_tick(self) -> None:
         await self._apply_commands()
+        self._auto_limiting = False              # set again below if Auto is held back now
         await self._heal_away()
         # Comfort calibration owns the bed while active: hold the current step and publish state,
         # bypassing the normal control decision (you're rating settled temperatures).
@@ -6894,7 +6922,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             if self._session_running():
                 self._last_session_seen_at = now
             # the thermal strategy's offset rides on the command (the controller keeps its own)
-            decision = self._strategy_actuate(decision, now)
+            decision = self._limit_decision(self._strategy_actuate(decision, now))
             # shadow only: computes and logs what a bed-surface loop would command
             self._surface_shadow_tick(frame, decision, now)
             self._log_new_awakenings(frame)
@@ -6908,6 +6936,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                 if self._session_running():
                     await self._guard_pod(frame, now)
             elif self.mode == "auto":
+                if self._session_running():
+                    self._lift_bed_rest("a session started")
                 idle_writes = bool(getattr(self.cfg.tunables, "idle_pod_writes", False))
                 if self._pre_bed_window(now) and not idle_writes:
                     try:
@@ -6982,6 +7012,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                                          "+ light wake" if permanent else
                                          "retrying next tick; if this says 'no alarm slot', "
                                          "create one wake alarm in the Eight Sleep app once"))
+            await self._enforce_auto_limit()
             # your chosen level, held steady on the measured surface (live: surface_hold_live)
             if self.mode in ("manual", "auto"):
                 await self._steady_hold_tick(frame, now)
@@ -7019,7 +7050,7 @@ class LiveDashboardDaemon(AppHoldMixin):
             # Ending the nap here is not the user getting up: the phone keeps ringing through
             # the IDLE transition this causes on the next tick.
             self._phone_alarm_hold_idle = getattr(self, "_phone_alarm", None)
-            self._end_session("nap deadline reached")
+            self._end_session("nap deadline reached", by_you=False)
 
     async def command_tick(self) -> bool:
         """Fast path for realtime control: apply queued overrides and snapshot now.
@@ -7051,7 +7082,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                             "stop", "safe_default"}
             if (self._last_decision is None
                     or session_cmds & set(getattr(self, "_last_applied_commands", []) or [])):
-                decision = self.cycle.decide(frame, self.context, now)
+                decision = self._limit_decision(
+                    self.cycle.decide(frame, self.context, now))
                 self._maybe_replan_nap()
                 self._maybe_log_onset()
             else:

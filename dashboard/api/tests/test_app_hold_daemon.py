@@ -158,7 +158,23 @@ def test_going_to_sleep_the_night_ending_and_a_nap_keep_it(monkeypatch):
     w.d._session_went_idle()
     assert w.run(180) == 0 and w.d._user_override["level"] == lv
     w.d._start_nap(20)
+    # keep it a nap: replanned on the harness's 2 h old onset it was over at once and released
+    # the hold -- unnoticed until the release brought the bed back to Auto's limit
+    w.d._nap_replanned = True
     assert w.run(180) == 0 and w.bed.target == lv
+
+
+def test_a_nap_running_out_does_not_end_it(monkeypatch):
+    """The nap's end is not you: the temperature stays for its whole window, then Auto's limit."""
+    w = World(monkeypatch)
+    lv = w.tap(20)                                       # 87F, above Auto's 78F limit
+    w.run(60)
+    w.d._start_nap(20)
+    assert w.run(45 * 60) == 0 and w.bed.target == lv
+    assert w.d.session_mode == "night"                   # the nap is over
+    assert w.d._app_hold is not None and w.d._user_override["level"] == lv
+    w.run(20 * 60)
+    assert w.d._app_hold is None
 
 
 def test_a_very_cold_choice_gets_its_whole_window(monkeypatch):

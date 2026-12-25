@@ -76,7 +76,8 @@ stored earlier, the log and the external-conflict check say so, and it is put ba
 
 `app_hold.py` watches each temperature you set and sends nothing extra: `not_taken` (the bed did
 not accept it), `slow` (the water not within 2 levels after 1.5x the bed's usual time plus
-3 min), `drift` (more than 8 levels, about 2F, away for 10 min: the water's own overshoot is smaller). One push per temperature, under
+3 min), `drift` (more than 8 levels, about 2F, away for 10 min:
+the water's own overshoot is smaller). One push per temperature, under
 "Trouble during the night".
 
 ## Morning bed report (`GET /bed/report?night=YYYY-MM-DD`, `app/bed_report.py`)
@@ -90,3 +91,35 @@ which is kept for 7 days. The health snapshot carries counts, reach times and al
 
 `GET /status` also has `bed_surface` (`{"f", "at", "age_min"}`): Eight Sleep's measured bed
 surface, or null when older than 3 hours, with nobody in bed, or the reading side unknown.
+
+## Auto is never warmer than your limit (2026-12-25)
+
+Settings key `auto_max_f` (water °F, `PUT /settings`): default **78**, `0` = off, otherwise 65-95.
+Read by the daemon every 20 s; an unreadable value means 78, never off.
+
+In Auto nothing is sent above it: bedtime wait, pre-warm, falling asleep (and its warm pulse),
+the night, thermal strategy, steady-hold corrections, re-settling after a wake, the wake ramp,
+naps, and the Pod's own stored phase levels. All of it goes through `_set_level` and
+`_park_capped` (`dashboard/daemon/auto_limit.py`). The level is rounded down, never up.
+
+What you set by hand is **not** limited: Manual, an app temperature for its whole window, and a
+change on the Pod or in the Eight Sleep app while it is honoured. A steady-hold correction may
+not go above the higher of your level and the limit. When the hold ends, the bed is brought back
+on the next tick. The limit beats the night floor (being set warmer after waking cold); the log
+says so once a night.
+
+`/status` → `auto_limit`: `{"max_f", "on", "limiting"}`; "limiting" = Auto wants warmer right
+now and is held. Comfort calibration and the self-test are yours and are not limited.
+
+## The bed goes off when nobody gets in (2026-12-25)
+
+During the bedtime wait (`dashboard/daemon/bed_rest.py`), the side is switched off for the night
+when the wait has run `empty_bed_off_hours` (3) past the planned bedtime (past its own start when
+there is none), with no session, and the bed's **live** sensor has read empty for
+`empty_bed_confirm_min` (30). If your phone says you are away, as soon as the live sensor reads
+empty.
+
+Only a live "empty" counts. No live reading, a person on either side of the bed, a heart rate
+from the Pod or a temperature of yours in force leaves it on: the processed presence flags lag
+and can read False under a sleeper. It starts again when anyone gets in, the side is switched on,
+a session starts or you use the controls, and the wait is then counted from that moment.

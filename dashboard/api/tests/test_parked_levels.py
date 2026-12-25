@@ -8,17 +8,18 @@ from datetime import timedelta
 from test_bed_delivery_daemon import Bed, _run, _setup
 
 
-def _world(monkeypatch, level=30):
+def _world(monkeypatch, level=30, limit_f=0.0):
     bed = Bed(level)
     d, repo, clock, tick = _setup(monkeypatch, bed)
+    d._auto_max_f = lambda: limit_f     # off here: these levels are above Auto's 78F limit
     d._last_commanded_level = level
     d._our_levels = [(level, clock.t)]
     parked, store = [], {"v": None}
 
-    async def park(lv):
+    async def park(lv, tolerance=2):
         before = store["v"]
         parked.append(lv)
-        changed = before is None or abs(before - lv) > 2
+        changed = before is None or abs(before - lv) > tolerance
         if changed:
             store["v"] = lv
         return {"changed": changed, "level": lv,
@@ -147,3 +148,14 @@ def test_a_level_we_wrote_lately_is_not_undone_either(monkeypatch):
     writes = len(bed.writes)
     _run(d._guard_pod(bed.frame(), clock.t))
     assert -20 not in bed.writes[writes:]
+
+
+def test_the_stored_levels_are_never_above_autos_limit(monkeypatch):
+    from sleepctl.controller.warm_limit import cap_level
+    cap = cap_level(78.0)
+    d, bed, clock, parked, store, logs = _world(monkeypatch, level=30, limit_f=78.0)
+    assert store["v"] == cap                    # 90F was asked for: stored at the limit
+    _move(d, clock, 30)
+    clock.on(600)
+    _run(d._keep_phase_levels_current())
+    assert max(parked) == cap and d._parked_level == cap
