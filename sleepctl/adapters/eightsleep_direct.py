@@ -1338,7 +1338,7 @@ class EightSleepDirectClient:
     #: The Pod's own sleep-phase levels: still applied at each phase change with Autopilot off.
     PHASE_LEVEL_KEYS = ("bedTimeLevel", "initialSleepLevel", "finalSleepLevel")
 
-    async def park_phase_levels(self, level: int, tolerance: int = 3) -> dict:
+    async def park_phase_levels(self, level: int, tolerance: int = 2) -> dict:
         """Set the Pod's three sleep-phase levels to ``level`` in one write (only when one is
         more than ``tolerance`` away). With Autopilot off the Pod still jumps the bed to these
         at each phase change: 2026-12-03 00:19 "smart:initial" -> -20 and 04:22 "smart:final"

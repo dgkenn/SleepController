@@ -300,3 +300,29 @@ def test_occasional_disagreement_is_not_flagged():
     ]
     result = detect_external_conflict(device, history)
     assert result["status"] == "ok"
+
+
+def _guarded(minute, target, commanded, accepted, parked=None, hold=None):
+    row = _row(minute, target_level=target, device_target_level=accepted)
+    row["extra"]["pod_guard"] = {"commanded_level": commanded,
+                                 "parked_levels": [] if parked is None else [parked]}
+    row["extra"]["app_hold"] = hold
+    return row
+
+
+def test_a_temperature_you_hold_is_not_a_conflict():
+    """The controller's unapplied target read 0 while the bed held YOUR -18."""
+    history = [_guarded(i, 0, -18, -18) for i in range(10)]
+    device = {"external_schedule": {"activity": "schedule", "target_level": -18}}
+    assert detect_external_conflict(device, history)["status"] == "ok"
+
+
+def test_the_level_we_parked_is_named_not_blamed_on_someone_else():
+    history = [_guarded(i, 12, 12, 12, parked=30) for i in range(10)]
+    device = {"external_schedule": {"activity": "schedule", "target_level": 30}}
+    result = detect_external_conflict(device, history)
+    assert result["status"] == "parked_level"
+    assert "stored" in result["reason"] and "fighting" not in result["remedy"]
+    assert detect_external_conflict(
+        {"external_schedule": {"activity": "schedule", "target_level": -60}},
+        history)["status"] == "external_setpoint_conflict"

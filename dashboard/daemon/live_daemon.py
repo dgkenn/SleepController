@@ -1398,6 +1398,13 @@ class LiveDashboardDaemon(AppHoldMixin):
     _GUARD_STREAK = 2
     #: Minimum spacing between re-asserts.
     _GUARD_REASSERT_EVERY_S = 120.0
+    #: The Pod's phase levels are re-parked once ours has moved this far from them, no more
+    #: often than this (a cloud read and write each time).
+    PARK_MOVED = 3
+    PARK_EVERY_S = 300.0
+    #: A value we replaced on the Pod may still be applied by it for this long.
+    PARK_OLD_S = 600.0
+    PARK_TIMEOUT_S = 10.0
     _GUARD_KV_KEY = "pod_guard"
 
     def _pod_guard_enabled(self) -> bool:
@@ -1892,6 +1899,11 @@ class LiveDashboardDaemon(AppHoldMixin):
                 "user_override_active": bool(uo and datetime.now() < uo.get("until", datetime.now())),
                 "user_override_level": uo.get("level") if uo else None,
                 "reasserts_24h": len(recent),
+                # of those, the Pod applying a level WE had stored on it (not another writer)
+                "parked_reasserts_24h": sum(1 for t in recent if t.get("own_parked")),
+                "last_was_parked": bool(last and last.get("own_parked")),
+                "parked_levels": ([self._parked_level]
+                                  if getattr(self, "_parked_level", None) is not None else []),
                 "last_at": last["at"].isoformat() if last else None,
                 "last_observed_level": last["observed"] if last else None,
                 "last_commanded_level": last["commanded"] if last else None,
@@ -1985,6 +1997,8 @@ class LiveDashboardDaemon(AppHoldMixin):
                           and abs(int(sched_target) - int(cmd)) >= self._GUARD_DELTA)
             if phase_echo:
                 foreign = True
+            # It is our own stored value coming back, not another writer: fixed at once.
+            own_parked = bool(phase_echo and self._is_our_parked_level(sched_target))
             # A held manual level giving way to one of OUR recent levels is the app's own
             # override lapsing (or the user putting it back), not a second manual change.
             uo = getattr(self, "_user_override", None)
@@ -2045,19 +2059,32 @@ class LiveDashboardDaemon(AppHoldMixin):
                 self._guard_streak = 0
                 return False
             self._guard_streak = getattr(self, "_guard_streak", 0) + 1
-            if self._guard_streak < self._GUARD_STREAK:
+            if self._guard_streak < self._GUARD_STREAK and not own_parked:
                 return False
             accepted = sched_target if schedule_fight else accepted
             last_re = getattr(self, "_guard_last_reassert", None)
-            if last_re is not None and (now - last_re).total_seconds() < self._GUARD_REASSERT_EVERY_S:
+            if (not own_parked and last_re is not None
+                    and (now - last_re).total_seconds() < self._GUARD_REASSERT_EVERY_S):
                 return False
             self._guard_last_reassert = now
             self._guard_streak = 0
             observed = int(accepted)
             await self._set_level(int(cmd))
             log = getattr(self, "_guard_reassert_log", [])
-            log.append({"at": now, "observed": observed, "commanded": int(cmd)})
+            log.append({"at": now, "observed": observed, "commanded": int(cmd),
+                        "own_parked": own_parked})
             self._guard_reassert_log = log[-200:]
+            if own_parked:
+                self._log(f"pod guard: the Pod applied the level we had parked on it earlier "
+                          f"({observed}); ours is now {int(cmd)} -- putting ours back and "
+                          f"updating the parked level")
+                self._emit_event("device", "info", "parked_level_reapplied",
+                                 f"the Pod applied our earlier parked level ({observed}); "
+                                 f"put back to {int(cmd)}",
+                                 {"observed_level": observed, "commanded_level": int(cmd)})
+                if self._parked_stale(int(cmd)):
+                    await self._park_phase_levels("it applied the old one")
+                return True
             self._log(f"pod guard: the bed's {'schedule' if schedule_fight else 'accepted'} target "
                       f"read {observed} against our {int(cmd)} -- something else is driving it; "
                       f"re-asserting ours as a timed override")
@@ -2104,9 +2131,20 @@ class LiveDashboardDaemon(AppHoldMixin):
         if not known:
             return True
         try:
-            return any(abs(int(level) - int(v)) <= 2 for v in known)
+            return (any(abs(int(level) - int(v)) <= 2 for v in known)
+                    or self._is_our_parked_level(level))
         except Exception:
             return True
+
+    def _is_our_parked_level(self, level) -> bool:
+        """Is ``level`` a value WE stored on the Pod: the one there now, or one we replaced
+        minutes ago (the Pod can still be applying it)?"""
+        now = datetime.now()
+        ours = [v for v, at in getattr(self, "_old_parked", [])
+                if (now - at).total_seconds() <= self.PARK_OLD_S]
+        if getattr(self, "_parked_level", None) is not None:
+            ours.append(self._parked_level)
+        return any(abs(int(level) - int(v)) <= 2 for v in ours)
 
     async def _park_phase_levels(self, why: str) -> None:
         """Keep the Pod's own sleep-phase levels at the controller's level, so its phase
@@ -2120,8 +2158,15 @@ class LiveDashboardDaemon(AppHoldMixin):
                 from sleepctl.controller.calibration import fahrenheit_to_level
                 level = fahrenheit_to_level(
                     float(self.cycle.controller.thermal.profile.neutral_f))
+            self._park_tried_at = datetime.now()
             res = await self.client.park_phase_levels(int(level))
             before = res.get("before") or {}
+            prev = getattr(self, "_parked_level", None)
+            if res.get("changed") and prev is not None:
+                self._old_parked = [(v, at) for v, at in getattr(self, "_old_parked", [])
+                                    if (datetime.now() - at).total_seconds() <= self.PARK_OLD_S
+                                    ] + [(prev, datetime.now())]
+            self._parked_level = int(res["level"])
             self._eight_phase_levels = (
                 [int(res["level"])] * 3 if res.get("changed") else
                 [int(v) for v in before.values() if isinstance(v, (int, float))])
@@ -2130,6 +2175,41 @@ class LiveDashboardDaemon(AppHoldMixin):
                           f"{res['before']}")
         except Exception as exc:
             self._log(f"could not park Eight Sleep phase levels ({why}): {exc!r}")
+
+    def _parked_stale(self, level: int) -> bool:
+        """Is what the Pod has stored away from ``level``? True when that is not known."""
+        stored = getattr(self, "_eight_phase_levels", None) or (
+            [self._parked_level] if getattr(self, "_parked_level", None) is not None else [])
+        return not stored or any(abs(int(level) - int(v)) >= self.PARK_MOVED for v in stored)
+
+    async def _keep_phase_levels_current(self) -> None:
+        """Keep the Pod's stored phase levels at what we command NOW, not what we commanded at
+        the last hourly check: the Pod applies them on its own (2026-12-23 21:28: parked at 30,
+        ours since 12, the bed jumped to 30). Runs after the tick's writes, rate limited, and
+        steps aside for a change you have waiting."""
+        if (self.dry_run or not self.power_on or self.paused or self.away
+                or not hasattr(self.client, "park_phase_levels")
+                or (getattr(self, "comfort", None) is not None and not self.comfort.done)):
+            return
+        cmd = getattr(self, "_last_commanded_level", None)
+        if cmd is None or not self._parked_stale(int(cmd)):
+            return
+        if not (self.mode == "manual" or self._session_running() or self._app_hold_active()
+                or self._pre_bed_window(self.client.now())):
+            return
+        if self._app_hold_active() and self._app_hold.get("state") != "on":
+            return                                   # your temperature is still on its way
+        tried = getattr(self, "_park_tried_at", None)
+        if tried is not None and (datetime.now() - tried).total_seconds() < self.PARK_EVERY_S:
+            return
+        try:
+            if self.repo.conn.execute(
+                    "SELECT 1 FROM commands WHERE status='pending' LIMIT 1").fetchone():
+                return                               # your tap first
+            await asyncio.wait_for(self._park_phase_levels("our level moved"),
+                                   self.PARK_TIMEOUT_S)
+        except Exception as exc:
+            self._skip("parked levels", exc)
 
     async def _disable_hot_flash(self, why: str) -> None:
         """Keep Eight Sleep's Hot Flash mode off (only the controller sets the temperature).
@@ -4163,6 +4243,25 @@ class LiveDashboardDaemon(AppHoldMixin):
             self._skip("thermal sampling", exc)
 
     # ------------------------------------------------------------------ snapshot
+    def _bed_surface(self, frame) -> Optional[dict]:
+        """Eight Sleep's own measured bed surface (``tempBedC``, minutes old) for the app. None
+        unless somebody is in bed and the reading side is known to be yours."""
+        try:
+            reader = getattr(self.client, "bed_surface_reading", None)
+            got = reader() if callable(reader) else None
+            if not got or self._hold_occupied(frame) is not True:
+                return None
+            assigned = self._safe_device_status().get("assigned_side")
+            from sleepctl.controller import split_sides
+            mine = split_sides.sleep_side(self.repo.conn)
+            if assigned not in ("left", "right", "both") or (
+                    mine and assigned != "both" and assigned != mine):
+                return None
+            return {"f": round(float(got[0]), 1), "at": got[1].isoformat()}
+        except Exception as exc:
+            self._skip("bed surface reading", exc)
+            return None
+
     def _snapshot(self, decision, frame, error: Optional[str] = None) -> dict:
         target = decision.target_temp_f if decision else None
         if self.mode == "manual" and self.manual_target_f is not None:
@@ -4203,6 +4302,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                       "room_temp_est_f": getattr(frame, "room_temp_est_f", None) if frame else None,
                       "eight_sensors": getattr(self.client, "sensor_inventory", None),
                       "bed_presence": frame.presence if frame else None,
+                      "bed_surface": self._bed_surface(frame),
                       "dry_run": self.dry_run, "session_mode": self.session_mode,
                       # True once the Pod refused an alarm WRITE (402/403). Published
                       # so /diag, the health branch and the preflight can all say plainly that
@@ -6740,6 +6840,7 @@ class LiveDashboardDaemon(AppHoldMixin):
                                  {"from": self._prev_state.value, "to": decision.state.value})
             self._prev_state = decision.state
         self._last_decision = decision
+        await self._keep_phase_levels_current()    # after this tick's writes
         self._maybe_alarm_light()         # the lamp at the alarm time set in the app
         await self._tend_snooze(now)      # a snooze that has run out rings again
         await self._tend_pod_ring(decision, frame, now)   # vibration at the smart-wake moment

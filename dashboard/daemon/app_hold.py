@@ -30,6 +30,14 @@ class AppHoldMixin:
     HOLD_LOOK_S = 5.0
     HOLD_WATCH_S = 20.0
     HOLD_DELTA = 3
+    #: The bed (its water) has reached your level within this many levels...
+    REACHED_DELTA = 2
+    #: ...and has left it again when more than this away, for this long.
+    DRIFT_DELTA = 3
+    DRIFT_S = 300.0
+    #: "Not reached in the expected time": this many times the bed's usual, and this much more.
+    SLOW_FACTOR = 1.5
+    SLOW_GRACE_MIN = 3.0
 
     # -- the record -------------------------------------------------------------------
     @property
@@ -54,16 +62,30 @@ class AppHoldMixin:
         return bool(h and (now or datetime.now()) < h["until"])
 
     def _start_app_hold(self, level: int, target_f: float, now, minutes: float) -> None:
+        until = now + timedelta(minutes=float(minutes))
         self._save_app_hold({"level": int(level), "target_f": round(float(target_f), 1),
-                             "at": now, "until": now + timedelta(minutes=float(minutes)),
+                             "at": now, "until": until,
                              "state": "sending", "tries": 0, "sent_at": None, "taken_s": None,
-                             "defended": 0})
+                             "defended": 0, "expected_min": None, "reached_at": None,
+                             "off_since": None, "problem": None, "bed_level": None})
+        self._note_hold("app_hold_start", f"you set {float(target_f):.1f}F",
+                        {"level": int(level), "target_f": round(float(target_f), 1),
+                         "at": now.isoformat(), "until": until.isoformat()})
+
+    def _note_hold(self, code: str, message: str, data: dict) -> None:
+        """On record for the morning's bed report (app/bed_report.py)."""
+        try:
+            self._emit_event("device", "info", code, message, data)
+        except Exception as exc:
+            self._skip("temperature record", exc)
 
     def _end_app_hold(self, why: str = "") -> None:
         h = self._app_hold
         if h is None:
             return
         self._save_app_hold(None)
+        self._note_hold("app_hold_end", f"your {h['target_f']:.1f}F ended",
+                        {"at": h["at"].isoformat(), "why": why})
         if why:
             self._log(f"your {h['target_f']:.1f}F is released ({why})")
 
@@ -77,6 +99,8 @@ class AppHoldMixin:
                 return
             for k in ("at", "until"):
                 h[k] = datetime.fromisoformat(str(h[k]))
+            for k in ("reached_at", "off_since"):
+                h[k] = datetime.fromisoformat(str(h[k])) if h.get(k) else None
             if datetime.now() >= h["until"] or not self.power_on or self.away:
                 return
             h.update(state="sending", tries=0, sent_at=None)
@@ -99,9 +123,62 @@ class AppHoldMixin:
         # its own, took the window for over and said nothing about the held temperature.
         def zoned(t):
             return t.astimezone().isoformat()
+        bed_f = None
+        if h.get("bed_level") is not None:
+            from sleepctl.controller.calibration import level_to_fahrenheit
+            bed_f = round(float(level_to_fahrenheit(int(h["bed_level"]))), 1)
         return {"level": h["level"], "target_f": h["target_f"], "state": h["state"],
+                # not_taken | slow | drift | null, and where the water is (services pushes once)
+                "problem": h.get("problem"), "bed_f": bed_f,
                 "at": zoned(h["at"]), "until": zoned(h["until"]),
                 "tries": h["tries"], "defended": h["defended"], "taken_s": h["taken_s"]}
+
+    # -- did it get there, and stay -----------------------------------------------------
+    def _expected_reach_min(self, from_level: float, to_level: float) -> float:
+        from sleepctl.controller.thermal_latency import ThermalLatencyModel
+        cached = self.__dict__.get("_latency")
+        if cached is None or time.monotonic() - cached[0] > 3600.0:
+            cached = self.__dict__["_latency"] = (time.monotonic(),
+                                                  ThermalLatencyModel.from_repo(self.repo))
+        return cached[1].minutes_to_reach(from_level, to_level)
+
+    def _watch_hold(self, h, frame, now) -> None:
+        """Note (never act on) a temperature of yours that is not reached in its time, or that
+        the bed leaves again. ``problem`` stays until the next one: it is said once."""
+        try:
+            dev = getattr(frame, "device_level", None) if frame is not None else None
+            level = int(h["level"])
+            if not isinstance(dev, (int, float)) or (dev <= -100 and level > -100):
+                dev = None                        # -100 is the Pod's "no reading"
+            changed, problem = False, h.get("problem")
+            if h["state"] == "not_following":
+                problem = "not_taken"
+            if dev is not None:
+                h["bed_level"] = int(dev)
+                if h.get("expected_min") is None:
+                    h["expected_min"] = round(self._expected_reach_min(dev, level), 1)
+                    changed = True
+                if h.get("reached_at") is None:
+                    if abs(dev - level) <= self.REACHED_DELTA:
+                        h["reached_at"], changed = now, True
+                    elif (now - h["at"]).total_seconds() / 60.0 > (
+                            self.SLOW_FACTOR * h["expected_min"] + self.SLOW_GRACE_MIN):
+                        problem = problem or "slow"
+                elif abs(dev - level) > self.DRIFT_DELTA:
+                    if h.get("off_since") is None:
+                        h["off_since"], changed = now, True
+                    elif (now - h["off_since"]).total_seconds() >= self.DRIFT_S:
+                        problem = problem or "drift"
+                elif h.get("off_since") is not None:
+                    h["off_since"], changed = None, True
+            if problem != h.get("problem"):
+                h["problem"], changed = problem, True
+                self._log(f"your {h['target_f']:.1f}F: {problem.replace('_', ' ')} "
+                          f"(the bed reads {h.get('bed_level')}, asked {level})")
+            if changed:
+                self._save_app_hold(h)
+        except Exception as exc:
+            self._skip("your temperature watch", exc)
 
     # -- on the bed -------------------------------------------------------------------
     async def _send_app_hold(self, h, now) -> None:
@@ -131,6 +208,7 @@ class AppHoldMixin:
         level = int(h["level"])
         near = isinstance(target, (int, float)) and abs(int(target) - level) < self.HOLD_DELTA
         self.__dict__["_hold_seen_mono"] = time.monotonic()
+        self._watch_hold(h, frame, now)
         if near and (not off or abs(level) < self.HOLD_DELTA):
             if h["state"] != "on":
                 first = h["taken_s"] is None
@@ -153,6 +231,10 @@ class AppHoldMixin:
             if h["state"] != "on" and (now - h["sent_at"]).total_seconds() < wait:
                 return True
         reads = "off" if off else target
+        if (not off and isinstance(target, (int, float))
+                and (st.get("external_schedule") or {}).get("activity") == "schedule"
+                and self._is_our_parked_level(target)):
+            reads = f"{target}, the level we had parked on the Pod earlier"
         if h["state"] == "on":
             h["state"], h["tries"] = "sending", 0
             h["defended"] += 1

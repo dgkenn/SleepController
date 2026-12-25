@@ -121,6 +121,20 @@ def _row_device_target_level(row: dict) -> Optional[float]:
     return lvl if isinstance(lvl, (int, float)) else None
 
 
+def _row_guard(row: dict) -> dict:
+    guard = _row_extra(row).get("pod_guard")
+    return guard if isinstance(guard, dict) else {}
+
+
+def _row_commanded(row: dict) -> Optional[float]:
+    """What we actually last wrote. The row's ``target_level`` is the controller's own target,
+    which is not on the bed while you hold a temperature (or before the night starts)."""
+    lvl = _row_guard(row).get("commanded_level")
+    if not isinstance(lvl, (int, float)):
+        lvl = row.get("target_level")
+    return lvl if isinstance(lvl, (int, float)) else None
+
+
 def _sorted_by_time(history: list[dict]) -> list[dict]:
     def key(r: dict) -> datetime:
         return _to_dt((r or {}).get("ts")) or datetime.min
@@ -264,10 +278,20 @@ def detect_external_conflict(device: dict, history: list[dict]) -> dict:
                                         or schedule.get("active") is True):
         target = schedule.get("target_level")
         # our most recently commanded level (freshest history row that has one)
-        commanded = next((r.get("target_level") for r in reversed(rows)
-                          if isinstance(r.get("target_level"), (int, float))), None)
+        commanded = next((c for c in map(_row_commanded, reversed(rows)) if c is not None),
+                         None)
         honoring = (isinstance(target, (int, float)) and commanded is not None
                     and abs(target - commanded) < CONFLICT_LEVEL_DELTA)
+        parked = _row_guard(rows[-1]).get("parked_levels") if rows else None
+        if (not honoring and isinstance(target, (int, float))
+                and any(abs(target - p) < CONFLICT_LEVEL_DELTA for p in parked or [])):
+            return _result(
+                "parked_level",
+                f"the bed's schedule target reads {target}: the level this controller had "
+                f"stored on the Pod earlier, which the Pod applies on its own (ours is "
+                f"{commanded} now). The stored level is being brought up to date.",
+                "",
+            )
         if not honoring:
             held = f" (holding ~{target})" if target is not None else ""
             return _result(
@@ -292,7 +316,7 @@ def detect_external_conflict(device: dict, history: list[dict]) -> dict:
     recent = rows[-CONFLICT_LOOKBACK_SAMPLES:]
     disagreements = []
     for r in recent:
-        commanded = r.get("target_level")
+        commanded = _row_commanded(r)
         accepted = _row_device_target_level(r)
         if isinstance(commanded, (int, float)) and accepted is not None:
             if abs(commanded - accepted) >= CONFLICT_LEVEL_DELTA:
