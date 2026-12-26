@@ -65,6 +65,17 @@ def pod_epoch(conn) -> Optional[str]:
     return str(v) if v else None
 
 
+def side_since(conn) -> Optional[str]:
+    """When the reading last moved to another side of the bed (ISO), or None. Before 2026-12-26
+    the levels came from the empty right side for days: it cooled 29 levels in 18 min while the
+    side somebody slept on cooled 5 in 40."""
+    try:
+        row = conn.execute("SELECT MAX(ts) FROM events WHERE code='pod_side_moved'").fetchone()
+    except Exception:
+        return None
+    return str(row[0]) if row and row[0] else None
+
+
 def _clamp(v: Optional[float], lo: float, hi: float) -> Optional[float]:
     if v is None:
         return None
@@ -168,7 +179,8 @@ class ThermalLatencyModel:
             return None, None
         # Only this Pod's samples: a replaced Pod (Pod 2 -> Pod 3) heats and cools at its own
         # rates, so samples from before the swap (``pod_epoch``, set by the daemon) are ignored.
-        since = pod_epoch(conn) or ""
+        # Likewise only the side read now: the other half has its own water, and nobody's warmth.
+        since = max(pod_epoch(conn) or "", side_since(conn) or "")
         try:
             rows = conn.execute(
                 "SELECT ts, device_level FROM thermal_samples "

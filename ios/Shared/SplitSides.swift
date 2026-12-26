@@ -119,6 +119,12 @@ public struct SidesShown: Equatable, Sendable {
     public var otherSide: String
     public var state: String
     public var detail: String?
+    /// Which side(s) the Eight Sleep account holds: left | right | both (nil: not known).
+    public var assignedSide: String? = nil
+
+    /// The other side has nobody of its own in Eight Sleep, so nothing can be sent to it: the
+    /// card shows what to do instead of a temperature that goes nowhere (2026-12-26).
+    public var needsSetup: Bool { split && state == "needs_person" }
 }
 
 public enum SplitSides {
@@ -143,14 +149,17 @@ public enum SplitSides {
         let hasPending: Bool = !pending.isEmpty
         var state: String = r.state ?? "waiting"
         // a change on its way says so, whatever the box last reported
-        if hasPending && (pending.tempF != nil || pending.on != nil) { state = "sending" }
+        if hasPending && state != "needs_person" && (pending.tempF != nil || pending.on != nil) {
+            state = "sending"
+        }
         return SidesShown(split: pending.split ?? r.split ?? false,
                           tempF: pending.tempF ?? r.tempF ?? defaultTempF,
                           on: pending.on ?? r.on ?? true,
                           onAt: pending.onAt ?? r.onAt ?? "",
                           offAt: pending.offAt ?? r.offAt ?? "",
                           mySide: mine, chosenSide: pending.mySide ?? r.chosenSide,
-                          otherSide: other, state: state, detail: r.detail)
+                          otherSide: other, state: state, detail: r.detail,
+                          assignedSide: r.assignedSide)
     }
 
     /// The side you sleep on has to be asked once: split is on and nothing was chosen.
@@ -195,6 +204,7 @@ public enum SplitSides {
     public static func rowLine(_ s: SidesShown) -> String {
         guard s.split else { return "Both sides the same" }
         let name: String = sideName(s.otherSide).capitalized
+        if s.needsSetup { return "\(name) side not set up yet" }
         if !s.on { return "\(name) side off" }
         return "\(name) side \(BedReadout.deg(s.tempF))"
     }
@@ -234,6 +244,28 @@ public enum SplitSides {
     public static func needsPerson(other: String, mine: String?) -> String {
         let me: String = mine ?? opposite(other) ?? "left"
         return "The \(other) side needs its own Eight Sleep profile. In the Eight Sleep app, set yourself to the \(me) side and add the other person on the \(other). This starts by itself after that."
+    }
+
+    /// What to do in the Eight Sleep app, in order, before the other side can be set at all.
+    public static func setupSteps(_ s: SidesShown) -> [String] {
+        let other: String = sideName(s.otherSide)
+        let me: String = opposite(other) ?? "left"
+        var steps: [String] = []
+        if s.assignedSide != me {
+            steps.append("In the Eight Sleep app, set your side to \(me), not both sides.")
+        }
+        steps.append("Add the other person to the \(other) side there, with their own profile.")
+        steps.append("Come back here. The \(other) side's controls open by themselves.")
+        return steps
+    }
+
+    /// Why nothing happens yet.
+    public static func setupWhy(_ s: SidesShown) -> String {
+        let other: String = sideName(s.otherSide)
+        if s.assignedSide == "both" {
+            return "Your Eight Sleep account has both sides, so both get your temperature. The \(other) side can't be set on its own yet."
+        }
+        return "Nobody is on the \(other) side in Eight Sleep, so it can't be set yet."
     }
 
     /// The card's lines for the side you sleep on.

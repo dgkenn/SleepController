@@ -62,6 +62,21 @@ def test_first_known_model_with_history_starts_a_fresh_epoch():
     assert sum("new Pod" in l for l in d.logs) == 1
 
 
+def test_rates_come_only_from_the_side_read_now():
+    """2026-12-26: the levels were the empty right side's for days, then the slept-on left's."""
+    conn = _db()
+    conn.execute("CREATE TABLE events (ts TEXT, code TEXT)")
+    d = _daemon(conn)
+    assert ThermalLatencyModel.from_repo(d.repo).heat_rate == 0.5
+    conn.execute("INSERT INTO events VALUES ('2026-11-21T00:00:00','pod_side_moved')")
+    assert ThermalLatencyModel.from_repo(d.repo).heat_rate == 0.6      # the calibration's
+    t0 = datetime(2026, 11, 21, 1, 0)
+    for i in range(40):
+        conn.execute("INSERT INTO thermal_samples VALUES (?,?)",
+                     ((t0 + timedelta(minutes=2 * i)).isoformat(), -50 + 2 * i))
+    assert ThermalLatencyModel.from_repo(d.repo).heat_rate == 1.0
+
+
 def test_another_model_falls_back_to_the_defaults():
     conn = _db()
     d = _daemon(conn)

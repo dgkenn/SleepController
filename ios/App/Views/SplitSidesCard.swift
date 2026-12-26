@@ -76,38 +76,71 @@ struct SplitSidesDetail: View {
         Card {
             mineBlock(shown)
             Divider()
-            HStack {
-                Text("Other side (\(other))").font(.subheadline.weight(.semibold))
-                Spacer()
-                Toggle("\(other.capitalized) side on", isOn: Binding<Bool>(
-                    get: { shown.on },
-                    set: { (v: Bool) in sides.change(SidesPatch(on: v)) }))
-                    .labelsHidden()
-                    .accessibilityIdentifier("sides.on")
+            if shown.needsSetup {
+                setupBlock(shown)
+            } else {
+                otherBlock(sides, other: other)
             }
-            Stepper(onIncrement: { step(1) }, onDecrement: { step(-1) }) {
-                HStack {
-                    Text("Temperature")
-                    Spacer()
-                    Text(SplitSides.dialText(tempF: shown.tempF)).monospacedDigit().bold()
-                    Text("\(BedReadout.deg(shown.tempF)) water")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .disabled(!shown.on)
-            .opacity(shown.on ? 1 : 0.5)
-            .accessibilityIdentifier("sides.temp")
-            timeRow(title: "Start at", fallback: "22:00", value: shown.onAt, id: "sides.onAt") {
-                (v: String) in sides.change(SidesPatch(onAt: v))
-            }
-            timeRow(title: "Off at", fallback: "07:00", value: shown.offAt, id: "sides.offAt") {
-                (v: String) in sides.change(SidesPatch(offAt: v))
-            }
-            stateBlock(sides)
         }
         .disabled(offline)
         .opacity(offline ? 0.6 : 1)
+    }
+
+    // MARK: the other side
+
+    /// Nothing can be sent there yet: what to do, instead of controls that would do nothing.
+    private func setupBlock(_ s: SidesShown) -> some View {
+        let steps: [String] = SplitSides.setupSteps(s)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Not set up yet", systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.orange)
+            Text(SplitSides.setupWhy(s))
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sides.setup")
+            ForEach(steps.indices, id: \.self) { (i: Int) in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(i + 1).").monospacedDigit()
+                    Text(steps[i]).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func otherBlock(_ sides: SidesModel, other: String) -> some View {
+        HStack {
+            Text("Other side (\(other))").font(.subheadline.weight(.semibold))
+            Spacer()
+            Toggle("\(other.capitalized) side on", isOn: Binding<Bool>(
+                get: { shown.on },
+                set: { (v: Bool) in sides.change(SidesPatch(on: v)) }))
+                .labelsHidden()
+                .accessibilityIdentifier("sides.on")
+        }
+        Stepper(onIncrement: { step(1) }, onDecrement: { step(-1) }) {
+            HStack {
+                Text("Temperature")
+                Spacer()
+                Text(SplitSides.dialText(tempF: shown.tempF)).monospacedDigit().bold()
+                Text("\(BedReadout.deg(shown.tempF)) water")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .disabled(!shown.on)
+        .opacity(shown.on ? 1 : 0.5)
+        .accessibilityIdentifier("sides.temp")
+        timeRow(title: "Start at", fallback: "22:00", value: shown.onAt, id: "sides.onAt") {
+            (v: String) in sides.change(SidesPatch(onAt: v))
+        }
+        timeRow(title: "Off at", fallback: "07:00", value: shown.offAt, id: "sides.offAt") {
+            (v: String) in sides.change(SidesPatch(offAt: v))
+        }
+        stateBlock(sides)
     }
 
     // MARK: your side

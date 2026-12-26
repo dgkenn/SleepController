@@ -275,7 +275,7 @@ class Partner:
 def _split(monkeypatch, **kw):
     bed = Bed(-20)
     d, repo, clock, tick = _setup(monkeypatch, bed)
-    for k in ("split_sides", "sleep_side"):
+    for k in ("split_sides", "sleep_side", "split_side_by_hand"):
         repo.conn.execute("DELETE FROM settings_kv WHERE key=?", (k,))
     repo.conn.commit()
     return d, repo, clock, bed, Partner(d, **kw)
@@ -340,6 +340,23 @@ def test_a_refusal_is_shown_and_does_not_disturb_your_side(monkeypatch):
     p.fail = None
     _ticks(d, clock, 25)
     assert p.writes
+
+
+def test_a_hand_change_on_the_other_side_survives_a_restart(monkeypatch):
+    d, repo, clock, bed, p = _split(monkeypatch)
+    _save(repo, clock, mode="split", temp_f=88.0)
+    _ticks(d, clock, 2)
+    p.level = -40
+    _ticks(d, clock, 2)
+    assert p.level > 0                    # set back once
+    p.level = -40
+    assert _ticks(d, clock, 2)["state"] == "by_hand" and p.level == -40
+    del d.__dict__["_other_side"]         # the daemon starts again
+    n = len(p.writes)
+    assert _ticks(d, clock, 3)["state"] == "by_hand" and len(p.writes) == n
+    _save(repo, clock, mode="split", temp_f=90.0)
+    _ticks(d, clock, 1)
+    assert p.level > 0
 
 
 def test_dry_run_writes_nothing_and_the_emergency_stop_covers_both_sides(monkeypatch):

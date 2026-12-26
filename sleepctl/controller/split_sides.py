@@ -11,6 +11,7 @@ daemon does the I/O.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, time, timedelta
 from typing import Optional
 
@@ -93,14 +94,32 @@ REFUSED_RETRY_S = 600.0
 REPEAT_S = 45.0
 OFF_TRIES = 4
 DELTA = 3
+#: The side showing something else is set back once: Eight Sleep's own schedule moves a side a few
+#: times a night, hours apart. Changed again within this of being set back, it is a person who
+#: means it, and is left alone.
+INSIST_S = 900.0
+#: A change by hand holds for the night, not for good.
+BY_HAND_S = 10 * 3600.0
+KV_BY_HAND = "split_side_by_hand"
+_REFUSED = re.compile(r"\b40[1-4]\b")
+
+
+def load_by_hand(conn) -> Optional[dict]:
+    v = _kv(conn, KV_BY_HAND)
+    return v if isinstance(v, dict) else None
+
+
+def save_by_hand(conn, rec: Optional[dict]) -> None:
+    _put(conn, KV_BY_HAND, rec)
 
 
 class OtherSide:
     """What to send the other side, given what is wanted and what it reads.
 
     ``want`` is a level, or None for off. A change of ``sig`` (the setting itself) always sends.
-    After the side has once shown what we asked, anything else on it was set there by hand and
-    is left alone until the setting changes again."""
+    After the side has once shown what we asked, something else on it is set back once (Eight
+    Sleep's schedule); changed again soon after, a person did it, and it is left alone until the
+    setting changes, a nightly time comes, or ``BY_HAND_S`` has passed."""
 
     def __init__(self) -> None:
         self.sig = None
@@ -113,8 +132,28 @@ class OtherSide:
         self.tries = 0
         self.taken = False
         self.by_hand = False
+        self.by_hand_at: Optional[datetime] = None
+        self.set_back_at: Optional[datetime] = None
         self.refused_at: Optional[datetime] = None
         self.detail = None
+
+    def by_hand_record(self) -> Optional[dict]:
+        """What a restart must remember, so it does not write over a person's change."""
+        if not self.by_hand or self.by_hand_at is None:
+            return None
+        return {"sig": json.dumps(self.sig), "at": self.by_hand_at.isoformat()}
+
+    def restore(self, sig, rec: Optional[dict]) -> None:
+        """After a restart: a change by hand made under this same setting still stands."""
+        try:
+            if rec and rec.get("sig") == json.dumps(sig):
+                at = datetime.fromisoformat(str(rec["at"]))
+                self.sig = sig
+                self._reset()
+                self.taken = self.by_hand = True
+                self.by_hand_at, self.state = at, "by_hand"
+        except Exception:
+            pass
 
     def forget(self) -> None:
         """Nobody to write for: the next chance to write is a fresh start."""
@@ -137,16 +176,23 @@ class OtherSide:
         matches = (is_off is True) if want is None else (
             num and abs(int(target) - int(want)) < DELTA and (not is_off or abs(int(want)) < DELTA))
         if matches:
-            self.taken, self.by_hand, self.tries = True, False, 0
+            self.taken, self.by_hand, self.by_hand_at, self.tries = True, False, None, 0
             self.state = "off" if want is None else "ok"
             # our timed level lapses after a while: renew it at half-life
             return want is not None and (since is None or since >= keepalive_s)
-        if self.taken:
-            # It lapses to its own schedule only after keepalive_s; before that it was a person.
-            self.by_hand = True
         if self.by_hand:
-            self.state = "by_hand"
-            return False
+            if self.by_hand_at is None or (now - self.by_hand_at).total_seconds() < BY_HAND_S:
+                self.state = "by_hand"
+                return False
+            self._reset()                       # last night's change: the setting is back
+        elif self.taken:
+            if (self.set_back_at is not None
+                    and (now - self.set_back_at).total_seconds() < INSIST_S):
+                self.by_hand, self.by_hand_at, self.state = True, now, "by_hand"
+                return False
+            self.taken, self.tries, self.set_back_at = False, 0, now
+            self.state = "sending"
+            return True
         self.state = "sending" if self.tries < OFF_TRIES else "not_following"
         if since is None:
             return True
@@ -158,7 +204,7 @@ class OtherSide:
 
     def failed(self, exc: Exception, now: datetime) -> None:
         msg = str(exc)
-        if any(c in msg for c in ("401", "402", "403", "404")):
+        if _REFUSED.search(msg):                # a whole number: user ids hold digits too
             self.refused_at, self.state = now, "refused"
             self.detail = "Eight Sleep did not allow this account to set that side."
         else:

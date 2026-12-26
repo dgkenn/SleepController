@@ -491,6 +491,22 @@ final class PhoneFlowTests: CrawlTestCase {
         }
     }
 
+    /// One Eight Sleep account on both sides: the card says so and how to fix it, and offers no
+    /// temperature that would go nowhere (2026-12-26).
+    func testSplitSidesSaysWhatToSetUpFirst() {
+        box.scenario("sides_setup")
+        launch(localHour: 13)
+        tab("Bed")
+        XCTAssertTrue(app.buttons["dial.plus"].waitForExistence(timeout: 20), describeScreen())
+        XCTAssertTrue(tapScrolling("sides.split"), describeScreen())
+        XCTAssertTrue(app.staticTexts["sides.setup"].waitForExistence(timeout: 10), describeScreen())
+        XCTAssertFalse(app.steppers["sides.temp"].exists, "a temperature that can't be sent")
+        XCTAssertFalse(app.switches["sides.on"].exists)
+        // put it back: the other tests share this bed
+        _ = tapScrolling("sides.split")
+        XCTAssertTrue(box.waitSides { ($0["split"] as? Bool) == false }, "\(box.sides())")
+    }
+
     /// The alarm from ringing to up: Snooze, Lights off, Alarm off, I'm awake.
     func testAlarmFromRingingToUp() {
         let flow = "Flow · alarm"
@@ -691,6 +707,8 @@ final class PhoneFlowTests: CrawlTestCase {
     /// The morning check-in: every answer reaches the box.
     /// Last night's bed: the row's one line, then alerts and one card per asked temperature.
     func testBedReportShowsEachAsk() {
+        // the sample night with a missed ask, not what the tests before this one asked for
+        box.scenario("bed_report")
         launch(localHour: 7.5)
         tab("Bed")
         let row = app.buttons["more.bedReport"]
@@ -713,6 +731,8 @@ final class PhoneFlowTests: CrawlTestCase {
         }), describeScreen())
         let toggle = app.switches["control.autoMax"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15), describeScreen())
+        // under Power: the half-height sheet is pulled up to it
+        XCTAssertNotNil(scrollTo("control.autoMax"), describeScreen())
         let mark = box.requestMark
         // a switch flips on its knob, at the row's right end
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()

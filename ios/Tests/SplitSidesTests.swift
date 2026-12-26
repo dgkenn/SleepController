@@ -126,6 +126,35 @@ final class SplitSidesTests: XCTestCase {
         XCTAssertEqual(SplitSides.mineLine(shown("ok", mine: nil)), "Your side · automatic")
     }
 
+    /// 2026-12-26: the card said "Right side 78°F" all night with nothing sent to that side.
+    func testASideThatCannotBeSetSaysSoAndHowToFixIt() {
+        var s = shown("needs_person")
+        s.assignedSide = "both"
+        XCTAssertTrue(s.needsSetup)
+        XCTAssertEqual(SplitSides.rowLine(s), "Right side not set up yet")
+        XCTAssertTrue(SplitSides.setupWhy(s).hasPrefix("Your Eight Sleep account has both sides"))
+        XCTAssertEqual(SplitSides.setupSteps(s).count, 3)
+        XCTAssertEqual(SplitSides.setupSteps(s)[0],
+                       "In the Eight Sleep app, set your side to left, not both sides.")
+        s.assignedSide = "left"                       // moved already: only the other person is missing
+        XCTAssertEqual(SplitSides.setupSteps(s).count, 2)
+        XCTAssertTrue(SplitSides.setupSteps(s)[0].contains("right side"))
+        XCTAssertFalse(shown("ok").needsSetup)
+        XCTAssertFalse(shown("needs_person", split: false).needsSetup)
+    }
+
+    func testAChangeWaitingToBeSentDoesNotHideThatNothingCanBe() {
+        var r = SidesReply()
+        r.split = true
+        r.state = "needs_person"
+        r.assignedSide = "both"
+        let s = SplitSides.shown(reply: r, pending: SidesPatch(tempF: 72))
+        XCTAssertTrue(s.needsSetup)
+        XCTAssertEqual(s.assignedSide, "both")
+        r.state = "ok"
+        XCTAssertEqual(SplitSides.shown(reply: r, pending: SidesPatch(tempF: 72)).state, "sending")
+    }
+
     func testEveryStateInPlainWords() {
         XCTAssertEqual(SplitSides.stateLine(shown("needs_person")),
                        "The right side needs its own Eight Sleep profile. In the Eight Sleep app, set yourself to the left side and add the other person on the right. This starts by itself after that.")

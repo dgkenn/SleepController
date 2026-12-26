@@ -1433,7 +1433,13 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                 sp.forget()
                 return
             dur = int(getattr(self.cfg.tunables, "pod_write_duration_s", 7200) or 7200)
-            if sp.step(sig, want, target, is_off, now, keepalive_s=dur / 2.0):
+            if sp.sig is None:              # just started, or the profile was gone for a moment
+                sp.restore(sig, split_sides.load_by_hand(self.repo.conn))
+            was = sp.by_hand
+            send = sp.step(sig, want, target, is_off, now, keepalive_s=dur / 2.0)
+            if sp.by_hand != was:
+                split_sides.save_by_hand(self.repo.conn, sp.by_hand_record())
+            if send:
                 try:
                     first = sp.tries == 0
                     sp.sent(now)
