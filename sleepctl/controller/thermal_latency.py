@@ -16,6 +16,7 @@ continuous ``thermal_samples`` dataset exists, prefers per-direction rates deriv
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Optional
 
@@ -43,6 +44,7 @@ _MAX_PAIR_GAP_MIN = 10.0     # ignore pairs spanning more than this (stale/disco
 #: such a "rate" is a reading glitch, not the bed.
 _MAX_PLAUSIBLE_RATE = 25.0
 POD_EPOCH_KEY = "pod_epoch"
+BED_SIDE_KEY = "bed_side"
 #: The Pod 3's measured starting point, seeded when it replaces another Pod (``pod_epoch``).
 #: Measured 2026-11-30, both sides, +100 -> -100: cooling ran 8-9 levels/min from the top,
 #: 2.2-4.6 between 0 and -50, and slowed to 0.75-1.0 below -50 as the water passed room
@@ -66,14 +68,31 @@ def pod_epoch(conn) -> Optional[str]:
 
 
 def side_since(conn) -> Optional[str]:
-    """When the reading last moved to another side of the bed (ISO), or None. Before 2026-12-26
+    """Since when the side read now has been the one read (ISO; ``note_side``), or None. Before 2026-12-26
     the levels came from the empty right side for days: it cooled 29 levels in 18 min while the
     side somebody slept on cooled 5 in 40."""
+    return (_side_record(conn) or {}).get("since")
+
+
+def _side_record(conn) -> Optional[dict]:
     try:
-        row = conn.execute("SELECT MAX(ts) FROM events WHERE code='pod_side_moved'").fetchone()
+        row = conn.execute("SELECT value FROM settings_kv WHERE key=?", (BED_SIDE_KEY,)).fetchone()
+        v = json.loads(row[0]) if row and row[0] else None
     except Exception:
         return None
-    return str(row[0]) if row and row[0] else None
+    return v if isinstance(v, dict) else None
+
+
+def note_side(conn, side: str, now) -> bool:
+    """The daemon reads ``side`` now; True when that is a change. Kept in the database, so a
+    restart on the same side is no change."""
+    if (_side_record(conn) or {}).get("side") == side:
+        return False
+    conn.execute("INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (BED_SIDE_KEY, json.dumps({"side": side, "since": now.isoformat()})))
+    conn.commit()
+    return True
 
 
 def _clamp(v: Optional[float], lo: float, hi: float) -> Optional[float]:

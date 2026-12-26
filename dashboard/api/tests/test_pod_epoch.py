@@ -8,7 +8,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "dashboard", "daemon"))
 
 from live_daemon import LiveDashboardDaemon  # noqa: E402
-from sleepctl.controller.thermal_latency import ThermalLatencyModel, pod_epoch  # noqa: E402
+from sleepctl.controller.thermal_latency import ThermalLatencyModel, note_side, pod_epoch  # noqa: E402
 
 
 class _Repo:
@@ -65,10 +65,10 @@ def test_first_known_model_with_history_starts_a_fresh_epoch():
 def test_rates_come_only_from_the_side_read_now():
     """2026-12-26: the levels were the empty right side's for days, then the slept-on left's."""
     conn = _db()
-    conn.execute("CREATE TABLE events (ts TEXT, code TEXT)")
     d = _daemon(conn)
     assert ThermalLatencyModel.from_repo(d.repo).heat_rate == 0.5
-    conn.execute("INSERT INTO events VALUES ('2026-11-21T00:00:00','pod_side_moved')")
+    assert note_side(conn, "left", datetime(2026, 11, 21))
+    assert not note_side(conn, "left", datetime(2026, 11, 23))         # a restart is no change
     assert ThermalLatencyModel.from_repo(d.repo).heat_rate == 0.6      # the calibration's
     t0 = datetime(2026, 11, 21, 1, 0)
     for i in range(40):
