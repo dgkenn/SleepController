@@ -7,6 +7,7 @@ the cloud was slow to show was cancelled as "back at our level".
 import asyncio
 from datetime import datetime, timedelta
 
+import pytest
 from sleepctl.models import SensorFrame, SleepStage
 from test_live_daemon import _daemon      # puts dashboard/daemon on the path
 
@@ -248,6 +249,38 @@ def test_the_snapshot_says_whether_the_bed_took_it(monkeypatch):
     _run(d._check_delivery(bed.frame()))
     dv = d._snapshot(None, bed.frame())["extra"]["bed_delivery"]
     assert dv["state"] == "pending" and dv["asked_level"] == -30 and dv["bed_target_level"] == -20
+
+
+def test_each_tick_reads_the_side_you_sleep_on_from_the_first(monkeypatch):
+    """2026-12-26: every start read the empty right side once, then "moved" to the left."""
+    from sleepctl.controller import split_sides
+    from sleepctl.controller.thermal_latency import side_since
+    bed = Bed(-20)
+    d, repo, clock, tick = _setup(monkeypatch, bed)
+    repo.conn.execute("DELETE FROM settings_kv WHERE key='bed_side'")
+    split_sides.set_sleep_side(repo.conn, "left")
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    async def update(*a, **k):
+        seen.append(d.client.sleep_side)
+        raise Stop
+    d.client.sleep_side, d.client.update = None, update
+    with pytest.raises(Stop):
+        _run(d.control_tick())
+    assert seen == ["left"]
+    tick()
+    since = side_since(repo.conn)
+    assert since
+    d._noted_bed_side = None                  # a restart on the same side
+    tick()
+    assert side_since(repo.conn) == since
+    bed.side = "left" if bed.side == "right" else "right"
+    tick()
+    assert side_since(repo.conn) > since
+    split_sides.set_sleep_side(repo.conn, None)
 
 
 # ------------------------------------------------------------------ the other side

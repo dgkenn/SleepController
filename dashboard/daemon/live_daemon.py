@@ -1307,6 +1307,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         try:
             now = datetime.now()
             st = self._safe_device_status()
+            self._note_bed_side(st, now)
             off = self._side_is_off(st)
             target = getattr(frame, "target_level", None) if frame is not None else None
             dv = self._delivery
@@ -1356,6 +1357,19 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                                  "the bed is taking its temperatures again", dv.summary())
         except Exception as exc:
             self._skip("bed delivery check", exc)
+
+    def _note_bed_side(self, st: dict, now) -> None:
+        """Heating and cooling speeds are learned from one side's readings only."""
+        side = st.get("side")
+        if (side not in ("left", "right") or not st.get("assigned_side")
+                or side == getattr(self, "_noted_bed_side", None)):
+            return
+        try:
+            from sleepctl.controller.thermal_latency import note_side
+            note_side(self.repo.conn, side, now)
+            self._noted_bed_side = side
+        except Exception as exc:
+            self._skip("bed side record", exc)
 
     def _note_side_moved(self, prev, side, assigned, ours: bool, now) -> None:
         """The account moved to another side of the bed. What that side reads is nobody's
@@ -6856,6 +6870,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
     # ------------------------------------------------------------------ cycles
     async def control_tick(self) -> None:
         await self._apply_commands()
+        self._apply_sleep_side()                 # before the read: whose side it describes
         self._auto_limiting = False              # set again below if Auto is held back now
         await self._heal_away()
         # Comfort calibration owns the bed while active: hold the current step and publish state,
@@ -6876,7 +6891,6 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         self._record_thermal(frame, now)
         await self._check_delivery(frame)
         await self._defend_app_hold(frame)
-        self._apply_sleep_side()
         await self._split_tick()
         await self._watch_sync_backfill()
         await self._eight_backfill()
@@ -7329,6 +7343,8 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         self._hb_thread = threading.Thread(target=self._heartbeat_thread, name="daemon-heartbeat",
                                            daemon=True)
         self._hb_thread.start()
+        # before the first read: on 2026-12-26 each start read the empty side, then "moved"
+        self._apply_sleep_side()
         await self.client.connect()
         self._scan_bed_faults()
         # Take exclusive thermal control: disable Eight Sleep's Autopilot so its dynamic
