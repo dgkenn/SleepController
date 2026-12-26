@@ -49,12 +49,23 @@ has not heard us; that is no longer read as a person's change.
 account's side; reads stayed on the right, which was off. The side is now read from every device
 reply. While the account holds both sides, the side you sleep on (a setting) is the one read.
 
+2026-12-26: until that setting was made, the readings were the empty right side's. Asked for 68°F,
+it cooled 29 levels in 18 minutes; the side slept on moved 5 in 40 minutes and stayed about 5°F
+warmer than asked. Heating and cooling speeds are now learned only from readings since the last
+change of side (`thermal_latency.side_since`).
+
 ## Split sides (`/bed/sides`, `sleepctl/controller/split_sides.py`)
 
 The other side gets its own temperature, on/off and nightly times; switched off again, it follows
 yours. Eight Sleep sets temperatures per person, so the other person needs their own Eight Sleep
 profile on that side (`needs_person` until then; `refused` if Eight Sleep does not let this
-account set it). A change made on that side by hand is left alone.
+account set it). While the Eight Sleep account holds both sides, nothing can be sent to one of them:
+the app's card then shows the steps in the Eight Sleep app instead of a temperature (2026-12-26: it
+had shown "Right side 78°F" all night with nothing sent).
+
+Something else on that side is set back once, because Eight Sleep's own schedule moves it a few times
+a night. Changed again within 15 minutes, a person did it: it is left alone for 10 hours, or until
+the setting changes or a nightly time comes, also after a restart.
 
 ## Nights that teach nothing (`sleepctl/learning/bed_faults.py`)
 

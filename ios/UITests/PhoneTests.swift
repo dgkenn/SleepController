@@ -491,6 +491,22 @@ final class PhoneFlowTests: CrawlTestCase {
         }
     }
 
+    /// One Eight Sleep account on both sides: the card says so and how to fix it, and offers no
+    /// temperature that would go nowhere (2026-12-26).
+    func testSplitSidesSaysWhatToSetUpFirst() {
+        box.scenario("sides_setup")
+        launch(localHour: 13)
+        tab("Bed")
+        XCTAssertTrue(app.buttons["dial.plus"].waitForExistence(timeout: 20), describeScreen())
+        XCTAssertTrue(tapScrolling("sides.split"), describeScreen())
+        XCTAssertTrue(app.staticTexts["sides.setup"].waitForExistence(timeout: 10), describeScreen())
+        XCTAssertFalse(app.steppers["sides.temp"].exists, "a temperature that can't be sent")
+        XCTAssertFalse(app.switches["sides.on"].exists)
+        // put it back: the other tests share this bed
+        _ = tapScrolling("sides.split")
+        XCTAssertTrue(box.waitSides { ($0["split"] as? Bool) == false }, "\(box.sides())")
+    }
+
     /// The alarm from ringing to up: Snooze, Lights off, Alarm off, I'm awake.
     func testAlarmFromRingingToUp() {
         let flow = "Flow · alarm"
