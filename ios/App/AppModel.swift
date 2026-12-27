@@ -252,10 +252,21 @@ final class AppModel {
             guard let v, v.isFinite else { return "-" }
             return String(Int((v / step).rounded()))
         }
-        return [s.state ?? "", s.mode ?? "", "\(s.powerOn ?? true)", s.wake?.wakeTime ?? "",
-                "\(s.wakeAlert?.ringing ?? false)", s.wakeAlert?.snoozedUntil ?? "",
-                s.wakeAlert?.bed?.state ?? "", s.wakeAlert?.bed?.time ?? "",
-                r(s.headingLevel), r(s.bedNow?.nowLevel, 5), r(s.room?.f)].joined(separator: "|")
+        // one part a line: as one long literal the compiler gives up on it
+        let alert: WakeAlert? = s.wakeAlert
+        var parts: [String] = []
+        parts.append(s.state ?? "")
+        parts.append(s.mode ?? "")
+        parts.append(String(s.powerOn ?? true))
+        parts.append(s.wake?.wakeTime ?? "")
+        parts.append(String(alert?.ringing ?? false))
+        parts.append(alert?.snoozedUntil ?? "")
+        parts.append(alert?.bed?.state ?? "")
+        parts.append(alert?.bed?.time ?? "")
+        parts.append(r(s.headingLevel))
+        parts.append(r(s.bedNow?.nowLevel, 5))
+        parts.append(r(s.room?.f))
+        return parts.joined(separator: "|")
     }
 
     /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min).
