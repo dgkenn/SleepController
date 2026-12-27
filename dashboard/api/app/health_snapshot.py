@@ -840,6 +840,7 @@ def _controller_block(repo) -> dict:
         sd = (rt.get("extra") or {}).get("sides")
         out["split_sides"] = sd.get("state") if isinstance(sd, dict) and \
             sd.get("state") not in ("needs_person", "unused") else None
+        out["bed_alarm"] = ((rt.get("extra") or {}).get("wake_alert") or {}).get("bed")
         wk = (rt.get("extra") or {}).get("wake")
         out["wake_armed"] = wk if isinstance(wk, dict) else ({"set": bool(wk)} if wk else None)
     except Exception as exc:

@@ -270,3 +270,107 @@ def test_hue_never_switches_off_a_therapy_lamp_it_did_not_turn_on(monkeypatch):
     d3.adopt_therapy_on()                              # lit by us before a restart
     d3.set_therapy(False)
     assert len(sent) == 4 and sent[-1] is False
+
+
+# ------------------------------------------------------------ "no alarm tonight" means no alarm
+class _Slots:
+    """The alarm endpoints with several slots; ``ignore_skip``: the server drops skipNext."""
+
+    def __init__(self, now, slots, ignore_skip=False):
+        self.slots = {s["id"]: dict(s) for s in slots}
+        self.dismissed, self.puts, self.now = [], [], now
+        self.c = EightSleepDirectClient("u@example.com", "pw", timezone="America/New_York",
+                                        side="left")
+        self.c._user_id = "U"
+        self.c._local_now = lambda: self.now
+
+        async def req(method, url, json_body=None, **kw):
+            if method == "GET":
+                return {"alarms": [dict(s) for s in self.slots.values()]}
+            sid = url.split("/alarms/")[1].split("/")[0]
+            if url.endswith("/dismiss"):
+                self.dismissed.append(sid)
+                return {}
+            assert not set(json_body) & set(EightSleepDirectClient._ALARM_SERVER_FIELDS)
+            self.puts.append(dict(json_body))
+            body = dict(json_body)
+            if ignore_skip:
+                body.pop("skipNext", None)
+            self.slots[sid] = {**self.slots[sid], **body}
+            return {}
+        self.c._request = req
+
+
+def _slot(sid, hhmm, **kw):
+    return {**ORIG, "id": sid, "time": f"{hhmm}:00",
+            "repeat": {"enabled": True, "weekDays": {d: True for d in WEEKDAYS_ONLY}}, **kw}
+
+
+NIGHT = datetime(2026, 12, 26, 21, 56)
+NOON = datetime(2026, 12, 27, 12, 0).timestamp()
+
+
+def test_quiet_silences_every_alarm_whoever_set_it_and_keeps_the_slots():
+    """2026-12-27: a 07:36 alarm set in the Eight Sleep app, cleared at 21:56, still buzzed."""
+    w = _Slots(NIGHT, [_slot("a", "07:36"), _slot("b", "09:00"), _slot("c", "13:00"),
+                       _slot("d", "08:00", enabled=False)])
+    out = _run(w.c.quiet_alarms(NOON))
+    assert out == {"times": ["07:36", "09:00"], "still_on": [], "paused": []}
+    assert w.slots["a"]["skipNext"] and w.slots["a"]["enabled"] and w.slots["a"]["time"] == "07:36:00"
+    assert "skipNext" not in w.slots["c"] and "skipNext" not in w.slots["d"]
+    assert _run(w.c.quiet_alarms(NOON))["times"] == [] and len(w.puts) == 2   # nothing twice
+
+
+def test_quiet_switches_an_alarm_off_when_the_skip_does_not_take_and_back_on_later():
+    w = _Slots(NIGHT, [_slot("a", "07:36")], ignore_skip=True)
+    out = _run(w.c.quiet_alarms(NOON))
+    assert out["paused"] == ["a"] and out["still_on"] == []
+    assert w.slots["a"]["enabled"] is False
+    _run(w.c.unquiet_alarms(paused=["a"], keep_skip=True))
+    assert w.slots["a"]["enabled"] is True
+
+
+def test_quiet_leaves_an_alarm_set_since():
+    w = _Slots(NIGHT, [_slot("a", "07:36"), _slot("b", "08:15")])
+    assert _run(w.c.quiet_alarms(NOON, only=["07:36"]))["times"] == ["07:36"]
+    assert "skipNext" not in w.slots["b"]
+    _run(w.c.unquiet_alarms(times=["07:36"]))
+    assert w.slots["a"]["skipNext"] is False
+
+
+def test_a_buzzing_alarm_is_stopped_and_only_a_buzzing_one():
+    w = _Slots(datetime(2026, 12, 27, 7, 38), [_slot("a", "07:36"), _slot("b", "09:00")])
+    assert _run(w.c.stop_any_ring()) == ["07:36"] and w.dismissed == ["a"]
+    assert w.c.ringing_alarms() == []                 # stopped: no Stop buttons any more
+    w = _Slots(datetime(2026, 12, 27, 7, 20), [_slot("a", "07:36")])
+    assert _run(w.c.stop_any_ring()) == [] and w.dismissed == []
+
+
+def test_a_one_night_alarm_does_not_stay_in_the_daily_slot():
+    """The slot repeats every day: a one-night time written into it rang every morning after."""
+    from types import SimpleNamespace
+    slot = _slot("a", "08:30", enabled=False)
+    w = _Slots(datetime(2026, 12, 25, 22, 0), [slot])
+    for _ in range(2):                                # written twice: still the user's own kept
+        _run(w.c.set_wake_alarm(SimpleNamespace(time=datetime(2026, 12, 26, 7, 36),
+                                                vibration_power=50)))
+    assert w.slots["a"]["time"] == "07:36:00" and w.slots["a"]["enabled"] is True
+    w.now = datetime(2026, 12, 26, 8, 0)
+    assert _run(w.c.put_back_slot(datetime(2026, 12, 26, 12, 0).timestamp()))["put_back"]
+    assert w.slots["a"]["time"] == "08:30:00" and w.slots["a"]["enabled"] is False
+    assert w.c.slot_before is None
+    # an 08:30 alarm that was on does not buzz again this same morning
+    w = _Slots(datetime(2026, 12, 25, 22, 0), [_slot("a", "08:30")])
+    _run(w.c.set_wake_alarm(SimpleNamespace(time=datetime(2026, 12, 26, 7, 36), vibration_power=50)))
+    w.now = datetime(2026, 12, 26, 8, 0)
+    _run(w.c.put_back_slot(datetime(2026, 12, 26, 12, 0).timestamp()))
+    assert w.slots["a"]["time"] == "08:30:00" and w.slots["a"]["skipNext"] is True
+
+
+def test_a_slot_changed_in_the_eight_sleep_app_since_is_left_alone():
+    from types import SimpleNamespace
+    w = _Slots(datetime(2026, 12, 25, 22, 0), [_slot("a", "08:30")])
+    _run(w.c.set_wake_alarm(SimpleNamespace(time=datetime(2026, 12, 26, 7, 36), vibration_power=50)))
+    w.slots["a"]["time"] = "06:45:00"
+    assert _run(w.c.put_back_slot(NOON)) == {"put_back": False}
+    assert w.slots["a"]["time"] == "06:45:00" and w.c.slot_before is None

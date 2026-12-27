@@ -1552,12 +1552,14 @@ class EightSleepDirectClient:
         except Exception:
             return getattr(self, "app_alarm", None)
         alarms = [a for a in (data or {}).get("alarms") or [] if isinstance(a, dict)]
+        self.alarm_slots = alarms
         live = [a for a in alarms if a.get("enabled") and a.get("nextTimestamp")]
         a = min(live, key=lambda x: str(x.get("nextTimestamp"))) if live else None
         self.app_alarm = None if a is None else {
             "time": str(a.get("time") or "")[:5], "next": a.get("nextTimestamp"),
             "vibration": dict(a.get("vibration") or {}),
             "smart": dict(a.get("smart") or {}),
+            "skipped": self._skipped_past(a),
             "set_by_us": str(a.get("time") or "")[:5] == getattr(self, "_alarm_written_time", None)}
         if a is not None:
             self._alarm_id = self._alarm_id or a.get("id")
@@ -1784,6 +1786,7 @@ class EightSleepDirectClient:
         )
         # Armed for tonight: a skip left by an earlier clear or "I'm awake" must not eat it.
         payload["skipNext"] = False
+        self._remember_slot(slot, time_str[:5], day)
         await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{alarm_id}", json_body=payload)
         self._alarm_written_time = time_str[:5]
 
@@ -1815,6 +1818,189 @@ class EightSleepDirectClient:
                             json_body=body)
         out.update(cancelled=True, time=hhmm)
         return out
+
+    # ------------------------------------------------- "no alarm tonight" means no alarm
+    # 2026-12-27: tonight's alarm was cleared at 21:56; it had been set in the Eight Sleep app, so
+    # ``cancel_wake_alarm`` (only alarms WE wrote) left it on the Pod and it buzzed at 07:36.
+
+    #: Every alarm slot as last read (None = never read).
+    alarm_slots: Optional[list] = None
+    #: The slot as it was before our one-night write: {"body", "written", "deadline_unix"}.
+    slot_before: Optional[dict] = None
+    #: An alarm is taken to be buzzing for this long after its time.
+    RING_MAX_S = 15 * 60.0
+
+    @staticmethod
+    def _iso_unix(value) -> Optional[float]:
+        try:
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return None
+
+    def _rings_on(self, slot: dict, moment: datetime) -> bool:
+        rep = slot.get("repeat") or {}
+        days = rep.get("weekDays")
+        if rep.get("enabled") is False or not isinstance(days, dict) or not any(days.values()):
+            return True                           # a one-off alarm rings at its next occurrence
+        return bool(days.get(self._WEEKDAYS[moment.weekday()]))
+
+    def slot_ring_unix(self, slot: dict) -> Optional[float]:
+        """When ``slot`` rings next, whatever its skip says (None = it is off or unreadable). From
+        its time and days, not ``nextTimestamp``: a cached one goes stale."""
+        if not slot or not slot.get("enabled"):
+            return None
+        first = self._next_occurrence(str(slot.get("time") or ""))
+        if first is None:
+            return self._iso_unix(slot.get("nextTimestamp"))
+        for d in range(8):
+            t = first + timedelta(days=d)
+            if self._rings_on(slot, t):
+                return t.timestamp()
+        return None
+
+    def _slot_skipped(self, slot: dict, ring_unix: float) -> bool:
+        """Will the server skip the ring at ``ring_unix``?"""
+        if slot.get("skipNext"):
+            return True
+        for key in ("skippedUntil", "dismissedUntil"):
+            u = self._iso_unix(slot.get(key)) if slot.get(key) else None
+            if u is not None and u >= ring_unix:
+                return True
+        return False
+
+    def _skipped_past(self, slot: dict) -> bool:
+        """The server says the next ring is skipped (a stale ``skipNext`` alone is not proof)."""
+        nxt, sk = self._iso_unix(slot.get("nextTimestamp")), self._iso_unix(slot.get("skippedUntil"))
+        return bool(nxt and sk and sk >= nxt)
+
+    def due_alarms(self, until_unix: float, slots: Optional[list] = None) -> Optional[list]:
+        """The slots that will ring before ``until_unix``; None when never read."""
+        slots = self.alarm_slots if slots is None else slots
+        if slots is None:
+            return None
+        out = []
+        for s in slots:
+            r = self.slot_ring_unix(s)
+            if r is not None and r < float(until_unix) and not self._slot_skipped(s, r):
+                out.append(s)
+        return out
+
+    def ringing_alarms(self, slots: Optional[list] = None) -> list:
+        """The slots whose ring began within the last ``RING_MAX_S`` and was not stopped."""
+        now, out = self._local_now(), []
+        done = getattr(self, "_dismissed", {})
+        for s in (self.alarm_slots if slots is None else slots) or []:
+            try:
+                hh, mm = (int(x) for x in str(s.get("time"))[:5].split(":"))
+            except Exception:
+                continue
+            t = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if t > now:
+                t -= timedelta(days=1)
+            if (s.get("enabled") and (now - t).total_seconds() < self.RING_MAX_S
+                    and self._rings_on(s, t) and not self._slot_skipped(s, t.timestamp())
+                    and done.get(s.get("id")) != t.timestamp()):
+                out.append(s)
+        return out
+
+    async def _read_slots(self) -> list:
+        data = await self._request("GET", f"{APP_API_URL}/users/{self._user_id}/alarms")
+        self.alarm_slots = [a for a in (data or {}).get("alarms") or [] if isinstance(a, dict)]
+        return self.alarm_slots
+
+    async def _put_slot(self, slot: dict, **change) -> None:
+        body = {k: v for k, v in slot.items() if k not in self._ALARM_SERVER_FIELDS}
+        body.update(change)
+        await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/{slot['id']}",
+                            json_body=body)
+
+    async def stop_any_ring(self) -> list:
+        """Stop whatever alarm is buzzing the bed now, whoever set it. A dismiss sent with
+        nothing ringing could eat the next ring, so it goes only to a slot whose time has just
+        passed. Returns the times stopped. Raises when the Pod can't be reached."""
+        out = []
+        for s in self.ringing_alarms(await self._read_slots()):
+            await self._request("PUT", f"{APP_API_URL}/users/{self._user_id}/alarms/"
+                                       f"{s['id']}/dismiss",
+                                json_body={"ignoreDeviceErrors": False})
+            now = self._local_now()
+            hh, mm = (int(x) for x in str(s["time"])[:5].split(":"))
+            t = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            t = t if t <= now else t - timedelta(days=1)
+            self._dismissed = {**getattr(self, "_dismissed", {}), s["id"]: t.timestamp()}
+            out.append(str(s["time"])[:5])
+        return out
+
+    async def quiet_alarms(self, until_unix: float, only: Optional[list] = None) -> dict:
+        """No alarm rings before ``until_unix``, whoever set it: each one due has its next ring
+        skipped, then the slots are READ BACK. One the skip did not take on is switched off and
+        returned in ``paused`` for the caller to switch back on later. ``only``: just these
+        ``HH:MM`` times (an alarm set since is a new alarm). Raises when the Pod can't be read.
+
+        ``{"times": [quieted], "still_on": [times], "paused": [slot ids]}``"""
+        def wanted(slots):
+            return [s for s in self.due_alarms(until_unix, slots) or []
+                    if only is None or str(s.get("time") or "")[:5] in only]
+        due = wanted(await self._read_slots())
+        times, paused = sorted({str(s.get("time") or "")[:5] for s in due}), []
+        for s in due:
+            await self._put_slot(s, skipNext=True)
+        left = wanted(await self._read_slots()) if due else []
+        for s in left:
+            await self._put_slot(s, enabled=False)
+            paused.append(s["id"])
+        if left:
+            left = wanted(await self._read_slots())
+        return {"times": times, "still_on": [str(s.get("time") or "")[:5] for s in left],
+                "paused": paused}
+
+    async def unquiet_alarms(self, times: Optional[list] = None, paused: Optional[list] = None,
+                             keep_skip: bool = False) -> None:
+        """Undo :meth:`quiet_alarms`: the slots at ``times`` ring again (``keep_skip`` leaves
+        their skip) and the ``paused`` slots are switched back on."""
+        for s in await self._read_slots():
+            change = {}
+            if s.get("id") in (paused or []) and not s.get("enabled"):
+                change["enabled"] = True
+            if (not keep_skip and s.get("skipNext")
+                    and str(s.get("time") or "")[:5] in (times or [])):
+                change["skipNext"] = False
+            if change:
+                await self._put_slot(s, **change)
+
+    def _remember_slot(self, slot: Optional[dict], written: str, day: Optional[datetime]) -> None:
+        """Keep the slot as it was before our first write of this wake. The slot repeats: an
+        alarm set here for one night used to stay in it and ring every night after."""
+        if not slot or not slot.get("id"):
+            return
+        prev = self.slot_before
+        ours = bool(prev and prev.get("written") == str(slot.get("time") or "")[:5]
+                    and (prev.get("body") or {}).get("id") == slot.get("id"))
+        body = prev["body"] if ours else {
+            k: v for k, v in (getattr(self, "_ring_restore", None) or slot).items()
+            if k not in self._ALARM_SERVER_FIELDS}
+        self.slot_before = {"body": body, "written": written,
+                            "deadline_unix": day.timestamp() if day is not None else None}
+
+    async def put_back_slot(self, skip_before_unix: float) -> Optional[dict]:
+        """The one-night wake is over: the slot is put back as the user had it. Its own ring
+        before ``skip_before_unix`` (this same morning) is skipped. Changed since in the Eight
+        Sleep app: left as it is. Raises when the write fails (the caller retries)."""
+        prev = self.slot_before
+        if not prev:
+            return None
+        body = dict(prev.get("body") or {})
+        slot = next((s for s in await self._read_slots() if s.get("id") == body.get("id")), None)
+        if slot is None or str(slot.get("time") or "")[:5] != prev.get("written"):
+            self.slot_before = None
+            return {"put_back": False}
+        ring = self.slot_ring_unix(body)
+        body["skipNext"] = bool(ring is not None and ring < float(skip_before_unix))
+        await self._put_slot(body)
+        self.slot_before = None
+        self._alarm_written_time = None
+        return {"put_back": True, "time": str(body.get("time") or "")[:5],
+                "enabled": bool(body.get("enabled"))}
 
     #: Server-managed alarm fields that must not be written back.
     _ALARM_SERVER_FIELDS = ("nextTimestamp", "startTimestamp", "endTimestamp", "dismissedUntil",

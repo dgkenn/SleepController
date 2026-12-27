@@ -2531,6 +2531,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                         # A new alarm: no "I'm awake" from before carries over, and a "cleared
                         # for tonight" is lifted.
                         self._pod_ring_awake = False
+                        await self._unquiet_bed()
                         self._save_wake_cleared(None)
                         self.cycle.controller.wake_vibration_power = self._armed_wake_power
                         # Gym advisor wires into the alarm: a GO call moves the deadline earlier.
@@ -2569,6 +2570,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                     await self._disarm_wake("alarm cleared")
                     self._end_snooze("alarm cleared")
                     self._note_wake_cleared()
+                    await self._quiet_bed("alarm cleared")
                     cs.apply_clear_wake(self)
                     self.cycle.controller.wake_vibration_power = self._armed_wake_power
                     self._persist_wake()
@@ -2593,6 +2595,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                     self._end_snooze("alarm off")
                     self._lights_off_for_snooze(datetime.now() + timedelta(hours=4))
                     self._note_wake_cleared()
+                    await self._quiet_bed("alarm off")
                     cs.apply_clear_wake(self)
                     self.cycle.controller.wake_vibration_power = self._armed_wake_power
                     self._persist_wake()
@@ -2632,6 +2635,11 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                     # morning and made the NEXT night's ring stand down after a minute.
                     await self._disarm_wake("woke_up")
                     self._end_snooze("woke_up")
+                    if not was_nap and 3 <= datetime.now().hour < 12:
+                        # Up for the morning: no alarm rings after it, whoever set it. (An
+                        # evening "I'm awake" leaves the morning's alarm alone.)
+                        self._note_wake_cleared()
+                        await self._quiet_bed("woke_up")
                     self._end_session("user is awake", clear_alarm=not was_nap)
                     if not was_nap:
                         self._start_light_dose("woke_up")
@@ -3933,11 +3941,14 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                 return False
         except Exception:
             return False
+        if a.get("skipped"):
+            return False                          # its next ring is skipped in the Eight Sleep app
         key = (a["time"], str(a.get("next")))
         if getattr(self, "_app_alarm_adopted", None) == key:
             return False
         cleared = self._wake_cleared_tonight() if replacing is None else None
-        if cleared is not None and str(a["time"])[:5] == cleared.get("time"):
+        if cleared is not None and str(a["time"])[:5] in (
+                [cleared.get("time")] + list(cleared.get("times") or [])):
             # This alarm was cleared tonight on the dashboard: not adopted again (the in-memory
             # "already adopted" key is lost on a restart). A different app time is a new alarm.
             return False
@@ -3983,17 +3994,23 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
     #: (app alarm, usual-time guess, calendar) honours it, across restarts.
     WAKE_CLEARED_KV_KEY = "wake_cleared"
 
-    def _wake_cleared_tonight(self, now: "datetime | None" = None) -> Optional[dict]:
+    def _load_wake_cleared(self) -> Optional[dict]:
         try:
             row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
                                          (self.WAKE_CLEARED_KV_KEY,)).fetchone()
             v = json.loads(row[0]) if row and row[0] else None
         except Exception:
             return None
-        if not isinstance(v, dict):
+        return v if isinstance(v, dict) else None
+
+    def _wake_cleared_tonight(self, now: "datetime | None" = None) -> Optional[dict]:
+        v = self._load_wake_cleared()
+        if v is None:
             return None
-        night = self.cycle.night_date(now or datetime.now())
-        return v if v.get("night") == night else None
+        now = now or datetime.now()
+        if v.get("until") and now.timestamp() < float(v["until"]):
+            return v                              # turned off in the morning's own afternoon
+        return v if v.get("night") == self.cycle.night_date(now) else None
 
     def _save_wake_cleared(self, value: Optional[dict]) -> None:
         try:
@@ -4013,7 +4030,178 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
             hhmm = str(self.wake.get("wake_time"))[:5]
         elif w is not None:
             hhmm = w.strftime("%H:%M")
-        self._save_wake_cleared({"night": self.cycle.night_date(datetime.now()), "time": hhmm})
+        now = datetime.now()
+        # until the next noon (or an hour past a later alarm): "tonight"
+        noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+        until = noon if now < noon else noon + timedelta(days=1)
+        if w is not None and self.session_mode != "nap":
+            try:
+                until = max(until, min(w + timedelta(hours=1), now + timedelta(hours=24)))
+            except TypeError:
+                pass
+        self._save_wake_cleared({"night": self.cycle.night_date(now), "time": hhmm,
+                                 "until": until.timestamp(), "quiet": None})
+
+    #: Seconds between looks at the bed once it has confirmed that no alarm is left.
+    QUIET_RECHECK_S = 600.0
+
+    def _wake_off_now(self, now: "datetime | None" = None) -> Optional[dict]:
+        """The record of "no alarm tonight" while it holds, else None."""
+        now = now or datetime.now()
+        v = self._wake_cleared_tonight(now)
+        return v if v and v.get("until") and now.timestamp() < float(v["until"]) else None
+
+    async def _quiet_bed(self, why: str) -> None:
+        """No alarm tonight: stop what is buzzing and silence every alarm on the bed, whoever
+        set it, and check that it took. ``_tend_quiet`` retries until the bed confirms it.
+
+        2026-12-27: an alarm set in the Eight Sleep app was cleared here at 21:56, was left on
+        the Pod as "not ours", and buzzed at 07:36 with no Stop button on any screen."""
+        rec = self._wake_off_now()
+        if rec is None or self.session_mode == "nap" or self.nap_deadline is not None:
+            return
+        self._quiet_mono = time.monotonic()
+        if self.dry_run or not hasattr(self.client, "quiet_alarms"):
+            self._save_wake_cleared({**rec, "quiet": True})     # nothing of its own can ring
+            return
+        first = rec.get("quiet") is None and not rec.get("times")
+        try:
+            for t in await self.client.stop_any_ring():
+                self._log(f"the bed's {t} alarm was buzzing: stopped ({why})")
+            if self._pod_ring_state():
+                raise RuntimeError("our own ring is not put back yet")
+            if getattr(self.client, "slot_before", None):
+                await self.client.put_back_slot(float(rec["until"]))
+                self._save_slot_before()
+            only = None if first else sorted(set(rec.get("times") or [])
+                                             | ({rec["time"]} if rec.get("time") else set()))
+            res = await self.client.quiet_alarms(float(rec["until"]), only=only)
+        except Exception as exc:
+            self._save_wake_cleared({**rec, "quiet": False, "error": repr(exc)[:160]})
+            self._skip("alarm off on the bed", exc, note=f"{why}; retrying next tick")
+            return
+        quiet = not res["still_on"]
+        self._save_wake_cleared({
+            **rec, "quiet": quiet, "error": None,
+            "times": sorted(set(rec.get("times") or []) | set(res["times"])),
+            "paused": sorted(set(rec.get("paused") or []) | set(res["paused"]))})
+        if res["times"]:
+            self._log(f"alarm off on the bed: {', '.join(res['times'])} "
+                      + ("will not ring" if quiet else "STILL ON, retrying") + f" ({why})")
+        if not quiet and rec.get("quiet") is not False:
+            self._emit_event("wake", "warn", "alarm_still_on",
+                             "The bed still has an alarm you turned off; retrying.",
+                             {"times": res["still_on"]})
+
+    async def _tend_quiet(self, now: "datetime | None" = None) -> None:
+        """Each tick: "no alarm tonight" stays true (a failed write, a restart, an alarm the
+        server switched back on); after it, anything switched off for the night is switched back
+        on, and a slot used for a one-night alarm is put back as the user had it."""
+        if self.dry_run or not hasattr(self.client, "quiet_alarms"):
+            return
+        now = now or datetime.now()
+        rec = self._wake_off_now(now)
+        if rec is not None and self.wake is None:
+            if (rec.get("quiet") is not True or time.monotonic()
+                    - getattr(self, "_quiet_mono", -1e9) >= self.QUIET_RECHECK_S):
+                await self._quiet_bed("tonight's alarm is off")
+            return
+        if rec is None:
+            old = self._load_wake_cleared()
+            if old and old.get("paused"):
+                try:
+                    await self.client.unquiet_alarms(paused=old["paused"], keep_skip=True)
+                    self._save_wake_cleared({**old, "paused": []})
+                    self._log("the bed's own alarm is switched back on (it was off for one night)")
+                except Exception as exc:
+                    self._skip("switching the bed's alarm back on", exc, note="retrying next tick")
+        prev = getattr(self.client, "slot_before", None)
+        if not prev or self._pod_ring_state() or self._snooze_state():
+            return
+        dl = prev.get("deadline_unix")
+        if dl is None or now.timestamp() < float(dl) + 60.0 * 20:
+            return
+        end = datetime.fromtimestamp(float(dl))
+        noon = end.replace(hour=12, minute=0, second=0, microsecond=0)
+        try:
+            res = await self.client.put_back_slot(max(noon, end + timedelta(hours=1)).timestamp())
+            self._save_slot_before()
+            if (res or {}).get("put_back"):
+                self._log("one-night alarm over: the bed's own alarm is back as it was")
+        except Exception as exc:
+            self._skip("putting the bed's own alarm back", exc, note="retrying next tick")
+
+    async def _unquiet_bed(self) -> None:
+        """An alarm is set again after "no alarm tonight": the bed's own one at that time rings
+        again, and anything switched off is switched back on."""
+        old = self._load_wake_cleared()
+        if not old or self.dry_run or not hasattr(self.client, "unquiet_alarms"):
+            return
+        at = str((self.wake or {}).get("wake_time") or "")[:5]
+        times = [at] if at in (old.get("times") or []) else []
+        if not times and not old.get("paused"):
+            return
+        try:
+            await self.client.unquiet_alarms(times=times, paused=old.get("paused"))
+        except Exception as exc:
+            self._skip("alarm back on", exc, note="the wake itself is still armed")
+
+    SLOT_BEFORE_KV_KEY = "pod_slot_before"
+
+    def _save_slot_before(self) -> None:
+        """Persist the slot as it was before our one-night write: a restart must not lose it."""
+        v = getattr(self.client, "slot_before", None)
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.SLOT_BEFORE_KV_KEY, json.dumps(v) if v else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("slot before state", exc)
+
+    def _load_slot_before(self) -> None:
+        if not hasattr(self.client, "put_back_slot"):
+            return
+        try:
+            row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                         (self.SLOT_BEFORE_KV_KEY,)).fetchone()
+            v = json.loads(row[0]) if row and row[0] else None
+            self.client.slot_before = v if isinstance(v, dict) and v.get("body") else None
+        except Exception as exc:
+            self._skip("slot before state", exc)
+
+    def _bed_alarm_status(self, now: "datetime | None" = None) -> dict:
+        """What the bed itself will do tonight, for the app: never "off" unless the bed said so."""
+        now = now or datetime.now()
+        rec = self._wake_off_now(now)
+        if rec is not None and self.wake is None:
+            on = rec.get("quiet") is not True
+            return {"state": "still_on" if on else "off_tonight",
+                    "time": rec.get("time") or next(iter(rec.get("times") or []), None),
+                    "source": None, "repeats": None}
+        w = self.wake or {}
+        noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+        until = noon if now < noon else noon + timedelta(days=1)
+        due = None
+        if hasattr(self.client, "due_alarms"):
+            try:
+                due = self.client.due_alarms(until.timestamp())
+            except Exception:
+                due = None
+        if w.get("wake_time") and int(w.get("vibration_power") or 0) > 0:
+            at = str(w["wake_time"])[:5]
+            src = "eight_sleep_app" if w.get("source") == "eight_sleep_app" else "app"
+            return {"state": "armed", "time": at, "source": src,
+                    "repeats": True if src == "eight_sleep_app" else False}
+        if due is None and hasattr(self.client, "due_alarms"):
+            return {"state": "unknown", "time": None, "source": None, "repeats": None}
+        if due:
+            s = min(due, key=lambda a: self.client.slot_ring_unix(a) or 0.0)
+            return {"state": "armed", "time": str(s.get("time") or "")[:5],
+                    "source": "eight_sleep_app",
+                    "repeats": bool((s.get("repeat") or {}).get("enabled", True))}
+        return {"state": "none", "time": None, "source": None, "repeats": None}
 
     def _armed_wake_power(self) -> Optional[int]:
         """The armed wake's own vibration strength, for the Pod's deadline alarm (the controller
@@ -4806,6 +4994,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         only just passed is still THIS morning's wake (until ``wake_window_close_min`` after
         it): a restart at or just after the deadline used to drop it, so free-sleep never
         vibrated and the phone alarm and lamp were lost."""
+        self._load_slot_before()
         try:
             self.cycle.controller.wake_vibration_power = self._armed_wake_power
             row = self.repo.conn.execute(
@@ -5837,6 +6026,12 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
             ringing = w is not None and w <= datetime.now() < w + timedelta(minutes=15)
         except TypeError:
             ringing = False
+        if not ringing and self.wake is None and hasattr(self.client, "stop_any_ring"):
+            try:                                  # an alarm we did not arm is buzzing
+                await self.client.stop_any_ring()
+            except Exception as exc:
+                self._skip("snooze: stop vibration", exc)
+            return
         stop = getattr(self.client, "stop_ringing", None)
         if ringing and callable(stop):
             try:
@@ -5858,6 +6053,12 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         ring = self._pod_ring_state()
         power = int((ring or {}).get("power") or prev.get("power")
                     or (self.wake or {}).get("vibration_power") or 0)
+        if not power and self.wake is None:
+            try:                                  # an alarm we did not arm: again at its strength
+                power = max([int((a.get("vibration") or {}).get("powerLevel") or 0)
+                             for a in self.client.ringing_alarms()] or [0])
+            except Exception:
+                power = 0
         # The deadline alarm due before the snooze ends (or ringing now) must not buzz through it.
         w = getattr(self.context, "required_wake_time", None)
         dl = None
@@ -5938,9 +6139,18 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                            and self._session_running())
         except TypeError:
             at_deadline = False
+        # The bed buzzing for an alarm this controller did not arm: the Stop buttons still show.
+        try:
+            off = self._wake_off_now(now)
+            foreign = (self.wake is None and not self.away
+                       and not (off and off.get("quiet"))
+                       and bool(getattr(self.client, "ringing_alarms", lambda: [])()))
+        except Exception:
+            foreign = False
         ringing = bool((ring and not ring.get("test")) or (run is not None and run.active)
-                       or at_deadline)
-        return {"ringing": ringing and not self._snoozing(now),
+                       or at_deadline or foreign)
+        return {"bed": self._bed_alarm_status(now),
+                "ringing": ringing and not self._snoozing(now),
                 "snoozed_until": st.get("until") if st and self._snoozing(now) else None,
                 "snooze_count": int((st or {}).get("count")
                                     or getattr(self, "_snooze_count_carry", 0) or 0),
@@ -7004,6 +7214,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                     # losing it must never take maintenance down with it.
                     try:
                         await self.client.set_wake_alarm(alarm)
+                        self._save_slot_before()
                         self.cycle.mark_alarm_sent()
                         if self._alarm_write_denied:
                             self._save_alarm_write_denied(False)   # the Pod accepts writes again
@@ -7050,6 +7261,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         self._maybe_alarm_light()         # the lamp at the alarm time set in the app
         await self._tend_snooze(now)      # a snooze that has run out rings again
         await self._tend_pod_ring(decision, frame, now)   # vibration at the smart-wake moment
+        await self._tend_quiet()          # "no alarm tonight" holds; one-night writes are undone
         self._note_autopilot_tick(decision)
         self._maybe_phone_alarm()         # the phone, at the deadline, if the smart wake has not
         self._tend_phone_alarm()
