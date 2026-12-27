@@ -200,6 +200,12 @@ public struct HeroContent: Equatable, Sendable {
 }
 
 public enum Hero {
+    /// The app armed nothing: but the bed may hold an alarm of its own (or not say).
+    private static func noAlarmHere(_ s: BedStatus?, clock: (String) -> String) -> String {
+        guard s?.wakeAlert?.bed?.state != nil, AlarmLine.state(s) != .noAlarm else { return "No alarm set." }
+        return AlarmLine.text(s, clock: clock)
+    }
+
     public static func eyebrow(_ phase: DayPhase, away: Bool) -> String {
         let name: String
         switch phase {
@@ -340,7 +346,7 @@ public enum Hero {
                 }
                 detail = line
             } else {
-                detail = "No alarm set."
+                detail = noAlarmHere(status, clock: clock)
             }
             actions = [HeroAction(id: "day.sleep", label: "Going to sleep",
                                   icon: "moon.zzz.fill", route: .goingToSleep)]
@@ -354,7 +360,7 @@ public enum Hero {
                     detail = "Alarm \(clock(w))"
                 }
             } else {
-                detail = "No alarm set."
+                detail = noAlarmHere(status, clock: clock)
             }
             actions = [HeroAction(id: "hero.cantSleep", label: "Can't sleep?",
                                   icon: "eye", route: .screen(.cantSleep))]

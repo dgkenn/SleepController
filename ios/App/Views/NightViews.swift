@@ -25,6 +25,7 @@ struct NightHomeView: View {
     let open: (BedScreen) -> Void
     @AppStorage("night.red") private var red = false
     @State private var confirmAwake = false
+    @State private var confirmAlarm = false
 
     var body: some View {
         let _ = PerfProbe.render("NightHomeView")
@@ -68,9 +69,7 @@ struct NightHomeView: View {
             .sensoryFeedback(.selection, trigger: model.batch.pending)
             .sensoryFeedback(.error, trigger: model.dialRefusals)
             .sensoryFeedback(.success, trigger: model.dialApplies)
-            Text(alarmText(s))
-                .font(.subheadline).monospacedDigit().foregroundStyle(NightInk.dim)
-                .lineLimit(1)
+            alarmButton(s)
             Spacer(minLength: 0)
             HStack(spacing: 14) {
                 Button { Task { await model.noteAwake() } } label: {
@@ -110,9 +109,33 @@ struct NightHomeView: View {
         }
     }
 
+    /// Tonight's alarm; a tap turns it off or stops the bed. A fixed height: what it says must
+    /// never move Colder / Hotter.
+    private func alarmButton(_ s: BedStatus?) -> some View {
+        let text: String = alarmText(s)
+        return Button { confirmAlarm = true } label: {
+            Text(text)
+                .font(.subheadline).monospacedDigit().foregroundStyle(NightInk.dim)
+                .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("night.alarm")
+        .confirmationDialog(text, isPresented: $confirmAlarm, titleVisibility: .visible) {
+            Button("Turn off tonight's alarm") { Task { await model.clearWake() } }
+            Button("Stop the bed buzzing") { Task { await model.alarmOff() } }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
     private func alarmText(_ s: BedStatus?) -> String {
-        guard let w = s?.wake?.wakeTime else { return "No alarm set" }
-        return "Alarm \(Fmt.clock(w))"
+        if let last = model.latest(["setWake", "alarm-off"]) {
+            if last.phase.isFailed { return AlarmLine.failed }
+            let off: Bool = last.name == "alarm-off" || model.alarmChangeWasOff
+            if off && last.phase.inFlight { return "Turning the alarm off…" }
+        }
+        return AlarmLine.text(s, clock: { (t: String) -> String in Fmt.clock(t) })
     }
 }
 

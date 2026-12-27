@@ -302,7 +302,7 @@ struct QuickRows: View {
         let s: BedStatus? = model.status
         RowGroup {
             Button { go(.screen(.alarm)) } label: {
-                BedRow(icon: "alarm", title: "Alarm", sub: alarmSub(s), value: Fmt.clock(s?.wake?.wakeTime))
+                BedRow(icon: "alarm", title: "Alarm", sub: alarmSub(s), value: alarmValue(s))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("home.alarmCard")
@@ -319,6 +319,13 @@ struct QuickRows: View {
     private func alarmSub(_ s: BedStatus?) -> String {
         let p: SendPhase = model.phase("setWake")
         if p != .idle { return SendLine.text(p) }
+        // what the bed itself says: an alarm from elsewhere, turned off, still there, unknown
+        if let s, s.wakeAlert?.bed?.state != nil {
+            let line: String = AlarmLine.text(s, clock: { (t: String) -> String in Fmt.clock(t) })
+            if AlarmLine.state(s) != .armed { return line }
+            if s.wakeAlert?.bed?.source == "eight_sleep_app" { return AlarmLine.sourceLine(s) ?? line }
+            if s.wake?.wakeTime == nil { return line }
+        }
         guard s?.wake?.wakeTime != nil else { return "Tap to set one" }
         if let m = SleepWindow.opportunityMin(alarm: s?.wakeDate(now: now), now: now) {
             let running: Bool = s?.isSessionRunning ?? false
@@ -327,6 +334,14 @@ struct QuickRows: View {
         }
         if let win = s?.wake?.windowMin, win > 0 { return "smart window \(win) min" }
         return "Tap to change"
+    }
+
+    private func alarmValue(_ s: BedStatus?) -> String {
+        switch AlarmLine.state(s) {
+        case .offTonight: return "Off"
+        case .unknown where s?.wakeAlert?.bed != nil: return "?"
+        default: return Fmt.clock(AlarmLine.time(s))
+        }
     }
 
     private var controlValue: String {

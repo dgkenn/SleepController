@@ -1,4 +1,5 @@
 import AppIntents
+import WatchKit
 
 /// "Going to sleep" / "I'm awake" from the Watch itself: Siri on the Watch, a Smart Stack
 /// suggestion, or the Apple Watch Ultra's Action button (Settings > Action Button > Shortcut >
@@ -33,6 +34,23 @@ struct WatchImAwakeIntent: AppIntent {
         // keeps measuring while you get up: the automatic stand test
         HeartStreamer.shared.stopAfterGettingUp()
         return .result()
+    }
+}
+
+struct WatchAlarmOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "Turn off the alarm"
+    static var description = IntentDescription("Turns off tonight's alarm and stops the bed if it is ringing.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        if Store.shared.lastStatus?.wakeAlert?.ringing == true {
+            WristAlarm.shared.silence(minutes: 120)
+        }
+        await WatchPhoneLink.alarmFromIntent(off: true)
+        let outcome = await AlarmRetry.turnOffFromOutside()
+        if outcome == .notDelivered { WKInterfaceDevice.current().play(.failure) }
+        let said: String = AlarmRetry.spoken(outcome)
+        return .result(dialog: "\(said)")
     }
 }
 
@@ -84,6 +102,9 @@ struct SleepCtlWatchShortcuts: AppShortcutsProvider {
         AppShortcut(intent: BedButtonIntent(),
                     phrases: ["\(.applicationName) bed button", "Bed button in \(.applicationName)"],
                     shortTitle: "Bed button", systemImageName: "bed.double.circle.fill")
+        AppShortcut(intent: WatchAlarmOffIntent(),
+                    phrases: ["Turn off the \(.applicationName) alarm", "\(.applicationName) alarm off"],
+                    shortTitle: "Turn off the alarm", systemImageName: "bell.slash.fill")
         AppShortcut(intent: WatchWarmerIntent(),
                     phrases: ["\(.applicationName) warmer", "Make \(.applicationName) warmer"],
                     shortTitle: "Bed hotter", systemImageName: "arrow.up")

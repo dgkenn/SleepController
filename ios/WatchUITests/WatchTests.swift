@@ -71,6 +71,49 @@ final class WatchFlowTests: CrawlTestCase {
         record(flow, what, Intent(does: what), ok ? "PASS" : "FAIL", detail)
     }
 
+    /// An alarm made in the Eight Sleep app: the row, Turn off, confirmed.
+    func testAlarmFromTheEightSleepAppTurnsOff() {
+        let flow = "Watch flow · another app's alarm"
+        box.scenario("foreign_alarm")
+        launch(localHour: 13)
+        let row = app.buttons["watch.alarm.row"]
+        guard row.waitForExistence(timeout: 25) else { return step(flow, "the alarm row shows", false) }
+        for _ in 0..<8 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        let off = app.buttons["watch.alarm.turnoff"]
+        guard off.waitForExistence(timeout: 15) else {
+            return step(flow, "the sheet offers to turn it off", false, describeScreen())
+        }
+        let r0 = box.requestMark, c0 = box.commandMark
+        for _ in 0..<4 where !off.isHittable { app.swipeUp() }
+        off.tap()
+        let sent = waitCall(Call(method: "DELETE", path: "/tonight/wake", command: "clear_wake"),
+                            since: r0, cmdSince: c0)
+        step(flow, "Turn off tonight's alarm reaches the bed", sent == nil, sent ?? "")
+        let state = app.staticTexts["watch.alarm.state"]
+        step(flow, "the sheet says it is off",
+             waitUntil(20) { state.exists && state.label.contains("off tonight") },
+             state.exists ? state.label : describeScreen())
+    }
+
+    /// The bed buzzing with nothing armed here: the alarm screen shows and Alarm off works.
+    func testBuzzingWithNothingArmed() {
+        let flow = "Watch flow · buzzing, nothing armed"
+        box.scenario("foreign_ringing")
+        launch()
+        let off = app.buttons["watch.alarm.off"]
+        guard off.waitForExistence(timeout: 30) else {
+            return step(flow, "the alarm screen shows", false, describeScreen())
+        }
+        step(flow, "the alarm screen shows", true)
+        let r0 = box.requestMark, c0 = box.commandMark
+        for _ in 0..<4 where !off.isHittable { app.swipeUp() }
+        off.tap()
+        let sent = waitCall(Call(method: "POST", path: "/tonight/alarm-off", command: "alarm_off"),
+                            since: r0, cmdSince: c0)
+        step(flow, "Alarm off reaches the bed", sent == nil, sent ?? "")
+    }
+
     /// 3 a.m.: too hot twice, the Crown, why awake, hold to end the night.
     func testThreeAM() {
         let flow = "Watch flow · 3 a.m."

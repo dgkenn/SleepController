@@ -507,6 +507,49 @@ final class PhoneFlowTests: CrawlTestCase {
         XCTAssertTrue(box.waitSides { ($0["split"] as? Bool) == false }, "\(box.sides())")
     }
 
+    /// An alarm made in the Eight Sleep app (this app set none): the alarm sheet turns it off.
+    func testAlarmFromTheEightSleepAppTurnsOff() {
+        let flow = "Flow · another app's alarm"
+        box.scenario("foreign_alarm")
+        launch(localHour: 13)
+        tab("Bed")
+        let row = app.buttons["home.alarmCard"]
+        step(flow, "the Alarm row says where it is from",
+             waitUntil(25) { row.exists && row.label.contains("Eight Sleep") }, row.exists ? row.label : "")
+        tapScrolling("home.alarmCard", opened: { self.app.navigationBars["Alarm"].exists })
+        let off = app.buttons["alarm.turnOff"]
+        guard off.waitForExistence(timeout: 15) else {
+            return step(flow, "the sheet offers to turn it off", false, describeScreen())
+        }
+        let r0 = box.requestMark, c0 = box.commandMark
+        off.tap()
+        let sent = waitCall(Call(method: "DELETE", path: "/tonight/wake", command: "clear_wake"),
+                            since: r0, cmdSince: c0)
+        step(flow, "Turn off tonight's alarm reaches the bed", sent == nil, sent ?? "")
+        step(flow, "the Alarm row says it is off",
+             waitUntil(25) { row.exists && row.label.contains("Alarm off tonight") },
+             row.exists ? row.label : "")
+    }
+
+    /// The bed buzzing for an alarm this app never set: Alarm off is there and works.
+    func testAlarmOffWithNothingArmed() {
+        let flow = "Flow · buzzing, nothing armed"
+        box.scenario("foreign_ringing")
+        launch(localHour: 13)
+        tab("Bed")
+        let off = app.buttons["alarm.off"]
+        guard off.waitForExistence(timeout: 25) else {
+            return step(flow, "Bed shows Alarm off", false, describeScreen())
+        }
+        step(flow, "Bed shows Alarm off", true)
+        let r0 = box.requestMark, c0 = box.commandMark
+        off.tap()
+        let sent = waitCall(Call(method: "POST", path: "/tonight/alarm-off", command: "alarm_off"),
+                            since: r0, cmdSince: c0)
+        step(flow, "Alarm off reaches the bed", sent == nil, sent ?? "")
+        step(flow, "the alarm card goes away", waitUntil(20) { !off.exists })
+    }
+
     /// The alarm from ringing to up: Snooze, Lights off, Alarm off, I'm awake.
     func testAlarmFromRingingToUp() {
         let flow = "Flow · alarm"

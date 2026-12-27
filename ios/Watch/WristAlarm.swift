@@ -47,6 +47,11 @@ final class WristAlarm {
         silencedUntil = Date().addingTimeInterval(minutes * 60)
     }
 
+    /// The alarm was turned back on: the wrist may tap again.
+    func unsilence() {
+        silencedUntil = nil
+    }
+
     func stop() {
         task?.cancel()
         task = nil

@@ -149,9 +149,7 @@ struct WatchDial: View {
             if let f = s?.room?.f {
                 Text("Room \(Int(f.rounded()))°F").font(.caption2).foregroundStyle(.secondary)
             }
-            if let w = s?.wake?.wakeTime {
-                Text("Alarm \(w)").font(.caption2).foregroundStyle(.secondary)
-            }
+            WatchAlarmRow(night: false, id: "watch.alarm.row")
             WatchTicking { tl in
                 if let t = model.lastUpdated, tl.date.timeIntervalSince(t) > 90 {
                     Text("Last update \(Int(tl.date.timeIntervalSince(t) / 60)) min ago")

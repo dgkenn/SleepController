@@ -90,6 +90,8 @@ public struct WakeAlert: Codable, Equatable, Sendable {
     public var snoozedUntil: String?
     public var snoozeCount: Int?
     public var snoozeMin: Int?
+    /// The bed's own alarm tonight (nil on an older box). Words: AlarmLine.
+    public var bed: BedAlarm?
 }
 
 public struct LastNight: Codable, Equatable, Sendable {

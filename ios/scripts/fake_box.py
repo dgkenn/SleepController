@@ -9,8 +9,8 @@ throwaway database. The UI tests press a button in the app, then ask this box wh
   GET  /__test__/commands?since=N   the daemon's command queue (type, payload, status)
   GET  /__test__/events?since=N     the daemon's events (marker_vs_stage, user overrides, ...)
   POST /__test__/scenario           put the bed in a state: {"name": "ringing" | "night" |
-                                    "checkin_due" | "alert" | "bed_report" | "sides_setup" | "clear" |
-                                    "idle" | "manual"}
+                                    "checkin_due" | "alert" | "bed_report" | "sides_setup" |
+                                    "foreign_alarm" | "foreign_ringing" | "clear" | "idle" | "manual"}
   POST /__test__/report             the tests' result rows -> <dir>/results.jsonl
   GET  /__test__/health             ok once the API and the daemon both run
 
@@ -208,7 +208,10 @@ def build_app(dirpath: str):
     lock = threading.Lock()
     # states the daemon can't be put in quickly, answered here instead of by the API
     force = {"checkin": False, "alert": False, "bed_report": False,
-             "sides_setup": False}
+             "sides_setup": False,
+             # an alarm the app never set (made in the Eight Sleep app): None | "armed" |
+             # "ringing" | "off"
+             "foreign": None}
     # "Never warmer than", kept here ONLY while the API doesn't know `auto_max_f` (422)
     limit = {"f": 78.0}
 
@@ -291,6 +294,15 @@ def build_app(dirpath: str):
                 if list(values) == ["auto_max_f"]:
                     limit["f"] = float(values["auto_max_f"])
                     resp = JSONResponse({"ok": True})
+            if force["foreign"] and 200 <= resp.status_code < 300:
+                # the app turned it off (either way), or set one of its own
+                if path == "/tonight/alarm-off" and request.method == "POST":
+                    force["foreign"] = "off"
+                elif path == "/tonight/wake" and request.method == "DELETE" \
+                        and force["foreign"] == "armed":
+                    force["foreign"] = "off"
+                elif path == "/tonight/wake" and request.method == "POST":
+                    force["foreign"] = None
             if request.method == "GET" and path == "/status" and resp.status_code == 200:
                 # nor a measured surface temperature: 50 minutes old, as the real one is late
                 data, resp = await _json_of(resp)
@@ -301,6 +313,15 @@ def build_app(dirpath: str):
                     then = datetime.now().astimezone() - timedelta(minutes=50)
                     data["bed_surface"] = {"f": 85.0, "at": then.isoformat(timespec="seconds"),
                                            "age_min": 50.0}
+                    resp = JSONResponse(data)
+                if isinstance(data, dict) and force["foreign"]:
+                    alert = dict(data.get("wake_alert") or {})
+                    alert["ringing"] = force["foreign"] == "ringing"
+                    alert["snoozed_until"] = None
+                    alert["bed"] = {"state": "off_tonight" if force["foreign"] == "off" else "armed",
+                                    "time": "07:36", "source": "eight_sleep_app", "repeats": True}
+                    data["wake_alert"] = alert
+                    data["wake"] = None
                     resp = JSONResponse(data)
         if path == "/checkin" and request.method == "POST" and 200 <= resp.status_code < 300:
             force["checkin"] = False
@@ -404,9 +425,14 @@ def build_app(dirpath: str):
                 force["bed_report"] = True
             elif name == "sides_setup":
                 force["sides_setup"] = True
+            elif name == "foreign_alarm":
+                force["foreign"] = "armed"
+            elif name == "foreign_ringing":
+                force["foreign"] = "ringing"
             elif name == "clear":
                 force["checkin"] = force["alert"] = force["bed_report"] = False
                 force["sides_setup"] = False
+                force["foreign"] = None
                 insight_dismissed.clear()
                 limit["f"] = 78.0
                 try:                          # "How was the bed?" unanswered again

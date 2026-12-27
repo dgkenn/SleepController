@@ -411,6 +411,29 @@ struct AlarmEditor: View {
         let phase: SendPhase = model.phase("setWake")
         NavigationStack {
             Form {
+                if AlarmLine.canTurnOff(model.status) {
+                    Section {
+                        Button {
+                            turnOff()
+                        } label: {
+                            Label("Turn off tonight's alarm", systemImage: "bell.slash.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .accessibilityIdentifier("alarm.turnOff")
+                    }
+                }
+                if let s = model.status {
+                    Section {
+                        Text(AlarmLine.text(s, clock: { (t: String) -> String in Fmt.clock(t) }))
+                            .font(.subheadline)
+                        if let from = AlarmLine.sourceLine(s) {
+                            Text(from).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 DatePicker("Wake at", selection: $time, displayedComponents: .hourAndMinute)
                     .datePickerStyle(.wheel)
                 Picker("Smart window", selection: $window) {
@@ -426,15 +449,8 @@ struct AlarmEditor: View {
                 }
                 Section {
                     SendStateLine(phase: phase.isFailed || phase.inFlight ? phase : .idle,
-                                  idle: sleepLeft, retry: { save() })
-                }
-                if model.status?.wake != nil {
-                    Button("Clear alarm", role: .destructive) {
-                        Task {
-                            await model.clearWake()
-                            if !model.phase("setWake").isFailed { dismiss() }
-                        }
-                    }
+                                  idle: sleepLeft,
+                                  retry: { if model.alarmChangeWasOff { turnOff() } else { save() } })
                 }
             }
             .nightBackground()
@@ -455,6 +471,13 @@ struct AlarmEditor: View {
                     vibration = w.vibrationPower ?? 50
                 }
             }
+        }
+    }
+
+    private func turnOff() {
+        Task {
+            await model.clearWake()
+            if !model.phase("setWake").isFailed { dismiss() }
         }
     }
 

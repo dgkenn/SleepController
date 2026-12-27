@@ -118,6 +118,7 @@ struct SleepCtlWidgets: WidgetBundle {
         if #available(iOS 18.0, *) {
             BedtimeControl()
             SnoozeControl()
+            AlarmOffControl()
             WakeUpControl()
             WarmerControl()
             CoolerControl()

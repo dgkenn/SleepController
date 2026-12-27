@@ -17,6 +17,7 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     static let offAction = "SLEEPCTL_ALARM_OFF"
     private let wakeID = "sleepctl.wake"
     private let snoozeID = "sleepctl.snooze"
+    private let offFailedID = "sleepctl.alarmoff.failed"
 
     private var center: UNUserNotificationCenter { .current() }
 
@@ -59,6 +60,11 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
             cancelAll()
             return
         }
+        // turned off and the bed says so: no backup ring, even if a time is still listed
+        if AlarmLine.state(status) == .offTonight, status.wakeAlert?.snoozedUntil == nil {
+            cancelAll()
+            return
+        }
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *), syncAlarmKit(status) { return }
         #endif
@@ -96,7 +102,7 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
         if #available(iOS 26.0, *) { WakeAlarm.cancel() }
         #endif
         center.removePendingNotificationRequests(withIdentifiers: [wakeID, snoozeID])
-        center.removeDeliveredNotifications(withIdentifiers: [wakeID, snoozeID])
+        center.removeDeliveredNotifications(withIdentifiers: [wakeID, snoozeID, offFailedID])
     }
 
     #if canImport(AlarmKit)
@@ -114,6 +120,8 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
         }
         guard WakeAlarm.authorized else { return false }
         center.removePendingNotificationRequests(withIdentifiers: [wakeID, snoozeID])
+        // the bed is ringing for our alarm: leave the phone's own ringing with it
+        if status.wakeAlert?.ringing == true, status.wake != nil { return true }
         if let until = status.wakeAlert?.snoozedUntil, let d = Self.parse(until), d > Date() {
             Task { await WakeAlarm.schedule(at: d, title: "Snooze is over") }
             return true
@@ -172,8 +180,19 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
             try? await APIClient.shared.wakeUp()
             cancelAll()
         case Self.offAction:
-            try? await APIClient.shared.alarmOff()
             cancelAll()
+            let started = Date()
+            AlarmSwitch.markOff(started)
+            // tried again if the network drops it (the system gives a button about 30 s)
+            do {
+                _ = try await AlarmRetry.send({ try await APIClient.shared.alarmOff() },
+                                              cancelled: { AlarmSwitch.turnedOn(since: started) },
+                                              at: [1, 3, 6, 12])
+            } catch {           // never silent: the bed may still ring (its buttons try again)
+                let c = content(AlarmLine.failed, "The bed's alarm may still be on.")
+                try? await center.add(UNNotificationRequest(identifier: offFailedID, content: c,
+                                                            trigger: nil))
+            }
         default:
             // a check-in's answer (Poor / OK / Great, Too cold / Too warm, drinks, ...)
             _ = await CheckinNotifications.shared.handle(actionIdentifier: response.actionIdentifier)

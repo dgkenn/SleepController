@@ -174,6 +174,8 @@ ios/
     HubAPI.swift              presence, room climate, breathing, experiments endpoints
     Wellness.swift            nights, disruptors, body clock, travel plan: models + endpoints
     DayModels.swift           daytime wellness models + endpoints: caffeine on board, daylight score, meal timing, alcohol & mood insights (/day/caffeine, /day/light, /day/meals, /insights/alcohol, /insights/mood)
+    AlarmLine.swift           tonight's alarm in words from /status `wake_alert.bed` (pure, tested): the state line, what can be turned off, what counts as done
+    AlarmDelivery.swift       "alarm off" delivery (pure, tested): retried at 1, 3, 6, 12, 20, 30 s, confirmed from the status, dropped once wanted again; the Watch -> phone message
     DayContext.swift          which part of the day it is (pure, tested), GET /watch/today, home-vs-away probe
     DayCoach.swift            the day's endpoints + models: nap coach (+ arm), shower window, work-room air (POST /room/climate with room), monthly report
     StressCheck.swift         daytime stress check (pure, tested): HR raised at rest, quiet hours, <= 3 prompts a day
@@ -278,6 +280,8 @@ ios/
     WatchStressCoach.swift    daytime stress prompt: HR observer (background delivery) + refresh task -> StressCheck -> notification -> daytime breathing
     WatchDayCoach.swift       day screen card: nap coach (one tap), Breathe 2 min, stress prompt on/off
     WatchNightAlarm.swift     alarm screen (Snooze / Alarm off / I'm up) and the night quick-adjust (big -/+, Digital Crown, batched)
+    WatchAlarmSheet.swift     the alarm row (dial, night screen) and its sheet: turn off tonight's, turn back on, stop the bed buzzing
+    WatchPhoneLink.swift      tells the phone an alarm was turned off / on here, so its backup alarm follows
     WatchIntents.swift        "Going to sleep" / "I'm awake" App Intents on the Watch (Siri, Smart Stack, Ultra Action button)
     WatchDayPlan.swift        the day plan's call, training line, first action and focus window (morning + day screens)
     WatchMovement.swift       day-screen glance line: steps / today's target · pace (GET /day/movement)

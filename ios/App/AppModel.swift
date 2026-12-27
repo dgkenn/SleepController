@@ -254,6 +254,7 @@ final class AppModel {
         }
         return [s.state ?? "", s.mode ?? "", "\(s.powerOn ?? true)", s.wake?.wakeTime ?? "",
                 "\(s.wakeAlert?.ringing ?? false)", s.wakeAlert?.snoozedUntil ?? "",
+                s.wakeAlert?.bed?.state ?? "", s.wakeAlert?.bed?.time ?? "",
                 r(s.headingLevel), r(s.bedNow?.nowLevel, 5), r(s.room?.f)].joined(separator: "|")
     }
 
@@ -791,6 +792,7 @@ final class AppModel {
     }
 
     func snooze(minutes: Int? = nil) async {
+        AlarmSwitch.markOn()        // the alarm is wanted again: stop retrying an "off"
         await run("snooze", confirm: { (s: BedStatus) -> Bool in s.wakeAlert?.snoozedUntil != nil }) {
             try await self.api.snooze(minutes: minutes)
         }
@@ -823,14 +825,18 @@ final class AppModel {
     }
 
     /// The alarm stops and the lights go off and stay off; the night is not ended (stay in bed).
+    /// Sent again if the network drops it, until the alarm is wanted again.
     func alarmOff() async {
+        let started = Date()
+        AlarmSwitch.markOff(started)
+        AlarmNotifications.shared.cancelAll()      // at once: the request may take a while
         await run("alarm-off", confirm: { (s: BedStatus) -> Bool in
             s.wakeAlert?.ringing != true && s.wakeAlert?.snoozedUntil == nil
         }) {
-            try await self.api.alarmOff()
+            _ = try await AlarmRetry.send({ try await self.api.alarmOff() },
+                                          cancelled: { AlarmSwitch.turnedOn(since: started) })
         }
         if !phase("alarm-off").isFailed { lightsOffAt = Date() }
-        AlarmNotifications.shared.cancelAll()
     }
 
     /// From the smart window's start (lights rising) to an hour after the alarm, while a night
@@ -867,18 +873,30 @@ final class AppModel {
         }
     }
 
+    /// The last change to tonight's alarm was turning it off (a Retry must not set one).
+    var alarmChangeWasOff = false
+
     func setWake(time: String, windowMin: Int?, vibrationPower: Int?) async {
-        await run("setWake", confirm: { (s: BedStatus) -> Bool in (s.wake?.wakeTime ?? "-").hasPrefix(time) }) {
+        AlarmSwitch.markOn()
+        alarmChangeWasOff = false
+        await run("setWake", latestWins: true,
+                  confirm: { (s: BedStatus) -> Bool in (s.wake?.wakeTime ?? "-").hasPrefix(time) }) {
             try await self.api.setWake(time: time, windowMin: windowMin,
                                        vibrationPower: vibrationPower)
         }
     }
 
+    /// Tonight's alarm off, sent again if the network drops it.
     func clearWake() async {
-        await run("setWake", confirm: { (s: BedStatus) -> Bool in s.wake?.wakeTime == nil }) {
-            try await self.api.clearWake()
+        let started = Date()
+        AlarmSwitch.markOff(started)
+        alarmChangeWasOff = true
+        AlarmNotifications.shared.cancelAll()      // at once: the request may take a while
+        await run("setWake", latestWins: true,
+                  confirm: { (s: BedStatus) -> Bool in AlarmLine.isDone(.turnOff, s) }) {
+            _ = try await AlarmRetry.send({ try await self.api.clearWake() },
+                                          cancelled: { AlarmSwitch.turnedOn(since: started) })
         }
-        AlarmNotifications.shared.cancelAll()
     }
 
     // MARK: the hero and the insight feed

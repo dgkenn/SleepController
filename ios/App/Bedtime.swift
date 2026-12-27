@@ -67,6 +67,9 @@ struct SleepCtlShortcuts: AppShortcutsProvider {
         AppShortcut(intent: GoingToSleepIntent(),
                     phrases: ["Going to sleep with \(.applicationName)", "\(.applicationName) bedtime"],
                     shortTitle: "Going to sleep", systemImageName: "bed.double.fill")
+        AppShortcut(intent: AlarmOffControlIntent(),
+                    phrases: ["Turn off the \(.applicationName) alarm", "\(.applicationName) alarm off"],
+                    shortTitle: "Turn off the alarm", systemImageName: "bell.slash.fill")
         AppShortcut(intent: ImAwakeIntent(),
                     phrases: ["I'm awake in \(.applicationName)", "\(.applicationName) good morning"],
                     shortTitle: "I'm awake", systemImageName: "sun.max.fill")
