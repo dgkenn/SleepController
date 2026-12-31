@@ -50,6 +50,12 @@ let bm = await check("Data · Biomarkers") { try await api.biomarkers() }
 if let key = bm?.markers?.first?.key {
     _ = await check("Data · Biomarker detail (\(key))") { try await api.biomarker(key: key) }
 }
+if let n = night {
+    let marked = await check("POST /nights/{date}/shared") { try await api.markSharedNight(n, true) }
+    let read = await check("GET /nights/{date}/shared") { try await api.sharedNight(n) }
+    if marked?.shared != true || read?.why != "you" { fatalError("a shared night did not stick") }
+    _ = await check("POST /nights/{date}/shared (off)") { try await api.markSharedNight(n, false) }
+}
 _ = await check("Data · Last night") { try await api.lastNightReport() }
 if let n = night {
     _ = await check("Data · A past night (\(n))") { try await api.lastNightReport(date: n) }

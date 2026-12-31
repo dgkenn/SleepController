@@ -120,7 +120,35 @@ public extension APIClient {
         try await request("POST", "/night/awake", json: ["reason": reason, "source": source])
     }
 
+    /// Did somebody else sleep in the bed that night? (`GET` / `POST /nights/{date}/shared`)
+    func sharedNight(_ date: String) async throws -> SharedNight {
+        try decode(SharedNight.self, try await request("GET", "/nights/\(date)/shared"))
+    }
+
+    func markSharedNight(_ date: String, _ shared: Bool) async throws -> SharedNight {
+        try decode(SharedNight.self,
+                   try await request("POST", "/nights/\(date)/shared", json: ["shared": shared]))
+    }
+
     func checkinStatus() async throws -> CheckinStatus {
         try decode(CheckinStatus.self, try await request("GET", "/checkin/status"))
+    }
+}
+
+/// A night with a second person in the bed: the sleep stager does not learn from it.
+public struct SharedNight: Codable, Equatable, Sendable {
+    public let shared: Bool
+    /// "you" (the switch) or "side" (the other side's own profile was on).
+    public let why: String?
+
+    public init(shared: Bool, why: String?) {
+        self.shared = shared
+        self.why = why
+    }
+
+    public var note: String {
+        if !shared { return "Turn on if two people slept in it. The app then won't learn your sleep from that night." }
+        if why == "side" { return "The other side was on that night, so the app isn't learning your sleep from it." }
+        return "The app isn't learning your sleep from that night."
     }
 }
