@@ -127,7 +127,8 @@ for rt in sorted(d, reverse=True):
   annotate uitest.log
   grep -E "Test Case .*(passed|failed)" uitest.log | sed -E 's/^.*Test Case//' | head -60
   # crashes of the app during the run (simulator crash reports on this runner): top frames only
-  python3 "$(dirname "$0")/sim_crashes.py" "$STARTED" "$KIND" || true
+  # (from ios/, where this script moved to: a path from $0 found nothing, unnoticed, 2026-12-31)
+  python3 scripts/sim_crashes.py "$STARTED" "$KIND" || echo "::warning::sim_crashes.py failed"
   exit $status
 else
   UDID=$(xcrun simctl list devices available -j | python3 -c '

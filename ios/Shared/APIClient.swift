@@ -51,6 +51,30 @@ extension APIError {
     }
 }
 
+/// The box closes a connection nobody used for a while; a press sent down it at that moment is
+/// lost ("The network connection was lost") and iOS repeats only reads by itself. Snooze failed
+/// that way with the box up and well (iPhone lane, 2026-12-31). Such a press is sent once more,
+/// at once -- only one that does the same when it arrives twice: a drink or a meal is not.
+public enum SendAgain {
+    static let safePosts: [String] = [
+        "/tonight/temp", "/tonight/temp/nudge", "/tonight/mode", "/tonight/wake", "/tonight/snooze",
+        "/tonight/alarm-off", "/tonight/wake-up", "/tonight/session/end",
+        "/control/power-on", "/control/power-off", "/wake/light", "/bed/prep", "/bed/prep/stop",
+        "/presence",
+    ]
+
+    public static func allowed(method: String, path: String, error: Error) -> Bool {
+        let e = error as NSError
+        guard e.domain == NSURLErrorDomain, e.code == NSURLErrorNetworkConnectionLost else { return false }
+        switch method {
+        case "GET", "PUT": return true
+        case "DELETE": return path == "/tonight/wake"     // not "/meal/last": it takes back one each time
+        case "POST": return safePosts.contains(path)
+        default: return false
+        }
+    }
+}
+
 /// The box's REST API (dashboard/api/app/main.py). Which address it tries first follows home /
 /// away (`order`). Auth: the dashboard login's bearer token.
 public final class APIClient: @unchecked Sendable {
@@ -148,7 +172,7 @@ public final class APIClient: @unchecked Sendable {
                 req.httpBody = try? JSONSerialization.data(withJSONObject: JSONSafe.clean(json))
             }
             do {
-                let (data, resp) = try await session.data(for: req)
+                let (data, resp) = try await answer(req, method: method, path: path)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 store.lastGoodURL = base.absoluteString
                 if code == 401 { throw APIError.unauthorized }
@@ -171,6 +195,16 @@ public final class APIClient: @unchecked Sendable {
             remoteBlank: store.remoteURL.trimmingCharacters(in: .whitespaces).isEmpty,
             triedLocal: triedLocal, triedRemote: triedRemote)
         throw APIError.unreachable(why)
+    }
+
+    /// The answer, asked for a second time when the connection was already closed.
+    private func answer(_ req: URLRequest, method: String, path: String) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(for: req)
+        } catch {
+            guard SendAgain.allowed(method: method, path: path, error: error) else { throw error }
+            return try await session.data(for: req)
+        }
     }
 
     /// How long a read may take before the app gives up on it, when that is longer than the

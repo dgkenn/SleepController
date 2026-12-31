@@ -44,6 +44,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         CrashReporter.shared.start()        // last run's crash, if any, with its cause
         PerfProbe.start()                   // UI tests only (debug + a simulated box)
         AlarmNotifications.shared.configure()
+        #if DEBUG
+        Task { await AlarmNotifications.shared.testNotification() }
+        #endif
         AlarmOffHook.cancelPhoneAlarm = { AlarmNotifications.shared.cancelAll() }
         BackgroundRefresh.register()
         WatchBridge.shared.activate()

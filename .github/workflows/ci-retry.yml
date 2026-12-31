@@ -58,9 +58,11 @@ jobs:
           # "Newer" = a later run of the same workflow on the branch (a commit that touches no
           # ios/ file starts no run, so the branch head alone says nothing).
           superseded() {
-            [ "$EVENT" = "push" ] && [ -n "$BRANCH" ] || return 1
+            # Runs started by hand count too: a retry of the old one cancelled a new manual run
+            # that was waiting for its Macs (2026-12-31).
+            [ -n "$BRANCH" ] || return 1
             newest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
-                       -f branch="$BRANCH" -f event=push -f per_page=1 --jq '.workflow_runs[0].id' 2>/dev/null || echo "")
+                       -f branch="$BRANCH" -f per_page=1 --jq '.workflow_runs[0].id' 2>/dev/null || echo "")
             [ -n "$newest" ] && [ "$newest" != "$RUN_ID" ] && echo "superseded by run $newest"
           }
           if superseded; then exit 0; fi

@@ -10,12 +10,32 @@ Commits: `git show <sha>`.
 |---|---|---|
 | `biomarkers.last_error` = "store: OperationalError" in the health report | Almost certainly "database is locked" for longer than the 5 s wait. The run stops cleanly and resumes; since 2026-12-31 the run also starts again once, 5 s later. If it still shows after a day, look for the writer holding the lock. | `sleepctl/biomarkers/engine.py`; `tests/test_biomarker_engine.py` |
 | Watch stream silent for about 8 days, until 12-31 | `wearable.hr_stage.age_s` about 700,000; night 2026-12-30 has a heart rate on 7% of in-night ticks. Verify on the next night that heart rate is back. | triage "Watch stream" / "heart-rate coverage"; `ios/Shared/AutoOpen.swift`, `ios/Watch/HeartStreamer.swift` |
-| iPhone app crashes, signal 6, builds 680, 690, 800 (12-21, 12-24, 12-30) | Same frame offsets each time (an uncaught ObjC/C++ exception reaching abort, from UIKit/Foundation). Not symbolicated. | `app_crashes.recent` in the health report; `dashboard/api/app/app_crashes.py` |
 | DREAMT training blocked: PhysioNet answers 403 | Credentialing and the data use agreement must both be approved. Owner's step, not a code bug. | `dreamt` block; `docs/DREAMT_TRAINING.md` |
 | Live sleep stages not trusted to steer (0 of 7 nights at kappa 0.4) | Expected behaviour of the trust gate until the stager improves. | `controller.staging_trust`; `docs/LIVE_STAGING_EVAL.md` |
 | Armed pre-emption never engaged on 2026-12-30 (967 ticks); one 15.3 h session on 12-26 | Health checks `preemption_ran`, `preemption_dead_zone`, `session_span` warn. Cause not established. | `sleepctl/controller/wake_risk.py`, `sleepctl/controller/bed_exit.py` |
 
 ## Fixed
+
+### 2026-12-31 · A press "didn't reach the bed" with the box up (snooze, power, preheat)
+- Cause: the box closed idle connections after 5 s, the app's poll interval; a press on a closed one was lost.
+- Fix: `--timeout-keep-alive 75` (watchdog, dashboard script); the app sends such a press once more (`SendAgain`).
+  Guard: `APIClientPatienceTests`, `test_claude_tools.py::test_the_box_keeps_connections_open_longer_than_the_app_polls`.
+- Recognise: "The network connection was lost" in the app, no matching request in `api.log`.
+
+### 2026-12-31 · "Wind down" started the night
+- Cause: the Bed tab's top card changed its button ("Wind down" to "Going to sleep") as the tap landed.
+- Fix: `HeroTap` in `ios/Shared/BedLogic.swift`: a button that acts at once takes no tap for its first 1.2 s.
+  Guard: `BedLogicTests.testAButtonThatJustChangedDoesNotStartTheNight`.
+- Recognise: a session that starts early in the evening and ends within minutes.
+
+### 2026-12-31 · "Last night" missing from the Bed tab
+- Cause: the row needed a sleep total; a night with too few readings has none (12-30 and 12-31).
+- Fix: the row stays and says "no total" (`BedMore.rows`). Guard: `BedLogicTests.testANightWithoutATotalKeepsItsRow`.
+
+### 2026-12-31 · iPhone app stopped by iOS after a notification was answered (builds 680, 690, 800)
+- Cause (from the frames, not symbolicated): UIKit's "Call must be made on main thread"; the `async` notification delegate finished on a background thread.
+- Fix: completion-handler forms, finished on the main thread (iPhone and Watch). Guard: `tests/test_ios_callbacks.py`; UI test `testAnsweringANotificationKeepsTheAppRunning`.
+- Recognise: `app_crashes.recent` with signal 6 and UIKitCore > Foundation > libobjc frames. If a build after 820 shows it again, the cause is another one.
 
 ### 2026-12-31 · A real workout cut short, or gone
 - Cause: a workout left running overnight ended at the LAST minute the heart rate was up, which was in the next morning's workout, so the two merged.

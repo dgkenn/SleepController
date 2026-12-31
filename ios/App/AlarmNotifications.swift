@@ -38,6 +38,21 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
         center.setNotificationCategories(all)
     }
 
+    #if DEBUG
+    /// UI tests only (a simulated box): a real "How did you sleep?" in a few seconds, so its tap
+    /// and its buttons can be pressed.
+    func testNotification() async {
+        guard Store.testBox != nil,
+              let s = ProcessInfo.processInfo.environment["SLEEPCTL_UITEST_NOTIFY"],
+              let wait = Double(s), await requestPermission() else { return }
+        let c = content(CheckinQuestion.rested.title, CheckinQuestion.rested.body)
+        c.categoryIdentifier = CheckinQuestion.rested.category
+        let t = UNTimeIntervalNotificationTrigger(timeInterval: max(1, wait), repeats: false)
+        try? await center.add(UNNotificationRequest(identifier: "sleepctl.uitest", content: c,
+                                                    trigger: t))
+    }
+    #endif
+
     func requestPermission() async -> Bool {
         (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
@@ -163,16 +178,30 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
     }
 
     // MARK: delegate
+    //
+    // The completion-handler forms, answered on the main thread. With the `async` forms Swift
+    // answers from a background thread, and UIKit then stops the app ("Call must be made on main
+    // thread", signal 6: builds 680, 690 and 800, each time a notification was answered).
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                willPresent notification: UNNotification) async
-        -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler:
+                                    @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .list])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                didReceive response: UNNotificationResponse) async {
-        switch response.actionIdentifier {
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let action = response.actionIdentifier
+        Task { @MainActor in
+            await self.answered(action)
+            completionHandler()
+        }
+    }
+
+    private func answered(_ action: String) async {
+        switch action {
         case Self.snoozeAction:
             let mins = Store.shared.lastStatus?.wakeAlert?.snoozeMin ?? 9
             try? await APIClient.shared.snooze(minutes: mins)
@@ -195,9 +224,9 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
                                                             trigger: nil))
             }
         default:
-            if await HeadingHomeOffer.handle(response.actionIdentifier) { return }
+            if await HeadingHomeOffer.handle(action) { return }
             // a check-in's answer (Poor / OK / Great, Too cold / Too warm, drinks, ...)
-            _ = await CheckinNotifications.shared.handle(actionIdentifier: response.actionIdentifier)
+            _ = await CheckinNotifications.shared.handle(actionIdentifier: action)
         }
     }
 }

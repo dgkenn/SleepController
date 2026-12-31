@@ -531,4 +531,30 @@ final class BedLogicTests: XCTestCase {
         XCTAssertNil(BedMore.lastNight([]))
         XCTAssertNil(BedMore.lastNightHours([]))
     }
+
+    /// The hero's button changed under the finger: "Wind down" became "Going to sleep".
+    func testAButtonThatJustChangedDoesNotStartTheNight() {
+        XCTAssertFalse(HeroTap.accepts(.goingToSleep, shownFor: 0))
+        XCTAssertFalse(HeroTap.accepts(.goingToSleep, shownFor: 0.8))
+        XCTAssertFalse(HeroTap.accepts(.startExperiment("x"), shownFor: 0.8))
+        XCTAssertTrue(HeroTap.accepts(.goingToSleep, shownFor: HeroTap.settleS))
+        XCTAssertTrue(HeroTap.accepts(.goingToSleep, shownFor: Date().timeIntervalSince(.distantPast)))
+        XCTAssertTrue(HeroTap.accepts(.goingToSleep, shownFor: -5), "the clock was set back")
+        XCTAssertTrue(HeroTap.accepts(.screen(.windDown), shownFor: 0))
+    }
+
+    /// A night with too few readings has no total: its row stays, so its report can be opened
+    /// (two real nights had none, 2026-12-31), and an older night's hours are never shown for it.
+    func testANightWithoutATotalKeepsItsRow() throws {
+        let nights = try JSON.decoder.decode([NightBrief].self, from: Data("""
+        [{"date": "2026-12-30", "total_sleep_min": 450}, {"date": "2026-12-31", "total_sleep_min": null}]
+        """.utf8))
+        XCTAssertEqual(BedMore.lastNight(nights)?.date, "2026-12-31")
+        XCTAssertNil(BedMore.lastNightHours(nights))
+        let rows = BedMore.rows(phase: .morning, sessionRunning: false, checkinDue: false, lastNightH: nil,
+                                hasLastNight: true, planLabel: nil, setupDone: 0, setupTotal: 0,
+                                setupHidden: false)
+        XCTAssertEqual(rows.first?.id, "home.lastNight")
+        XCTAssertEqual(rows.first?.value, "no total")
+    }
 }

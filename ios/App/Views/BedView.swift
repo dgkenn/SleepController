@@ -186,10 +186,13 @@ struct HeroCard: View {
     let phase: DayPhase
     let now: Date
     let go: (InsightRoute) -> Void
+    /// When the buttons last changed (HeroTap).
+    @State private var changedAt: Date = .distantPast
 
     var body: some View {
         let _ = PerfProbe.render("HeroCard")
         let c: HeroContent = content
+        let ids: [String] = c.actions.map { (a: HeroAction) -> String in a.id }
         let waiting: Bool = model.heroPending && !c.alert
         let sleep: SendPhase = model.phase("bedtime")
         let detail: String = sleep == .idle ? c.detail : sleepLine(sleep)
@@ -205,13 +208,19 @@ struct HeroCard: View {
                 .lineLimit(2, reservesSpace: true)
             HStack(spacing: 10) {
                 ForEach(Array(c.actions.enumerated()), id: \.element.id) { item in
-                    HeroButton(action: item.element, primary: item.offset == 0, go: go)
+                    HeroButton(action: item.element, primary: item.offset == 0, go: tapped)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 46)
         }
         .redacted(reason: waiting ? .placeholder : [])
         .disabled(waiting)
+        .onChange(of: ids) { changedAt = Date() }
+    }
+
+    private func tapped(_ r: InsightRoute) {
+        guard HeroTap.accepts(r, shownFor: Date().timeIntervalSince(changedAt)) else { return }
+        go(r)
     }
 
     private var content: HeroContent {
@@ -405,6 +414,7 @@ struct MoreList: View {
         return BedMore.rows(phase: phase, sessionRunning: model.status?.isSessionRunning ?? false,
                             checkinDue: model.checkinDue,
                             lastNightH: BedMore.lastNightHours(model.recentNights),
+                            hasLastNight: BedMore.lastNight(model.recentNights) != nil,
                             planLabel: model.today?.dayPlan?.label, setupDone: done,
                             setupTotal: items.count, setupHidden: setupHidden,
                             bedReport: model.bedReport)

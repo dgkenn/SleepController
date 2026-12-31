@@ -68,10 +68,11 @@ class CrawlTestCase: XCTestCase {
 
     // MARK: launching
 
-    func launch(localHour: Double? = nil, boxURL: String? = nil) {
+    func launch(localHour: Double? = nil, boxURL: String? = nil, extra: [String: String] = [:]) {
         if app.state != .notRunning { app.terminate() }
         var env = ["SLEEPCTL_UITEST_BOX": boxURL ?? box.base]
         if let h = localHour { env["TZ"] = Self.zone(localHour: h) }
+        for (k, v) in extra { env[k] = v }
         app.launchEnvironment = env
         app.launch()
         _ = app.wait(for: .runningForeground, timeout: 20)
@@ -488,7 +489,9 @@ class CrawlTestCase: XCTestCase {
         for _ in 0..<6 {
             Thread.sleep(forTimeInterval: 0.25)
             guard let now = found().first(where: { $0.key == f.key && $0.type == f.type }) else { return last }
-            if abs(now.frame.midY - last.frame.midY) < 2 && abs(now.frame.midX - last.frame.midX) < 2 {
+            // under half a point: a list still gliding takes the tap as "stop" (a notification
+            // switch pressed right after a scroll sent nothing, 2026-12-31)
+            if abs(now.frame.midY - last.frame.midY) < 0.5 && abs(now.frame.midX - last.frame.midX) < 0.5 {
                 return now
             }
             last = now
@@ -504,6 +507,8 @@ class CrawlTestCase: XCTestCase {
     func press(_ seen: Found, screen: String) -> Bool {
         let f = settled(seen)
         let intent = Catalog.intent(f.key, in: table)
+        // what a menu adds to the screen is told from what was there
+        let before: Set<String> = intent?.menu == true ? Set(found().map(\.key)) : []
         let req0 = box.requestMark, cmd0 = box.commandMark
         if intent?.opens != nil {
             // The Bed tab's main button changes as the morning's reads arrive (check-in, then
@@ -546,10 +551,20 @@ class CrawlTestCase: XCTestCase {
         #endif
         if intent?.menu == true {
             // a picker's menu: choose the last option
-            Thread.sleep(forTimeInterval: 0.8)
-            let before = Set([f.key])
-            let options = found().filter { !before.contains($0.key) && $0.frame.minY > 0 }
-            if let pick = options.last(where: { $0.type == .button }) {
+            // (a menu that did not open left the bed's "Right" side as the last button: it was
+            // pressed as the choice, 2026-12-31)
+            var options: [Found] = []
+            for attempt in 0..<2 {
+                if attempt > 0 { _ = tapNow(settled(f)) }
+                _ = waitUntil(2.5) {
+                    options = found().filter {
+                        !before.contains($0.key) && $0.key != f.key && $0.type == .button && $0.frame.minY > 0
+                    }
+                    return !options.isEmpty
+                }
+                if !options.isEmpty { break }
+            }
+            if let pick = options.last {
                 tap(pick)
                 return verify(screen, f.key, intent, since: req0, cmdSince: cmd0, extra: "chose \(pick.label)")
             }
@@ -656,6 +671,8 @@ class CrawlTestCase: XCTestCase {
         let started = Date()
         let deadline = started.addingTimeInterval(budget)
         open()
+        // what is on screen first is replaced as the box answers: press what stays
+        waitQuiet()
         if !waitUntil(20, here) {
             clearSystemAlerts()
             if waitUntil(5, here) {

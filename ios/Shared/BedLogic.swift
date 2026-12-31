@@ -161,6 +161,21 @@ public enum InsightRouter {
 
 // MARK: - the hero card
 
+/// The hero's buttons change place as the box's "now" arrives. A finger on its way to "Wind
+/// down" landed on "Going to sleep" and started the night (iPhone lane, 2026-12-31): a button
+/// that acts at once takes a tap only after it has been there for a moment. One that opens a
+/// screen always does.
+public enum HeroTap {
+    public static let settleS: TimeInterval = 1.2
+
+    public static func accepts(_ route: InsightRoute, shownFor: TimeInterval) -> Bool {
+        switch route {
+        case .goingToSleep, .startExperiment: return shownFor >= settleS || shownFor < 0
+        default: return true
+        }
+    }
+}
+
 public struct HeroAction: Equatable, Sendable, Identifiable {
     /// The button's accessibility identifier.
     public var id: String
@@ -686,16 +701,17 @@ public enum BedMore {
         return best
     }
 
-    /// Its hours of sleep.
+    /// Its hours of sleep; nil when the box could not measure them (too few readings).
     public static func lastNightHours(_ nights: [NightBrief]) -> Double? {
-        guard let m = lastNight(nights)?.totalSleepMin, m.isFinite else { return nil }
+        guard let m = lastNight(nights)?.totalSleepMin, m.isFinite, m > 0 else { return nil }
         return m / 60
     }
 
     /// Everything that used to be a card on Home, as rows opening a screen each. What matters
     /// at this time of day comes first; rows with nothing behind them are left out.
     public static func rows(phase: DayPhase, sessionRunning: Bool, checkinDue: Bool,
-                            lastNightH: Double?, planLabel: String?, setupDone: Int,
+                            lastNightH: Double?, hasLastNight: Bool = false,
+                            planLabel: String?, setupDone: Int,
                             setupTotal: Int, setupHidden: Bool,
                             bedReport: BedReport? = nil) -> [MoreRow] {
         var out: [MoreRow] = []
@@ -717,6 +733,10 @@ public enum BedMore {
         if let h = lastNightH, h.isFinite {
             lastNight = MoreRow(id: "home.lastNight", screen: .lastNight, title: "Last night",
                                 value: String(format: "%.1f h", h), icon: "bed.double.fill")
+        } else if hasLastNight {
+            // too few readings for a total: its report still says what was seen, and why
+            lastNight = MoreRow(id: "home.lastNight", screen: .lastNight, title: "Last night",
+                                value: "no total", icon: "bed.double.fill")
         }
         // did the bed do what was asked: next to "Last night", once the box has the report
         var bed: MoreRow?

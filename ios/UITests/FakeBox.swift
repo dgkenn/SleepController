@@ -30,8 +30,20 @@ final class FakeBox {
 
     // MARK: plumbing
 
+    /// The test's own look at the box's records is asked again when a busy runner lets it time
+    /// out: "no request arrived" was the lookup's failure, not the app's (Watch lane, 2026-12-31).
     @discardableResult
     func send(_ method: String, _ path: String, _ body: Any? = nil, timeout: TimeInterval = 10) -> Any? {
+        // a scenario that was not set left the alarm ringing into the next test
+        let again: Bool = method == "GET" || path == "/__test__/scenario"
+        let tries: Int = again && path.hasPrefix("/__test__/") && timeout >= 10 ? 4 : 1
+        for _ in 0..<tries {
+            if let v = sendOnce(method, path, body, timeout: timeout) { return v }
+        }
+        return nil
+    }
+
+    private func sendOnce(_ method: String, _ path: String, _ body: Any?, timeout: TimeInterval) -> Any? {
         guard let url = URL(string: base + path) else { return nil }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method

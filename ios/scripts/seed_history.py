@@ -55,7 +55,7 @@ def _controller_night(conn, nd: str, seed: int) -> None:
                                    json.dumps({"at": at, "cause": "too_cold", "bed_f": 78.0})))
     conn.execute("INSERT INTO interventions (ts, night_date, controller_state, action, "
                  "magnitude_f, reason, held, reverted) VALUES (?,?,?,?,?,?,?,?)",
-                 ((t0 + timedelta(minutes=183)).isoformat(), nd, "wake_recovery", "warm",
+                 ((t0 + timedelta(minutes=183)).isoformat(), nd, "wake_recovery", "warmer",
                   1.0, "cold wake", 0, 0))
     segs, cur = [], t0
     for m, st in ((12, "awake"), (168, "core"), (3, "awake"), (117, "deep"), (5, "awake"),

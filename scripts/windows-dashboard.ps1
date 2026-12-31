@@ -34,7 +34,7 @@ Write-Host "==> Preparing database + login user..." -ForegroundColor Cyan
 # --- API on :8000 ---
 Write-Host "==> Starting API (:8000)..." -ForegroundColor Cyan
 Start-Process -FilePath $py -WindowStyle Hidden `
-    -ArgumentList @("-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--app-dir","dashboard\api") `
+    -ArgumentList @("-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--timeout-keep-alive","75","--app-dir","dashboard\api") `
     -RedirectStandardOutput "$run\api.log" -RedirectStandardError "$run\api.err"
 Start-Sleep -Seconds 3
 

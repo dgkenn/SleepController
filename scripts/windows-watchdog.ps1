@@ -684,7 +684,7 @@ if (-not (Test-Path (Join-Path $Root "dashboard\web\.next"))) {
 # --- service starters (each returns a Process via -PassThru) ---
 function Start-Api {
     Start-Process -FilePath $py -WindowStyle Hidden -PassThru `
-        -ArgumentList @("-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--app-dir","dashboard\api") `
+        -ArgumentList @("-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--timeout-keep-alive","75","--app-dir","dashboard\api") `
         -RedirectStandardOutput "$run\api.log" -RedirectStandardError "$run\api.err"
 }
 function Start-Daemon {
