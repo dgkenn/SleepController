@@ -178,6 +178,16 @@ public enum DayContext {
     }
 }
 
+/// Is it the bed's computer that answered at the home address? On another Wi-Fi the same
+/// address can be a router, whose page or error once counted as being home.
+public enum HomeAnswer {
+    public static func isBox(status: Int?, body: Data) -> Bool {
+        guard status == 200,
+              let d = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return false }
+        return d["ok"] as? Bool == true && d["ts"] is String
+    }
+}
+
 public extension APIClient {
     func watchToday() async throws -> WatchToday {
         try decode(WatchToday.self, try await request("GET", "/watch/today"))
@@ -197,8 +207,8 @@ public extension APIClient {
         cfg.waitsForConnectivity = false
         #endif
         do {
-            let (_, resp) = try await URLSession(configuration: cfg).data(for: req)
-            return (resp as? HTTPURLResponse) != nil ? .home : .away
+            let (body, resp) = try await URLSession(configuration: cfg).data(for: req)
+            return HomeAnswer.isBox(status: (resp as? HTTPURLResponse)?.statusCode, body: body) ? .home : .away
         } catch {
             return .away
         }

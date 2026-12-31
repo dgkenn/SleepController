@@ -195,7 +195,7 @@ async def _json_of(resp):
 def build_app(dirpath: str):
     _env(dirpath)
     from fastapi import Request
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import HTMLResponse, JSONResponse
     from app import bridge
     from app.db import get_repo, init_schema
     from app.main import app
@@ -292,8 +292,10 @@ def build_app(dirpath: str):
         path = request.url.path
         if request.method == "GET" and path == "/":
             # the web dashboard lives on the real box's :3000; here, a stand-in page
-            from fastapi.responses import HTMLResponse
             resp = HTMLResponse("<html><body><h1>Dashboard</h1><p>simulated box</p></body></html>")
+        elif path == "/health" and force["away"]:
+            # away, something else answers at the home address (the apps ask it to tell home)
+            resp = HTMLResponse("<html><body>Router</body></html>")
         elif request.method == "GET" and path == "/checkin/status" and force["checkin"]:
             resp = JSONResponse({"due": True, "date": datetime.now().date().isoformat()})
         elif request.method == "GET" and path == "/alerts/active" and force["alert"]:
@@ -374,6 +376,7 @@ def build_app(dirpath: str):
                         data["bed_prep"] = prep_state()
                     if force["away"]:
                         data["away"] = True
+                        data["owner_home"] = False
                     resp = JSONResponse(data)
         if path == "/checkin" and request.method == "POST" and 200 <= resp.status_code < 300:
             force["checkin"] = False
