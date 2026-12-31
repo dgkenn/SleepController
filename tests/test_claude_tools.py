@@ -406,3 +406,18 @@ def test_deploy_dry_run_then_real(box):
     # it remembers where it left the branch
     again = box.deploy("--dry-run", "--fix", "again")
     assert "we left it at" not in again.stderr
+
+
+def test_the_box_keeps_connections_open_longer_than_the_app_polls():
+    """uvicorn closes an idle connection after 5 s, the app's own poll interval: a press sent at
+    that moment was lost (snooze, iPhone lane, 2026-12-31)."""
+    import pathlib
+    import re
+    scripts = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+    for name in ("windows-dashboard.ps1", "windows-watchdog.ps1"):
+        text = (scripts / name).read_text(encoding="utf-8-sig")
+        starts = re.findall(r'"uvicorn","app\.main:app"[^)]*', text)
+        assert starts, name
+        for line in starts:
+            m = re.search(r'"--timeout-keep-alive","(\d+)"', line)
+            assert m and int(m.group(1)) >= 60, name

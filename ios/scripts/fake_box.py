@@ -584,7 +584,8 @@ def build_app(dirpath: str):
 def run_api(dirpath: str, port: int) -> None:
     import uvicorn
     app = build_app(dirpath)
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    # as on the box (scripts/windows-watchdog.ps1); uvicorn's own 5 s is the app's poll interval
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning", timeout_keep_alive=75)
 
 
 # --------------------------------------------------------------------------- up / selftest

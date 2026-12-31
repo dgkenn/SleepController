@@ -16,6 +16,12 @@ Commits: `git show <sha>`.
 
 ## Fixed
 
+### 2026-12-31 · A press "didn't reach the bed" with the box up (snooze, power, preheat)
+- Cause: the box closed idle connections after 5 s, the app's poll interval; a press on a closed one was lost.
+- Fix: `--timeout-keep-alive 75` (watchdog, dashboard script); the app sends such a press once more (`SendAgain`).
+  Guard: `APIClientPatienceTests`, `test_claude_tools.py::test_the_box_keeps_connections_open_longer_than_the_app_polls`.
+- Recognise: "The network connection was lost" in the app, no matching request in `api.log`.
+
 ### 2026-12-31 · "Wind down" started the night
 - Cause: the Bed tab's top card changed its button ("Wind down" to "Going to sleep") as the tap landed.
 - Fix: `HeroTap` in `ios/Shared/BedLogic.swift`: a button that acts at once takes no tap for its first 1.2 s.
