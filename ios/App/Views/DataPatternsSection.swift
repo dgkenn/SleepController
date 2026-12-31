@@ -480,6 +480,7 @@ struct DriverDotsView: View {
         .nightBackground()
         .accessibilityIdentifier("screen.driverDots")
         .navigationTitle(factor)
+        .countsOpen("drivers.detail")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

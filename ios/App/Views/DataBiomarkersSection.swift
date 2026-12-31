@@ -249,6 +249,7 @@ struct MetricDetailView: View {
         .nightBackground()
         .accessibilityIdentifier("screen.metricDetail")
         .navigationTitle(title)
+        .countsOpen("metric.detail")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             if fetchSeries { await DataCenterStore.shared.loadSeries(key: key, force: true) }

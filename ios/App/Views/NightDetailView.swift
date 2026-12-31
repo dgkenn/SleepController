@@ -34,6 +34,7 @@ struct NightDetailView: View {
         .nightBackground()
         .accessibilityIdentifier("screen.nightDetail")
         .navigationTitle(title)
+        .countsOpen("night.detail")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await DataCenterStore.shared.loadNight(date: date, force: true) }
         .task {

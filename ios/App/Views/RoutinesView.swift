@@ -39,6 +39,7 @@ struct RoutinesView: View {
         }
         .nightBackground()
         .navigationTitle("Routines")
+        .countsOpen("routines")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editing) { (r: Routine) in
             RoutineEditor(routine: r) { (done: Routine) in apply(done) }

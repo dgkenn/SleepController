@@ -116,6 +116,7 @@ struct YourDayView: View {
     var body: some View {
         Form { BriefSection() }
             .nightBackground().navigationTitle("Your day")
+        .countsOpen("today.day")
     }
 }
 
@@ -127,6 +128,7 @@ struct IntakeAndLightView: View {
                 .listRowBackground(Color.clear)
         }
         .nightBackground().navigationTitle("Coffee, light and meals")
+        .countsOpen("today.intake")
     }
 }
 
@@ -137,6 +139,7 @@ struct MoveAndTrainView: View {
             MovementTargetSection()
         }
         .nightBackground().navigationTitle("Movement and training")
+        .countsOpen("movement")
     }
 }
 
@@ -144,6 +147,7 @@ struct NapAndShowerView: View {
     var body: some View {
         Form { DayCoachSections() }
             .nightBackground().navigationTitle("Nap, shower and air")
+        .countsOpen("today.rest")
     }
 }
 
@@ -173,6 +177,7 @@ struct BodyClockView: View {
             }
         }
         .nightBackground().navigationTitle("Body clock")
+        .countsOpen("bodyclock")
         .task { clock = try? await APIClient.shared.bodyClock() }
     }
 }

@@ -103,6 +103,7 @@ struct NightHomeView: View {
         .background(Color.black.ignoresSafeArea())
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .countsOpen("night.home")
         .confirmationDialog("End the night?", isPresented: $confirmAwake) {
             Button("I'm awake") { Task { await model.wakeUp() } }
             Button("Cancel", role: .cancel) {}
@@ -196,6 +197,7 @@ struct CantSleepView: View {
         .background(Color.black.ignoresSafeArea())
         .accessibilityIdentifier("screen.cantSleep")
         .navigationTitle("Can't sleep")
+        .countsOpen("cantsleep")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar(.visible, for: .navigationBar)
@@ -276,6 +278,7 @@ struct BreatheView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.breathe")
         .navigationTitle("Breathe")
+        .countsOpen("breathe")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar(night ? .hidden : .automatic, for: .tabBar)

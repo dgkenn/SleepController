@@ -50,6 +50,7 @@ struct DataCenterView: View {
             .sheet(isPresented: $showDashboard) { DashboardView() }
             .refreshable { await DataCenterStore.shared.refresh(current) }
         }
+        .countsOpen("tab.data")
     }
 }
 
@@ -115,26 +116,32 @@ struct DataSectionContent: View {
             DataSummarySection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.summary")
+                .countsOpen("data.summary")
         case .lastNight:
             DataLastNightSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.lastNight")
+                .countsOpen("data.lastnight")
         case .rhythms:
             DataRhythmsSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.rhythms")
+                .countsOpen("data.rhythms")
         case .trends:
             DataTrendsSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.trends")
+                .countsOpen("data.trends")
         case .biomarkers:
             DataBiomarkersSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.biomarkers")
+                .countsOpen("data.biomarkers")
         case .drivers:
             DataDriversSection()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("data.section.drivers")
+                .countsOpen("data.drivers")
         }
     }
 }

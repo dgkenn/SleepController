@@ -287,6 +287,32 @@ def build_app(dirpath: str):
             return JSONResponse({"ok": True, "id": parts[2]})
         return None
 
+    # "Your week" and "Tonight's check" (GET /scorecard, GET /evening-check): answered here ONLY
+    # while the API itself has no such route (404), in the shape of the contract.
+    def week_standin(method: str, path: str):
+        if method != "GET":
+            return None
+        today = datetime.now().date()
+        if path == "/scorecard":
+            return JSONResponse({
+                "available": True, "headline": "Fewer hand changes than usual.",
+                "week": {"from": (today - timedelta(days=6)).isoformat(),
+                         "to": today.isoformat(), "nights": 6},
+                "items": [{"key": "bed_obeyed", "label": "Bed did what you asked", "value": 92.0,
+                           "unit": "%", "text": "11 of 12 changes", "before": 85.0,
+                           "change": "better", "nights": 6},
+                          {"key": "rested", "label": "How rested", "value": None, "unit": "/10",
+                           "text": "", "before": None, "change": "new", "nights": 0}],
+                "weeks": [{"from": (today - timedelta(days=7 * k)).isoformat(),
+                           "values": {"bed_obeyed": 80.0 + k}} for k in range(8, 0, -1)],
+                "freeze": None,
+                "changes": [{"date": today.isoformat(), "text": "Bed software updated"}]})
+        if path == "/evening-check":
+            return JSONResponse({"checked_at": None, "ok": None, "next": "21:00", "items": [
+                {"key": "watch", "title": "Watch", "state": "unknown",
+                 "detail": "Not checked yet.", "fix": None}]})
+        return None
+
     @app.middleware("http")
     async def record(request: Request, call_next):
         body = await request.body()
@@ -307,6 +333,10 @@ def build_app(dirpath: str):
             resp = await call_next(request)
             if resp.status_code == 404 and path.startswith("/insights/"):
                 stand = insight_standin(request.method, path, body)
+                if stand is not None:
+                    resp = stand
+            if resp.status_code == 404 and path in ("/scorecard", "/evening-check"):
+                stand = week_standin(request.method, path)
                 if stand is not None:
                     resp = stand
             if resp.status_code == 404 and path.startswith("/bed/prep"):

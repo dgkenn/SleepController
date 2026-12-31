@@ -60,6 +60,7 @@ struct HealthView: View {
         .task { needsAllow = await HealthSync.shared.needsAuthorization() }
         .nightBackground()
         .navigationTitle("Health")
+        .countsOpen("health")
     }
 
     /// One sentence first: is it working?

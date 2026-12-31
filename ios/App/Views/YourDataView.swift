@@ -66,6 +66,7 @@ struct YourDataView: View {
         }
         .nightBackground()
         .navigationTitle("Your data")
+        .countsOpen("settings.yourdata")
         .task { await model.refresh(force: true) }
         .refreshable { await model.refresh(force: true) }
     }
@@ -264,6 +265,7 @@ struct EightSleepScreen: View {
         Form { EightSleepSection() }
             .nightBackground()
             .navigationTitle("Eight Sleep")
+            .countsOpen("settings.eightsleep")
     }
 }
 
@@ -278,5 +280,6 @@ struct HomeAndRoomsView: View {
         }
         .nightBackground()
         .navigationTitle("Home and rooms")
+        .countsOpen("settings.rooms")
     }
 }
