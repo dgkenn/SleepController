@@ -862,8 +862,12 @@ def _earned_gate(assembled: Sequence[dict], src: str, was_echo: bool = False) ->
 
 def consensus_epochs(conn, night_date: str) -> List[Tuple[float, float, str]]:
     """``(epoch_unix, epoch_s, stage)`` -- the calibration's reference loader (``epochs_fn``).
-    Pod-only fallback labels are not training truth and are left out."""
+    Pod-only fallback labels are not training truth and are left out, and so is a night with a
+    second person in the bed."""
     try:
+        from sleepctl.learning.shared_nights import nights as shared_nights
+        if night_date in shared_nights(conn):
+            return []
         rows = conn.execute("SELECT epoch_unix, epoch_s, stage FROM consensus_hypnogram "
                             "WHERE night_date = ? AND COALESCE(fallback, 0) = 0 "
                             "ORDER BY epoch_unix", (night_date,)).fetchall()
@@ -881,7 +885,9 @@ def consensus_nights(conn) -> List[str]:
             (MIN_REF_EPOCHS,)).fetchall()
     except Exception:
         return []
-    return [r[0] for r in rows]
+    from sleepctl.learning.shared_nights import nights as shared_nights
+    shared = shared_nights(conn)
+    return [r[0] for r in rows if r[0] not in shared]
 
 
 def _save_report(conn, report: dict) -> None:
@@ -941,6 +947,13 @@ def run(repo, **kw) -> dict:
         out["motion_wake"] = tune_motion_wake(repo.conn)
     except Exception as exc:
         out["motion_wake"] = {"error": repr(exc)[:200]}
+    # What each app is good at, scored on known awakenings (learning.rater_strengths). Before the
+    # personal stager, whose labels take the winner's awake.
+    try:
+        from sleepctl.learning.rater_strengths import run as score_raters
+        out["rater_strengths"] = score_raters(repo.conn)
+    except Exception as exc:
+        out["rater_strengths"] = {"error": repr(exc)[:200]}
     # The personal stager: refit on the logged epochs against this consensus, gated on held-out
     # nights (ml.personal_stager). Shadow until it beats the live chain.
     try:
@@ -1017,6 +1030,11 @@ def snapshot(conn) -> dict:
     try:
         from sleepctl.learning.ov_calibration import snapshot as ov_snapshot
         out["live_stager_tuning"] = ov_snapshot(conn)
+    except Exception:
+        pass
+    try:
+        from sleepctl.learning.rater_strengths import snapshot as strengths
+        out["rater_strengths"] = strengths(conn)
     except Exception:
         pass
     try:

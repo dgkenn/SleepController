@@ -189,6 +189,7 @@ def build(conn, labels: Optional[Dict[float, str]] = None,
     n_ref = 0
     # head to head: {source: {night: ([(truth, pod)], [(truth, source)])}}
     h2h: Dict[str, Dict[str, Tuple[list, list]]] = {}
+    led_by_night: Dict[str, Tuple[list, list]] = {}
 
     def add(store, store_n, key, truth, pred, night):
         if pred in CLASSES:
@@ -211,6 +212,10 @@ def build(conn, labels: Optional[Dict[float, str]] = None,
         for name, lab in (r.get("sources") or {}).items():
             add(per, per_nights, str(name), truth, lab, night)
         add(per, per_nights, "personal", truth, r.get("personal_stage"), night)
+        if src == "personal" and final in CLASSES and r.get("personal_stage") in CLASSES:
+            a, b = led_by_night.setdefault(night, ([], []))
+            a.append((truth, r["personal_stage"]))
+            b.append((truth, final))
         feats = r.get("features") or {}
         pod = _pod_label(feats)
         if pod is not None:
@@ -246,6 +251,14 @@ def build(conn, labels: Optional[Dict[float, str]] = None,
     out["head_to_head"] = {k: v for k, v in ((name, _head_to_head(per_night))
                                              for name, per_night in sorted(h2h.items())) if v}
     out["pod_policy"] = pod_policy(out, live=live)
+    # While the personal model leads: its own answer against the label finally used, which has
+    # been through the share correction, the late Pod stages, the evidence and the hysteresis.
+    led = _head_to_head(led_by_night)
+    if led:
+        out["after_the_model"] = {
+            "nights": led["nights"], "epochs": led["epochs"], "kappa_model": led["kappa_pod"],
+            "kappa_final": led["kappa_source"], "gain": led["gain"], "nights_better": led["nights_won"],
+            "kappa_deep_model": led["kappa_deep_pod"], "kappa_deep_final": led["kappa_deep_source"]}
 
     ranked = [(v["kappa"], k) for k, v in out["sources"].items()
               if k not in ("final", "personal") and v["kappa"] is not None

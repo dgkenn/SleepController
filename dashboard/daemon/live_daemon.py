@@ -1413,6 +1413,22 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
         from sleepctl.controller import split_sides
         self.client.sleep_side = split_sides.sleep_side(self.repo.conn)
 
+    def _note_shared_night(self, st: dict, now: datetime) -> None:
+        """Somebody else's side on while you sleep: the night is left out of what the stager
+        learns from (learning.shared_nights). Written every ten minutes."""
+        try:
+            mono = time.monotonic()
+            on = bool(st.get("separate") and st.get("on") is True and self._session_running())
+            last, self._shared_mono = getattr(self, "_shared_mono", None), (mono if on else None)
+            if on and last is not None and mono - last <= 300.0:
+                self._shared_s = getattr(self, "_shared_s", 0.0) + mono - last
+            if getattr(self, "_shared_s", 0.0) >= 600.0:
+                from sleepctl.learning.shared_nights import note_side
+                note_side(self.repo.conn, self.cycle.night_date(now), self._shared_s / 60.0)
+                self._shared_s = 0.0
+        except Exception as exc:
+            self._skip("shared night", exc)
+
     async def _stop_other_side(self) -> bool:
         """EMERGENCY STOP covers a side this controller is driving too, even in dry-run. False:
         that write failed (off_owed.py tries again)."""
@@ -1442,6 +1458,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
             cfg = split_sides.load(self.repo.conn)
             st = self.client.other_side_status()
             mine = self._safe_device_status()
+            self._note_shared_night(st, now)
             sp = self.__dict__.setdefault("_other_side", split_sides.OtherSide())
             target = st.get("target_level")
             is_off = (not st["on"]) if isinstance(st.get("on"), bool) else None

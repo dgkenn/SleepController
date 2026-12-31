@@ -431,8 +431,10 @@ def _feat_frame(mv):
 
 
 def test_the_personal_stager_logs_it_with_a_missing_flag():
-    assert ps.FEATURE_NAMES[-4:] == ["sonar_move", "sonar_moving_frac", "sonar_still_min",
-                                     "sonar_move_missing"]
+    # features are only ever added at the end (older rows are read by position)
+    assert ps.FEATURE_NAMES[-8:] == ["sonar_move", "sonar_moving_frac", "sonar_still_min",
+                                     "sonar_move_missing",
+                                     "bed_p_awake", "bed_p_light", "bed_p_deep", "bed_p_rem"]
     assert ps.FEATURE_VERSION == 1
     cfg = AppConfig()
     feats, _ = ps.compute_epoch(_feat_frame(_mv(last_move_age_s=30.0, now=LOCAL)), 55.0, [], cfg)
@@ -448,16 +450,18 @@ def test_the_personal_stager_logs_it_with_a_missing_flag():
     assert inv["Phone sonar movement"]["logged"] and inv["Phone sonar movement"]["features"] == 4
 
 
-def test_rows_and_models_from_before_the_new_features_still_read_the_same():
-    old_names = ps.FEATURE_NAMES[:-4]
+@pytest.mark.parametrize("first_new", ["sonar_move", "bed_p_awake"])
+def test_rows_and_models_from_before_the_new_features_still_read_the_same(first_new):
+    old_names = ps.FEATURE_NAMES[:ps.FEATURE_NAMES.index(first_new)]
     row = json.dumps([1.0] * len(old_names))
     vals = ps._row_values(row, 1)                                 # a row logged before today
-    assert set(vals) == set(old_names) and vals.get("sonar_move") is None
+    assert set(vals) == set(old_names) and vals.get(first_new) is None
     rng = np.random.default_rng(0)
     X = rng.normal(0, 1, (200, len(old_names)))
     y = (X[:, 0] > 0).astype(int)
     model = ps.fit_model(X, y, old_names)                         # a model fitted before today
     base = {n: float(v) for n, v in zip(old_names, X[0])}
     with_sonar = dict(base, sonar_move=1.0, sonar_moving_frac=1.0, sonar_still_min=0.0,
-                      sonar_move_missing=0.0)
+                      sonar_move_missing=0.0) if first_new == "sonar_move" else dict(base)
+    with_sonar.update(bed_p_awake=0.7, bed_p_light=0.1, bed_p_deep=0.1, bed_p_rem=0.1)
     assert ps.predict_proba(with_sonar, model) == ps.predict_proba(base, model)
