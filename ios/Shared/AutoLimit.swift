@@ -58,6 +58,20 @@ public struct AutoLimit: Codable, Equatable, Sendable {
     }
 }
 
+/// GET /status `off_pending`: a switch-off the bed has not confirmed.
+public struct OffPending: Codable, Equatable, Sendable {
+    public var since: String?
+
+    enum CodingKeys: String, CodingKey { case since }
+
+    public init(since: String?) { self.since = since }
+
+    public init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        since = try? c.decodeIfPresent(String.self, forKey: .since)
+    }
+}
+
 public enum AutoLimitText {
     public static let title = "Never warmer than"
     public static let help = "Auto won't go above this. Your own changes still can."

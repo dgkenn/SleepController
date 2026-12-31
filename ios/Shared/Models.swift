@@ -138,6 +138,8 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var autoLimit: AutoLimit?
     /// Preheat / pre-cool before bed (nil on an older box). Words: BedPrep.
     public var bedPrep: BedPrepInfo?
+    /// Switched off by you, but the bed still reads on: the box keeps trying (nil: settled).
+    public var offPending: OffPending?
     /// The phone's geofence, as the box last heard it (nil: not set up, or an older box).
     public var ownerHome: Bool?
 

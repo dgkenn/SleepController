@@ -78,6 +78,7 @@ import command_spec as cs
 from app_hold import AppHoldMixin
 from auto_limit import AutoLimitMixin
 from bed_prep import BedPrepMixin
+from off_owed import OffOwedMixin
 from bed_rest import BedRestMixin
 from app import bridge
 
@@ -114,7 +115,8 @@ def _parse_wake_dt(wake_time):
         return None
 
 
-class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMixin):
+class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMixin,
+                          OffOwedMixin):
     @property
     def dry_run(self) -> bool:
         return self._dry_run
@@ -1411,19 +1413,22 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
         from sleepctl.controller import split_sides
         self.client.sleep_side = split_sides.sleep_side(self.repo.conn)
 
-    async def _stop_other_side(self) -> None:
-        """EMERGENCY STOP covers a side this controller is driving too, even in dry-run."""
+    async def _stop_other_side(self) -> bool:
+        """EMERGENCY STOP covers a side this controller is driving too, even in dry-run. False:
+        that write failed (off_owed.py tries again)."""
         from sleepctl.controller import split_sides
         try:
             cfg = split_sides.load(self.repo.conn)
             if cfg["mode"] is None or not hasattr(self.client, "turn_off_other_side"):
-                return
+                return True
             split_sides.save(self.repo.conn, {**cfg, "on": False, "mode": "split"})
             if self.client.other_side_status().get("separate"):
                 await self.client.turn_off_other_side()
                 self._log("EMERGENCY STOP: the other side turned off")
+            return True
         except Exception as exc:
             self._log(f"EMERGENCY STOP other side failed: {exc}")
+            return False
 
     async def _split_tick(self) -> None:
         """Hold the other side at its own temperature (or at yours, once the split is switched
@@ -2470,17 +2475,22 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                     # dry-run. A silent no-op emergency stop is exactly what you don't want.
                     cs.apply_stop_state(self)
                     self._end_app_hold("emergency stop")
+                    self._owe_off("stop")
                     try:
                         await self.client.turn_off_side()
+                        self._off_sent()
                         self._log("EMERGENCY STOP: side turned off")
                     except Exception as exc:
                         self._log(f"EMERGENCY STOP turn_off_side failed: {exc}")
-                    await self._stop_other_side()
+                    if await self._stop_other_side():
+                        self._off_other_done()
                 elif t == "power_off":
                     cs.apply_power_off_state(self)
                     self._end_app_hold("powered off")
+                    self._owe_off("power_off")
                     if not self.dry_run:
                         await self.client.turn_off_side()
+                        self._off_sent()
                 elif t == "pause":
                     cs.apply_pause(self)
                 elif t in ("start", "resume"):
@@ -2492,8 +2502,10 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                 elif t == "away_on":
                     cs.apply_away_on_state(self)
                     self._end_app_hold("away")
+                    self._owe_off("away_on")
                     if not self.dry_run:
                         await self.client.set_away_mode(True)
+                        self._off_sent()
                 elif t == "away_off":
                     cs.apply_away_off_state(self)
                     if not self.dry_run:
@@ -4736,6 +4748,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                       "auto_limit": self._auto_limit_status(),
                       "bed_rest": self._bed_rest_status(),
                       "bed_prep": self._prep_status(),
+                      "off_pending": self._off_pending(),
                       # The other side of the bed (split sides); see app/bed_sides.py.
                       "sides": getattr(self, "_split_out", None),
                       "thermal_trial": self.thermal_trial_arm,
@@ -7123,6 +7136,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
         self._record_thermal(frame, now)
         await self._check_delivery(frame)
         await self._defend_app_hold(frame)
+        await self._tend_off_owed()
         await self._tend_prep(now)
         await self._tend_after_getting_up(now)
         await self._split_tick()
@@ -7705,6 +7719,8 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                         last_telem = loop_now
                     elif self._hold_look_due():
                         await self.hold_tick()
+                    elif self._off_look_due():
+                        await self.off_tick()
                     elif telem_due:
                         # fast, decoupled telemetry refresh so the dashboard never shows
                         # sensor data older than telemetry_seconds

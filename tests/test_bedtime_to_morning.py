@@ -12,7 +12,7 @@ NIGHT = datetime(2026, 12, 29, 22, 0)
 WAKE = datetime(2026, 12, 30, 7, 40)
 
 
-def _night(cooler_at=None, restart_at=None):
+def _night(cooler_at=None, restart_at=None, stage=lambda t: SleepStage.LIGHT):
     c = _ctrl()
     c.thermal.set_measured_neutral(75.0)
     c.comfort_profile = {"neutral_f": 75.0, "cool_edge_f": 68.0, "warm_edge_f": 86.5}
@@ -29,7 +29,7 @@ def _night(cooler_at=None, restart_at=None):
             saved = c.bounds_state()
             c.session_ceiling_f, c.user_overrides, c.morning_begun_at = None, [], None
             c.restore_bounds(saved)
-        f = _frame(t, stage=SleepStage.LIGHT, hr=55.0, move=0.0)
+        f = _frame(t, stage=stage(t), hr=55.0, move=0.0)
         d = c.decide(f, ctx, recent, t)
         recent = (recent + [f])[-60:]
         out[t.strftime("%H:%M")] = d.target_temp_f
@@ -104,7 +104,9 @@ def test_the_limit_toward_morning():
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE settings_kv (key TEXT PRIMARY KEY, value TEXT)")
     at = lambda h, m=0: datetime(2026, 12, 30, h, m)
-    assert warm_limit.in_force(conn, at(3)) == 78.0 and warm_limit.in_force(conn, at(3, 30)) == 88.0
+    assert warm_limit.in_force(conn, at(3)) == 78.0 and warm_limit.in_force(conn, at(3, 30)) == 78.0
+    assert warm_limit.in_force(conn, at(3, 45)) == 83.0        # a degree every 3 minutes
+    assert warm_limit.in_force(conn, at(4)) == 88.0
     assert warm_limit.in_force(conn, at(12)) == 78.0
     assert warm_limit.in_force(conn, at(5), session=False) == 78.0
     conn.execute("INSERT INTO settings_kv VALUES ('auto_morning_max_f', '0')")
@@ -122,3 +124,25 @@ def test_sleeping_in_without_an_alarm_keeps_the_mornings_warmth():
     at = lambda h, m=0, day=30: c._phase_offset_f(datetime(2026, 12, day, h, m), None, c.cfg)
     assert at(23, 0, 29) == -5.0 and at(2) == 0.0
     assert at(6) == at(7, 41) == at(9) == at(10, 30) == 10.0
+
+
+def _fastest(got, minutes=10):
+    keys = list(got)
+    at = [i for i, k in enumerate(keys) if "02:00" <= k < "06:50"]
+    return max(got[keys[i]] - got[keys[i - minutes]] for i in at)
+
+
+def test_the_evenings_ceiling_lets_go_gradually():
+    """Found by simulation 2026-12-31: lifted at once, 6 F in 10 minutes under a sleeper."""
+    _, got = _night(cooler_at=NIGHT + timedelta(minutes=30))
+    assert _fastest(got) <= 3.5 and abs(got["05:30"] - 85.0) < 1.0
+    _, got = _night(cooler_at=NIGHT + timedelta(minutes=30),
+                    restart_at=datetime(2026, 12, 30, 4, 0))
+    assert _fastest(got) <= 3.5 and abs(got["05:30"] - 85.0) < 1.0
+
+
+def test_after_deep_sleep_the_bed_catches_up_gently():
+    deep = lambda t: (SleepStage.DEEP if datetime(2026, 12, 30, 3, 10) <= t
+                      < datetime(2026, 12, 30, 4, 10) else SleepStage.LIGHT)
+    _, got = _night(cooler_at=NIGHT + timedelta(minutes=30), stage=deep)
+    assert _fastest(got) <= 3.5 and got["06:00"] > 83.0

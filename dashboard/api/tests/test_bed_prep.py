@@ -291,3 +291,66 @@ def test_the_morning_limit(monkeypatch):
     assert w.d._auto_max_f() == 0.0              # off is off, all night
     w.d.repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'auto%max_f'")
     w.d.repo.conn.commit()
+
+
+def test_got_up_early_and_pressed_nothing_the_bed_still_goes_off_after_half_an_hour(monkeypatch):
+    """The night itself would only have ended after an hour: 90 minutes on an empty bed."""
+    w = Idle(monkeypatch, hour=6, present=True)
+    w.d._bed_alarm_status = lambda now=None: {"state": "none", "time": None}
+    w.bed.off, night, ended = False, [True], []
+    w.d._session_running = lambda: night[0]
+    w.d._end_session = lambda reason, **k: (ended.append((reason, k)), night.__setitem__(0, False))
+    w.run(120)
+    w.present = False
+    w.run(28 * 60)
+    assert w.offs == 0 and not ended
+    w.run(4 * 60)
+    assert w.offs == 1 and ended == [("you got up", {"by_you": False})]
+
+
+def test_up_in_the_night_never_ends_it(monkeypatch):
+    w = Idle(monkeypatch, hour=2, present=False)
+    w.bed.off = False
+    w.d._session_running = lambda: True
+    w.d._end_session = lambda *a, **k: pytest.fail("ended")
+    w.run(2 * 3600)
+    assert w.offs == 0
+
+
+def test_back_to_bed_after_it_went_off_brings_it_back_and_off_again(monkeypatch):
+    w = _got_up(monkeypatch)
+    w.bed.target = w.d._last_commanded_level = -10
+    w.present = False
+    w.run(32 * 60)
+    assert w.offs == 1 and w.bed.off
+    w.present = True
+    w.run(60)
+    assert w.bed.off                              # sitting down for a minute is not going back
+    w.run(4 * 60)
+    assert not w.bed.off and w.bed.target == -10
+    w.present = False
+    w.run(32 * 60)
+    assert w.offs == 2 and w.bed.off
+
+
+@pytest.mark.parametrize("how", ["got up", "preheat", "manual"])
+def test_the_internet_down_at_that_moment_only_delays_the_switch_off(monkeypatch, how):
+    """Found by simulation 2026-12-31: a failed switch-off was forgotten, the bed on all day."""
+    if how == "got up":
+        w, minutes = _got_up(monkeypatch), 32
+        w.present = False
+    else:
+        w, minutes = Idle(monkeypatch), 92 if how == "preheat" else 182
+        w.send("bed_prep", {"dial": 3}) if how == "preheat" else w.send("set_mode", {"mode": "manual"})
+        w.bed.off = False
+    works = w.d.client.turn_off_side
+
+    async def broken():
+        raise RuntimeError("503 Service Unavailable")
+    w.d.client.turn_off_side = broken
+    w.run(minutes * 60)
+    assert w.offs == 0 and not w.bed.off
+    w.run(10 * 60)
+    w.d.client.turn_off_side = works
+    w.run(3 * 60)
+    assert w.offs == 1 and w.bed.off and w.d.mode == "auto"

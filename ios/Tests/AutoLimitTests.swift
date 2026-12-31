@@ -28,6 +28,17 @@ final class AutoLimitTests: XCTestCase {
         XCTAssertEqual(AutoLimit(maxF: 0, on: false, inForceF: 88).current, 0)
     }
 
+    func testASwitchOffTheBedHasNotConfirmedIsSaid() throws {
+        let s = try status(#"{"state": "idle", "off_pending": {"kind": "stop", "since": "2026-12-31T14:00:00"}}"#)
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: false, holdUntil: nil, hold: nil,
+                                            offPending: s.offPending),
+                       "Switching off · the bed hasn't confirmed it yet")
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: false, holdUntil: nil, hold: nil),
+                       "Bed off · turn it on under Control")
+        XCTAssertNil(try status(#"{"state": "idle", "off_pending": null}"#).offPending)
+        XCTAssertNil(try status(#"{"state": "idle", "off_pending": 7}"#).offPending?.since)
+    }
+
     func testOffMeansOff() {
         XCTAssertEqual(AutoLimit(maxF: 0, on: false).setting, 0)
         XCTAssertEqual(AutoLimit(maxF: 78, on: false).setting, 0)

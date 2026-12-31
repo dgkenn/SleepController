@@ -809,6 +809,36 @@ final class PhoneFlowTests: CrawlTestCase {
         }, "the box shows the limit off")
     }
 
+    /// Control's second limit, "Toward morning": one step up reaches the box and is shown.
+    func testMorningLimitStepper() {
+        launch(localHour: 13)
+        tab("Bed")
+        XCTAssertTrue(tapScrolling("bed.control", opened: { [unowned self] in
+            self.app.navigationBars["Control"].exists
+        }), describeScreen())
+        XCTAssertNotNil(scrollTo("control.morningMax"), describeScreen())
+        let plus = app.steppers["control.morningMax"].buttons.element(boundBy: 1)
+        XCTAssertTrue(plus.waitForExistence(timeout: 10), describeScreen())
+        let before = (box.status()["auto_limit"] as? [String: Any])?["morning_max_f"] as? Double ?? 0
+        XCTAssertGreaterThan(before, 0, "the box has a morning limit")
+        plus.tap()
+        XCTAssertTrue(waitUntil(10) {
+            let now = (box.status()["auto_limit"] as? [String: Any])?["morning_max_f"] as? Double ?? 0
+            return now == before + 1
+        }, "one degree more on the box")
+    }
+
+    /// Switched off while the bed does not answer: the screen does not claim it is off.
+    func testAnUnconfirmedSwitchOffIsSaid() {
+        box.scenario("off_pending")
+        box.settle()
+        launch(localHour: 13)
+        tab("Bed")
+        let line = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Switching off")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 25), describeScreen())
+    }
+
     /// The night screen's "I was awake": one tap reaches the bed and the night goes on.
     func testIWasAwakeIsOneTap() {
         box.scenario("night")

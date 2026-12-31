@@ -20,6 +20,7 @@ MIN_F, MAX_F = 65.0, 95.0
 MORNING_KEY = "auto_morning_max_f"
 MORNING_DEFAULT_F = 88.0
 MORNING_FROM, MORNING_TO = 3.5, 12.0        # clock hours
+RISE_MIN_PER_F = 3.0
 
 
 def valid(value) -> bool:
@@ -57,9 +58,19 @@ def is_morning(now) -> bool:
     return MORNING_FROM <= now.hour + now.minute / 60.0 < MORNING_TO
 
 
+def rising(night_f: float, morning_f: float, now) -> float:
+    """The limit at a moment of the morning. It rises by a degree every
+    :data:`RISE_MIN_PER_F` minutes: as one step, a bed held at the night's limit jumped 6 F at
+    03:30 under a sleeper."""
+    if not night_f or not is_morning(now):
+        return night_f
+    minutes = (now.hour + now.minute / 60.0 - MORNING_FROM) * 60.0
+    return max(night_f, min(morning_f, night_f + minutes / RISE_MIN_PER_F))
+
+
 def in_force(conn, now, session: bool = True) -> float:
     """The limit that applies at ``now`` (``session``: a night is running)."""
-    return read_morning(conn) if session and is_morning(now) else read(conn)
+    return rising(read(conn), read_morning(conn), now) if session else read(conn)
 
 
 def cap_level(max_f: float) -> int:

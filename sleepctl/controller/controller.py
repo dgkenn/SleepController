@@ -1002,6 +1002,8 @@ class SleepController:
     learned_bedtime_f: Optional[float] = None
     #: When tonight's evening bounds gave way to the morning's warmth (None: not yet).
     morning_begun_at: Optional[datetime] = None
+    #: The ceiling it is climbing from (None: there was none, or it is gone).
+    morning_from_f: Optional[float] = None
     #: A cooler change of yours holds as tonight's ceiling at least this long.
     MORNING_AFTER_COOLER_MIN = 120.0
 
@@ -1011,13 +1013,26 @@ class SleepController:
         blocked the learned morning warmth: it ends once, when the late phase's warm-up starts,
         and not within two hours of the change. One made after that holds as before."""
         try:
-            if self.morning_begun_at is not None or to_wake is None:
+            from sleepctl.learning.autopilot import LATE_MIN, RAMP_MIN_PER_F, ramp_min
+            if self.morning_begun_at is not None:
+                # The ceiling lets go gradually, at the pace of the warm-up itself: lifted at
+                # once, the bed climbed 6 F in 10 minutes under a sleeper.
+                if self.morning_from_f is not None:
+                    gone = (now - self.morning_begun_at).total_seconds() / 60.0
+                    c = self.morning_from_f + max(0.0, gone) / RAMP_MIN_PER_F
+                    if c >= self._morning_goal_f():
+                        self.session_ceiling_f = self.morning_from_f = None
+                    else:
+                        self.session_ceiling_f = c
                 return
-            from sleepctl.learning.autopilot import LATE_MIN, ramp_min
+            if to_wake is None:
+                return
             o = self.autopilot_offsets or {}
             mid, late = float(o.get("middle", 0.0)), float(o.get("late", 0.0))
             if late < mid + 1.0:
                 return
+            if self.session_ceiling_f is not None:
+                mid = min(mid, self.session_ceiling_f - float(self.thermal.profile.neutral_f))
             if to_wake > LATE_MIN + float(leads.get("middle_late", 0.0)) + ramp_min(mid, late):
                 return
             last = (getattr(self, "user_overrides", None) or [None])[-1]
@@ -1026,12 +1041,16 @@ class SleepController:
                 if gone < self.MORNING_AFTER_COOLER_MIN:
                     return
             self.morning_begun_at = now
-            self.session_ceiling_f = None
+            self.morning_from_f = self.session_ceiling_f
             self._cool_chain = None
             self.user_overrides = [x for x in getattr(self, "user_overrides", [])
                                    if x.get("warmer")]
         except Exception:
             return
+
+    def _morning_goal_f(self) -> float:
+        o = self.autopilot_offsets or {}
+        return float(self.thermal.profile.neutral_f) + max(0.0, float(o.get("late", 0.0)))
 
     def _phase_wake(self, now: datetime, required_wake):
         """The wake the phase schedule counts back from: the alarm, else the habitual wake when
@@ -2070,6 +2089,7 @@ class SleepController:
         # the phone implied tonight (note_user_override) both outrank every intent above: a
         # bed that woke this user cold may not be commanded there again.
         target_f, level = self._apply_session_bounds(state, target_f, level, intent=intent)
+        target_f, level = self._ease_morning(state, target_f, level, now)
 
         # --- correction action vs current bed temp -----------------------------
         action = self._action_for(current_f, target_f)
@@ -2793,6 +2813,7 @@ class SleepController:
         target_f, level = self.thermal.resolve(
             intent, objective, cfg.profile.hot_sleeper, self._last_target_f, None, None, now=now)
         target_f, level = self._apply_session_bounds(state, target_f, level, intent=intent)
+        target_f, level = self._ease_morning(state, target_f, level, now)
         if (state is not ControllerState.INDUCTION
                 and getattr(t, "comfort_clamp_enabled", True)
                 and isinstance(self.comfort_profile, dict)):
@@ -3461,6 +3482,7 @@ class SleepController:
         leaves one above the temperature just chosen (90 F by mistake, put right to 72 F three
         minutes later, left a floor of 79.7 F that warmed the bed again when the hour was up); a
         warmer one lifts a ceiling under the new floor. Cleared when the session ends."""
+        self.morning_from_f = None          # a new choice ends the easing of the last one
         from sleepctl.controller.calibration import level_to_fahrenheit
         try:
             prior = float(prior_target_f)
@@ -3584,6 +3606,7 @@ class SleepController:
             return None
         return {"floor_f": floor, "ceiling_f": ceiling,
                 "morning_begun_at": begun.isoformat() if begun else None,
+                "morning_from_f": self.morning_from_f,
                 "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides)}
 
     def restore_bounds(self, saved: dict) -> None:
@@ -3591,6 +3614,7 @@ class SleepController:
         self.session_ceiling_f = saved.get("ceiling_f")
         begun = saved.get("morning_begun_at")
         self.morning_begun_at = datetime.fromisoformat(begun) if begun else None
+        self.morning_from_f = saved.get("morning_from_f")
         self._cool_chain = saved.get("chain")
         self.user_overrides = list(saved.get("overrides") or [])
 
@@ -3611,6 +3635,33 @@ class SleepController:
                 self.session_floor_f = neutral if cur is None else max(cur, neutral)
         except Exception:
             pass
+
+    #: The bed holds still through deep sleep and REM while the morning's curve climbs; it then
+    #: makes up the difference no faster than a degree in this many minutes.
+    MORNING_CATCH_UP_MIN_PER_F = 3.0
+
+    def _ease_morning(self, state, target_f: float, level: int, now: datetime):
+        """Asleep toward morning, Auto never warms faster than that (8 F in 20 minutes happened).
+        Waking, a rescue and a floor you set by hand are not slowed."""
+        try:
+            before, self._eased_at = getattr(self, "_eased_at", None), now
+            last = self._last_target_f
+            if (state is not ControllerState.MAINTENANCE or self.morning_begun_at is None
+                    or last is None or before is None or target_f <= float(last)):
+                return target_f, level
+            hand = (getattr(self, "user_overrides", None) or [None])[-1]
+            if hand and hand.get("at") and now - datetime.fromisoformat(
+                    str(hand["at"])) < timedelta(minutes=75):
+                return target_f, level
+            minutes = max(0.0, min(5.0, (now - before).total_seconds() / 60.0))
+            most = max(float(last) + minutes / self.MORNING_CATCH_UP_MIN_PER_F,
+                       float(getattr(self, "session_floor_f", None) or 0.0))
+            if target_f <= most:
+                return target_f, level
+            self.thermal.note_override(most, now=now)
+            return most, self.thermal.to_level(most)
+        except Exception:
+            return target_f, level
 
     def _apply_session_bounds(self, state, target_f: float, level: int, intent=None):
         """Clamp a resolved target to the maintenance floor and tonight's user-implied bounds.
@@ -3674,7 +3725,7 @@ class SleepController:
         cold (note_user_override) vanished at 02:00 with the night still running."""
         self.session_floor_f = None
         self.session_ceiling_f = None
-        self.morning_begun_at = None
+        self.morning_begun_at = self.morning_from_f = None
         self._cool_chain = None
         self.user_overrides = []
 

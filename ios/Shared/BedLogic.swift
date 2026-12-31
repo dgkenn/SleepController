@@ -483,7 +483,9 @@ public enum BedReadout {
     public static func ownerLine(mode: String, powerOn: Bool, holdUntil: String?,
                                  hold: HoldInfo?, appHold: AppHold? = nil,
                                  deviceLevel: Double? = nil, now: Date = Date(),
-                                 phoneUntil: Date? = nil, autoLimit: AutoLimit? = nil) -> String {
+                                 phoneUntil: Date? = nil, autoLimit: AutoLimit? = nil,
+                                 offPending: OffPending? = nil) -> String {
+        if !powerOn, offPending?.since != nil { return "Switching off · the bed hasn't confirmed it yet" }
         if !powerOn { return "Bed off · turn it on under Control" }
         if mode != "view",
            let line = HeldTemp.ownerLine(appHold, deviceLevel: deviceLevel, now: now,

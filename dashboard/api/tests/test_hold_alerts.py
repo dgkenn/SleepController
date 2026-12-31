@@ -1,5 +1,5 @@
 """A temperature you set that is not taken, not reached or not kept: one push, in plain words."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from test_app_hold_daemon import World
 
@@ -107,4 +107,19 @@ def test_one_push_per_hold(monkeypatch):
     said = [e for e in repo.recent_events(limit=20, category="alert")
             if e["code"] == "bed_temp_alert"]
     assert len(said) >= 2 and said[0]["data"]["kind"] == "not_taken"
+    repo.close()
+
+
+def test_a_bed_that_did_not_switch_off_is_pushed_once_by_day_with_the_power_off(monkeypatch):
+    from app.db import get_repo
+    repo = get_repo()
+    repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'night_failure%'")
+    repo.conn.commit()
+    rt, sent = _rt(monkeypatch, None)
+    since = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+    rt["extra"].update(power_on=False, bed_delivery=None, app_hold=None,
+                       off_pending={"kind": "power_off", "since": since})
+    services.check_and_alert_failures(repo)
+    services.check_and_alert_failures(repo)
+    assert [t for t, _, _ in sent] == ["Your bed is still on"]
     repo.close()

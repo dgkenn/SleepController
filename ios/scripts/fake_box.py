@@ -215,6 +215,7 @@ def build_app(dirpath: str):
              "foreign": None,
              # you are away from home (GET /status and /watch/today `away`)
              "away": False,
+             "off_pending": False,
              # a box without preheat: GET /status has no `bed_prep`
              "prep_old": False}
     # Preheat / pre-cool (POST /bed/prep, /bed/prep/stop, GET /status `bed_prep`), answered here
@@ -374,6 +375,9 @@ def build_app(dirpath: str):
                         data.pop("bed_prep", None)
                     elif not data.get("bed_prep"):
                         data["bed_prep"] = prep_state()
+                    if force["off_pending"] and data.get("power_on") is False:
+                        data["off_pending"] = {"kind": "power_off",
+                                               "since": datetime.now().astimezone().isoformat()}
                     if force["away"]:
                         data["away"] = True
                         data["owner_home"] = False
@@ -461,7 +465,10 @@ def build_app(dirpath: str):
                 bridge.enqueue_command(c, "power_on")
                 bridge.enqueue_command(c, "set_mode", {"mode": "auto"})
                 prep_stop()
-                force["away"] = force["prep_old"] = False
+                force["away"] = force["prep_old"] = force["off_pending"] = False
+            elif name == "off_pending":
+                force["off_pending"] = True
+                bridge.enqueue_command(c, "power_off")
             elif name == "away":
                 force["away"] = True
             elif name == "prep_on":

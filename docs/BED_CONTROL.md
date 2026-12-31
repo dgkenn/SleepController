@@ -121,7 +121,8 @@ says so once a night.
 
 **Toward morning** (2026-12-31) a second, higher one applies: `auto_morning_max_f`, default **88**,
 from 03:30 to noon with a night running; `0` = the night's all night, and it is never below the
-night's. Switching `auto_max_f` off switches both off.
+night's. Switching `auto_max_f` off switches both off. It rises from the night's by a degree every 3
+minutes, never in one step.
 
 `/status` → `auto_limit`: `{"max_f", "on", "limiting", "morning_max_f", "in_force_f"}`;
 "limiting" = Auto wants warmer right now and is held. Comfort calibration and the self-test are yours and are not limited.
@@ -139,6 +140,13 @@ from the Pod or a temperature of yours in force leaves it on: the processed pres
 and can read False under a sleeper. It starts again when anyone gets in, the side is switched on,
 a session starts or you use the controls, and the wait is then counted from that moment.
 
+## Off means off (2026-12-31, daemon off_owed.py)
+
+Power off, Emergency stop and Away used to be sent once. With the internet down at that moment the
+bed stayed on and nothing tried again. They are now sent every 10 s until the bed itself has read
+off once, over a restart too. After that a side switched on in the Eight Sleep app is left alone.
+`/status` `off_pending` while the bed still reads on; after a minute one push, "Your bed is still on".
+
 ## No night running: preheat, pre-cool and a temperature set by day (daemon bed_prep.py)
 
 - **Preheat +3 / Pre-cool -3** (`POST /bed/prep {"dial": 3}`, `POST /bed/prep/stop`): held 90 min.
@@ -151,7 +159,9 @@ a session starts or you use the controls, and the wait is then counted from that
   is not switched off.
 - **After you get up** the bed goes off once its live sensor has read empty for 30 minutes in a row
   (Auto only; kept over a restart). Not while the Pod still has an alarm to ring, inside the window
-  of a temperature you set, or in the bedtime hours (up in the night).
+  of a temperature you set, or in the bedtime hours (up in the night). It counts from the moment the
+  bed is empty, whether or not the night was ended by hand, and a failed switch-off is retried.
+  Back in bed within 3 hours: it comes on again where it was.
 
 ## Bedtime and morning are learned apart (2026-12-31, `learning/comfort_revealed.py`)
 
@@ -164,6 +174,8 @@ counted as your choice.
 - Falling asleep: get-in dial as before, then to the learned bedtime temperature.
 - Cooling the bed at bedtime still caps the night, but the cap ends when the warm-up toward morning
   starts, and not within two hours of the change. A cooler change after that holds.
-- Big changes are spread out: about 1 F per 6 minutes, at least 20 minutes.
+- Big changes are spread out: about 1 F per 6 minutes, at least 20 minutes; the evening's cap lets go
+  at that pace too. After holding still through deep sleep or REM the bed catches up at 1 F per 3
+  minutes at most.
 - Sleeping past your usual time keeps the morning's temperature.
 - **Manual on an empty bed** ends after 3 h outside 20:00-05:00: off, and back to Auto.

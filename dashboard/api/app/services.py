@@ -389,6 +389,8 @@ def build_status(repo) -> dict:
         "app_hold": extra.get("app_hold"),
         # Preheat / pre-cool before you get in (daemon bed_prep.py); null until the daemon has it
         "bed_prep": extra.get("bed_prep"),
+        # You switched the bed off and it still reads on (daemon off_owed.py keeps trying)
+        "off_pending": extra.get("off_pending"),
         "bed_delivery": extra.get("bed_delivery"),
         # Auto's "never warmer than" limit (the setting itself, so a change shows at once)
         "auto_limit": _auto_limit(repo, extra),
@@ -4122,6 +4124,9 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
 
     # The bed is online but does not take its temperatures (sleepctl.controller.bed_delivery):
     # on 2026-12-21/22 that went two nights without a word. Not said twice when it is offline.
+    owed = _off_alert(extra.get("off_pending"), now)
+    if owed:
+        out.append(owed)
     dv = extra.get("bed_delivery")
     ah = extra.get("app_hold")
     # A temperature you set speaks for itself (below), once per temperature.
@@ -4169,6 +4174,25 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
         })
 
     return out
+
+
+_OFF_ALERT_AFTER_S = 60.0
+
+
+def _off_alert(owed, now: datetime) -> "dict | None":
+    """You switched the bed off, and a minute later it still has not confirmed it."""
+    try:
+        since = datetime.fromisoformat(str(owed["since"]))
+        since = since if since.tzinfo else since.astimezone()
+        if (now - since).total_seconds() < _OFF_ALERT_AFTER_S:
+            return None
+        return {"code": "bed_not_off", "severity": "critical",
+                "title": "Your bed is still on",
+                "body": "You switched it off, but the bed has not confirmed it. It is still being "
+                        "tried. To be sure, switch your side off in the Eight Sleep app or unplug "
+                        "the hub.", "once": str(owed["since"])}
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _hold_alert(ah: dict) -> "dict | None":

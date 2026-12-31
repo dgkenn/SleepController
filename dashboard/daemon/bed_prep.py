@@ -152,8 +152,8 @@ class BedPrepMixin:
                 self._save_prep(rec)
             if self._live_bed_presence() is not False:
                 return                          # someone may be on it: look again next tick
-            self._save_prep(None)
             await self._idle_off("the bed is off: its time was up and nobody is in it")
+            self._save_prep(None)               # only once it is off: a failed write is retried
         except Exception as exc:
             self._skip("the bed's preparation", exc, note="retrying next tick")
 
@@ -191,19 +191,23 @@ class BedPrepMixin:
             return False
 
     async def _tend_after_getting_up(self, now) -> None:
-        """Each control tick: the night is over and the bed has been empty for half an hour."""
+        """Each control tick: it is morning and the bed has been empty for half an hour. The
+        night itself may still be running: got up before the usual wake time and nothing
+        pressed, it ends only after an hour, and the bed stayed warm for 90 minutes."""
         try:
-            if self._session_running():
+            running = self._session_running()
+            if running:
                 self._set_up_pending(True)
-                self.__dict__.pop("_up_empty_since", None)
+                self.__dict__.pop("_up_back_level", None)
+            elif not self._up_is_pending():
+                await self._tend_back_to_bed(now)
                 return
-            if not self._up_is_pending():
-                return
-            if self._bedtime_hours(now):
+            if (self._bedtime_hours(now)
+                    or (running and (now.hour >= 15 or self.session_mode == "nap"))):
                 # up in the night: the bedtime wait keeps the bed ready (bed_rest.py)
                 self.__dict__.pop("_up_empty_since", None)
                 return
-            if self._side_is_off(self._safe_device_status()) is True:
+            if not running and self._side_is_off(self._safe_device_status()) is True:
                 self._set_up_pending(False)
                 return
             if (self.mode != "auto" or not self.power_on or self.paused or self.away
@@ -214,12 +218,41 @@ class BedPrepMixin:
             since = self.__dict__.setdefault("_up_empty_since", now)
             if now - since < timedelta(minutes=self.UP_EMPTY_MIN):
                 return
+            level = self._last_commanded_level
+            if running:
+                self._end_session("you got up", by_you=False)
+            await self._idle_off(f"the bed is off: you got up {self.UP_EMPTY_MIN:.0f} minutes ago")
+            # only once it is off: with the internet down it was forgotten and the bed stayed on
             self.__dict__.pop("_up_empty_since", None)
             self._set_up_pending(False)
             self._user_override = None
-            await self._idle_off(f"the bed is off: you got up {self.UP_EMPTY_MIN:.0f} minutes ago")
+            self.__dict__["_up_back_level"] = (level, now)
         except Exception as exc:
             self._skip("switch the bed off after getting up", exc, note="retrying next tick")
+
+    #: Back in bed within this long after the morning switch-off: the bed comes back on.
+    BACK_TO_BED_H = 3.0
+
+    async def _tend_back_to_bed(self, now) -> None:
+        level, at = self.__dict__.get("_up_back_level") or (None, None)
+        if level is None:
+            return
+        if (now - at > timedelta(hours=self.BACK_TO_BED_H) or self._bedtime_hours(now)
+                or self.mode != "auto" or not self.power_on or self.paused or self.away
+                or self._app_hold_active()):
+            self.__dict__.pop("_up_back_level", None)
+            return
+        if self._live_bed_presence() is not True:
+            self.__dict__.pop("_up_back_since", None)
+            return
+        since = self.__dict__.setdefault("_up_back_since", now)
+        if now - since < timedelta(minutes=2):               # sitting down to dress is not it
+            return
+        self._set_up_pending(True)          # the morning's limit; off again half an hour after
+        await self._set_level(level)
+        self.__dict__.pop("_up_back_since", None)
+        self.__dict__.pop("_up_back_level", None)
+        self._log("back in bed: the bed is on again where it was")
 
     async def _tend_empty_manual(self, now) -> bool:
         if (self.mode != "manual" or self._session_running() or self._app_hold_active()
@@ -230,11 +263,11 @@ class BedPrepMixin:
         since = self.__dict__.setdefault("_manual_empty_since", now)
         if now - since < timedelta(hours=self.MANUAL_EMPTY_H):
             return False
+        await self._idle_off(f"Manual ended: nobody in bed for {self.MANUAL_EMPTY_H:.0f} h. "
+                             f"The bed is off and back in Auto")
         self.__dict__.pop("_manual_empty_since", None)
         self.mode = "auto"
         self._persist_power_state()
-        await self._idle_off(f"Manual ended: nobody in bed for {self.MANUAL_EMPTY_H:.0f} h. "
-                             f"The bed is off and back in Auto")
         return True
 
     def _bedtime_hours(self, now) -> bool:
@@ -242,12 +275,12 @@ class BedPrepMixin:
         return now.hour >= start or now.hour < 5
 
     async def _idle_off(self, text: str) -> None:
+        if not self.dry_run:
+            await self.client.turn_off_side()        # raises when it fails: nothing is forgotten
         self._last_commanded_level = None
         self._pre_bed_written = None
         self._guard_streak = 0
         self._delivery.clear()
-        if not self.dry_run:
-            await self.client.turn_off_side()
         self._log(text)
         self._emit_event("device", "info", "idle_bed_off", text, {})
 

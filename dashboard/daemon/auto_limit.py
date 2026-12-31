@@ -31,8 +31,10 @@ class AutoLimitMixin:
         if cached is None or not 0.0 <= mono - cached[1] < self.AUTO_LIMIT_READ_S:
             cached = self.__dict__["_auto_max_cache"] = (
                 warm_limit.read(self.repo.conn), mono, warm_limit.read_morning(self.repo.conn))
-        if self._session_running() and warm_limit.is_morning(self._clock_now()):
-            return cached[2]
+        # (still the morning's while you lie in after the night was ended)
+        now = self._clock_now()
+        if warm_limit.is_morning(now) and (self._session_running() or self._up_is_pending()):
+            return warm_limit.rising(cached[0], cached[2], now)
         return cached[0]
 
     def _auto_cap_level(self) -> Optional[int]:

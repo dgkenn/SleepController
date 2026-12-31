@@ -214,7 +214,8 @@ struct TempReadout: View {
                                                      hold: hold, appHold: boxHold,
                                                      deviceLevel: model.status?.deviceLevel,
                                                      now: tl.date, phoneUntil: guess,
-                                                     autoLimit: model.status?.autoLimit)
+                                                     autoLimit: model.status?.autoLimit,
+                                                     offPending: model.status?.offPending)
             VStack(alignment: .leading, spacing: 5) {
                 line(nowText, icon: "thermometer.medium")
                     .accessibilityIdentifier("bed.now")
