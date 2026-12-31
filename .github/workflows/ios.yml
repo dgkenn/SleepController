@@ -7,12 +7,18 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
+      - "scripts/claude/ui_shards.py"
   workflow_dispatch:
     inputs:
       only:
         description: "iPhone UI lane: only these tests (Class/test, comma-separated); empty = all"
         required: false
         default: ""
+      set:
+        description: "UI tests: all, or quick (~15 min a lane: glitch, the main iPhone screens, the Watch's home)"
+        type: choice
+        options: [all, quick]
+        default: all
 
 permissions:
   contents: read
@@ -63,41 +69,43 @@ jobs:
         timeout-minutes: 30
         run: bash ios/scripts/ci_build.sh test
 
-  # Presses every button of the iPhone and Watch apps against a simulated bed computer (the real
-  # API and daemon, a simulated Pod): no crash, every request accepted, each button's job done.
-  # Runs on a commit with [ui] in its message, or by hand. In shards, each with its own time
-  # limit, so every shard's results (check-run annotations) come back even if one hangs.
-  ui:
+  # Which UI tests go to which lane (scripts/claude/ui_shards.py), and a check that every test
+  # is in exactly one. Seconds on Linux.
+  plan:
     needs: names
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lanes: ${{ steps.lanes.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: UI test lanes
+        id: lanes
+        env:
+          ONLY: ${{ inputs.only }}
+          TEST_SET: ${{ inputs.set || 'all' }}
+        run: |
+          python3 scripts/claude/ui_shards.py check
+          echo "lanes=$(python3 scripts/claude/ui_shards.py matrix --set "$TEST_SET" --only "$ONLY")" >> "$GITHUB_OUTPUT"
+
+  # Presses every button of the iPhone and Watch apps against a simulated bed computer (the real
+  # API and daemon, a simulated Pod): no crash, every request accepted, each button's job done.
+  # Runs on a commit with [ui] in its message, or by hand. In shards (the glitch check, the
+  # iPhone in three, the Watch), each with its own time limit, so every shard's results
+  # (check-run annotations) come back even if one hangs.
+  ui:
+    # skipped with `plan` (no [ui] in the message)
+    needs: plan
     # arm only, alternating images: the Intel Macs lost the runner mid-lane (2026-12-16)
     runs-on: ${{ (github.run_attempt == 2 || github.run_attempt == 4 || github.run_attempt == 6 || github.run_attempt == 8) && 'macos-26' || 'macos-15' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
-      # GitHub's Mac pool drops jobs that wait too long for a runner: two long jobs, not many
+      # GitHub's Mac pool drops jobs that wait too long for a runner: two at a time, not all
       max-parallel: 2
       matrix:
-        include:
-          # quick first: is it glitchy? (ios/UITests/GlitchTests.swift)
-          - shard: glitch
-            mode: uitest
-            kit: "1"
-            only: "PhoneGlitchTests"
-            limit: 40
-          - shard: iphone
-            mode: uitest
-            kit: "1"
-            only: ""
-            # the glitch check has its own shard (and wants a bed nobody else has touched)
-            skip: "PhoneGlitchTests"
-            # weeks of synthetic history, so the Data tab's sections and rows are exercised
-            history: 60
-            limit: 200
-          - shard: watch
-            mode: watchuitest
-            only: ""
-            limit: 100
+        include: ${{ fromJSON(needs.plan.outputs.lanes) }}
     name: ui (${{ matrix.shard }})
     env:
       FAKEBOX_DIR: /tmp/fakebox
@@ -108,12 +116,13 @@ jobs:
           python-version: "3.12"
       - name: Simulated bed computer
         env:
+          # weeks of synthetic history on the iPhone lanes, so the Data tab's rows are exercised
           FAKEBOX_HISTORY: ${{ matrix.history || 0 }}
         run: bash ios/scripts/fake_box_up.sh
       - name: Press every button
         timeout-minutes: ${{ matrix.limit }}
         env:
-          ONLY: ${{ matrix.shard == 'iphone' && inputs.only != '' && inputs.only || matrix.only }}
+          ONLY: ${{ matrix.only }}
           SKIP: ${{ matrix.skip }}
           KIT: ${{ matrix.kit }}
         run: bash ios/scripts/ci_build.sh ${{ matrix.mode }}
