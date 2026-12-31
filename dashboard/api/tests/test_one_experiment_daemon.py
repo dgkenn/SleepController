@@ -50,6 +50,23 @@ def test_every_candidate_can_be_asked_about():
         set_efficacy_config(repo, {"enabled": False})
 
 
+def test_what_the_look_ahead_may_do_is_read_again_every_night(monkeypatch):
+    from sleepctl.learning import steer_skill
+    d, repo = _fresh()
+    ctl = d.cycle.controller
+    now = {"status": "on"}
+    monkeypatch.setattr(steer_skill, "policy", lambda repo: {
+        "moves": {"protect": dict(now)}, "trust": {}, "calibration": {}, "forecast": {}})
+    mine = {"yes": True}
+    varies = d._varies
+    monkeypatch.setattr(d, "_varies", lambda n: mine["yes"] if n == "look_ahead" else varies(n))
+    d._attach_profiles(ctl)
+    assert ctl.look_ahead.policy["protect"]["status"] == "on" and ctl.look_ahead.randomise
+    now["status"], mine["yes"] = "off", False            # the next night, same process
+    d._attach_profiles(ctl)
+    assert ctl.look_ahead.policy["protect"]["status"] == "off" and not ctl.look_ahead.randomise
+
+
 def test_an_experiment_you_start_takes_the_night():
     d, repo = _fresh()
     d._attach_profiles(d.cycle.controller)

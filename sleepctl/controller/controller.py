@@ -129,6 +129,7 @@ class SleepController:
         self.session_floor_f = None
         self.session_ceiling_f = None
         self.user_overrides: list = []
+        self.last_hand: Optional[dict] = None
         self._bounds_clamped = False
         # No-live-signal curve (_curve_tick): set by the daemon from the mornings' data.
         self.assumed_onset_latency_min: Optional[float] = None
@@ -761,7 +762,7 @@ class SleepController:
             since = max(0.0, (now - (anchor or self._sleep_onset_time)).total_seconds() / 60.0)
             cyc = float(prof.get("cycle_min") or 90.0)
             wake = self._phase_wake(now, required_wake)
-            hand = (getattr(self, "user_overrides", None) or [{}])[-1]
+            hand = self._latest_hand() or {}
             weak = bool(getattr(frame, "stage_weak", False))
             return self.look_ahead.step(
                 now, probs=None if weak else self._steer_probs(frame),
@@ -778,6 +779,12 @@ class SleepController:
             self.look_ahead_error = repr(exc)[:160]
             return 0.0
 
+    def _latest_hand(self) -> Optional[dict]:
+        """Tonight's latest change by hand. ``user_overrides`` cannot say: the morning drops the
+        cooler ones from it, and the look-ahead must still never go against them."""
+        return (getattr(self, "last_hand", None)
+                or (getattr(self, "user_overrides", None) or [None])[-1])
+
     def _not_ours(self, cfg) -> bool:
         """Manual / View, or simple mode: the bed is not this layer's to move."""
         return bool(getattr(self, "actuation_suspended", False)
@@ -788,7 +795,7 @@ class SleepController:
         try:
             p = (self._steer_probs(frame) or {}).get("deep", 0.0)
             weak = bool(getattr(frame, "stage_weak", False))
-            hand = (getattr(self, "user_overrides", None) or [{}])[-1]
+            hand = self._latest_hand() or {}
             last = self._last_target_f
             if last is None:
                 return False
@@ -2316,6 +2323,7 @@ class SleepController:
         # holding states for the same reason the comfort clamp is: INDUCTION owns a deliberately
         # cold opener and WAKE_WINDOW a warm ramp, and damping those would break designed
         # behaviour rather than protect sleep.
+        moved_before = None
         if (getattr(cfg.tunables, "target_stabilizer", False)
                 and state in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY)
                 and not (guardrail is not None and guardrail.critical)
@@ -2329,6 +2337,8 @@ class SleepController:
                 reason = f"{reason}; {why}"
                 self.thermal.note_override(target_f, now=now)
             else:
+                moved_before = (getattr(self, "_stab_last_dir", 0),
+                                getattr(self, "_stab_last_move_at", None))
                 self._note_target_move(target_f, now)
 
         # --- a planned change waits for lighter sleep (controller.look_ahead) ------------------
@@ -2339,6 +2349,8 @@ class SleepController:
             level = self.thermal.to_level(target_f)
             action = self._action_for(target_f, target_f)
             reason = f"{reason}; waiting until deep sleep is over"
+            if moved_before is not None:       # a change that waited did not happen
+                self._stab_last_dir, self._stab_last_move_at = moved_before
             self.thermal.note_override(target_f, now=now)
 
         # --- sustained-cold relief (safety property, applies to EVERY arm) ---------------------
@@ -2893,8 +2905,9 @@ class SleepController:
             intent = ThermalIntent.NEUTRAL
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
             # what you usually ask for around now needs no heart rate
-            self.thermal.look_ahead_f = self._look_ahead_tick(now, frame, cfg, required_wake,
-                                                              disturbed=False)
+            self.thermal.look_ahead_f = self._look_ahead_tick(
+                now, frame, cfg, required_wake,
+                disturbed=bool(self._night_event_within(now, ("pickup",), self.PICKUP_AWAKE_S)))
             # The phone picked up with no heart rate to see it: an awakening all the same. Same
             # answer as a detected one (COLD RESCUE warmth for WAKE_RECOVERY's 20 min), and the
             # same cause bookkeeping.
@@ -3250,6 +3263,7 @@ class SleepController:
             self.session_ceiling_f = None
             self._cool_chain = None
             self.user_overrides = []
+            self.last_hand = None
             # Restart the onset cascade clock so cold-settle begins NOW on every press, even if
             # already in INDUCTION or lying awake in bed for a while.
             self._induction_restart = True
@@ -3690,6 +3704,7 @@ class SleepController:
             "at": now.isoformat(),
             "floor_f": getattr(self, "session_floor_f", None),
             "ceiling_f": getattr(self, "session_ceiling_f", None)}])[-50:]
+        self.last_hand = {"at": now.isoformat(), "warmer": bool(warmer)}
 
     def _hand_cooled(self) -> bool:
         """Was the latest change by hand tonight a cooler one?"""
@@ -3754,7 +3769,8 @@ class SleepController:
         return {"floor_f": floor, "ceiling_f": ceiling,
                 "morning_begun_at": begun.isoformat() if begun else None,
                 "morning_from_f": self.morning_from_f,
-                "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides)}
+                "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides),
+                "last_hand": self._latest_hand()}
 
     def restore_bounds(self, saved: dict) -> None:
         self.session_floor_f = saved.get("floor_f")
@@ -3764,6 +3780,7 @@ class SleepController:
         self.morning_from_f = saved.get("morning_from_f")
         self._cool_chain = saved.get("chain")
         self.user_overrides = list(saved.get("overrides") or [])
+        self.last_hand = saved.get("last_hand")
 
     def _note_cold_awakening(self) -> None:
         """An awakening on a bed at or below neutral counts as a cold one: tonight's floor rises
@@ -3875,6 +3892,7 @@ class SleepController:
         self.morning_begun_at = self.morning_from_f = None
         self._cool_chain = None
         self.user_overrides = []
+        self.last_hand = None
 
     def _reset_architecture(self) -> None:
         self._arch_deep_min = self._arch_rem_min = self._arch_light_min = 0.0

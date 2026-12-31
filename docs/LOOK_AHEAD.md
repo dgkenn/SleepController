@@ -12,7 +12,8 @@ next one. So the bed acts on what is expected when it arrives.
 
 **Status** (`learning/steer_skill.py: policy`): `watch` (logged, bed untouched) -> `trial` (on the
 nights this experiment owns, a coin per episode) -> `on` (it helped) or `off` (it woke you, or did
-nothing). All start at `watch`. Only tossed episodes count as evidence.
+nothing). All start at `watch`. Only tossed episodes count as evidence, each in the arm its coin
+chose, however far the water got. The statuses are read again before every night.
 
 **Always above it:** your hand (nothing for 90 minutes after a change, never against your latest
 one tonight, and a change of yours is measured from the temperature without the look-ahead), a

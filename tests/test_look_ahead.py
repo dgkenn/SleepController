@@ -74,6 +74,14 @@ def test_your_usual_change_comes_before_you_reach_for_the_phone():
     assert sum(e["maneuver"] == "anticipate" for e in a.pending) == 1
 
 
+def test_an_awakening_comes_before_your_usual_change():
+    a = _ahead(windows=[{"start_min": 670, "end_min": 750, "f": -1.2}])
+    _run(a, 25)
+    assert a.offset_f < -0.5
+    _run(a, 15, start=T0 + timedelta(minutes=25), disturbed=True)
+    assert a.offset_f == 0.0
+
+
 def test_a_hand_on_the_dial_stops_everything_and_answers_the_window():
     hand = datetime(2026, 12, 21, 2, 50)
     a = _ahead(windows=[{"start_min": 900, "end_min": 940, "f": -1.2}])
@@ -315,6 +323,40 @@ def test_only_tossed_episodes_are_evidence():
     assert sk.trial_rows(repo, "protect") == []
 
 
+def test_an_episode_counts_in_the_arm_its_coin_chose():
+    """A protect that acted moves nothing, and a small or cut-short move moves little: both were
+    counted as untreated, so a move that made you reach for the phone counted FOR itself."""
+    repo = _repo()
+    _trial(repo, "protect", 0.9, 0.5, n=6)
+    _trial(repo, "anticipate", 0.9, 0.5, n=6)
+    for i in range(24 * 60 // 5):                      # the water never moved
+        repo.conn.execute("INSERT INTO decisions (ts, night_date, state, target_temp_f) VALUES "
+                          "(?,?,'maintenance',70.0)",
+                          ((T0 - timedelta(days=5) + timedelta(minutes=5 * i)).isoformat(),
+                           "2026-12-15"))
+    for move in ("protect", "anticipate"):
+        rows = sk.trial_rows(repo, move)
+        assert sum(r["applied"] for r in rows) == 6 and len(rows) == 12, move
+        assert all(r["delivered"] for r in rows if r["applied"])
+    t = T0 - timedelta(days=5) + timedelta(hours=1)    # an episode that acted, cut short by hand
+    repo.conn.execute(hp.DDL)
+    repo.conn.execute("INSERT INTO hand_change_log (ts, night, noon_min, delta_f) VALUES (?,?,?,?)",
+                      ((t + timedelta(minutes=5)).isoformat(), "2026-12-15", 700.0, -2.0))
+    got = [r for r in sk.trial_rows(repo, "anticipate") if r["ts"] == t.isoformat()]
+    assert got[0]["applied"] == 1 and got[0]["succeeded"] == 0
+
+
+def test_the_morning_pass_scores_the_night_just_ended(monkeypatch):
+    repo, asked = _repo(), []
+    monkeypatch.setattr(sk, "ticks", lambda conn, night: asked.append(night) or [])
+    monkeypatch.setattr(sk, "score", lambda rows, truth: None)
+    sk.update(repo.conn, datetime(2026, 12, 21, 9, 0), truth={})
+    assert asked[0] == "2026-12-20"
+    asked.clear()
+    sk.update(repo.conn, datetime(2026, 12, 20, 23, 0), truth={})     # tonight is still running
+    assert asked[0] == "2026-12-19"
+
+
 def test_garbage_in_the_log_is_survived():
     repo = _repo()
     for ts, payload in (("bad", "{}"), (T0.isoformat(), "not json"), (T0.isoformat(), None),
@@ -399,6 +441,29 @@ def test_whole_night_a_change_by_hand_is_never_undone_by_the_look_ahead():
             elif since >= la.HAND_QUIET_MIN:
                 diff = ahead[t] - plain[t]
                 assert diff >= -0.05 if to > 70 else diff <= 0.05, (hand, t)
+
+
+def test_the_latest_change_is_remembered_when_the_morning_lets_go_of_the_cool_ones():
+    """Warmer at 23:00, cooler at 02:00: the morning forgets the cooler one's ceiling, and the
+    look-ahead then took "warmer" for your latest word."""
+    c, _ = _night(HABIT, hands=[(datetime(2026, 12, 20, 23, 0), 76.0),
+                                (datetime(2026, 12, 21, 2, 0), 66.0)], minutes=250)
+    c.user_overrides = [x for x in c.user_overrides if x["warmer"]]     # _maybe_begin_morning
+    assert c._latest_hand()["warmer"] is False
+    saved = json.loads(json.dumps(c.bounds_state()))
+    c.last_hand = None
+    c.restore_bounds(saved)                                             # and across a restart
+    assert c._latest_hand()["warmer"] is False and c._latest_hand()["at"].startswith("2026-12-21T02:00")
+    seen = {}
+    c.look_ahead.step = lambda now, **k: seen.update(k) or 0.0
+    from test_thermal_schedule import _frame
+    from sleepctl.models import SleepStage
+    now = datetime(2026, 12, 21, 5, 0)
+    c._look_ahead_tick(now, _frame(now, stage=SleepStage.LIGHT, hr=54.0, move=0.02), c.cfg, None,
+                       disturbed=False)
+    assert seen["hand_warmer"] is False and seen["hand_at"].hour == 2
+    c._reset_session_bounds()
+    assert c._latest_hand() is None                                     # tomorrow starts clean
 
 
 def test_whole_night_simple_mode_is_untouched():

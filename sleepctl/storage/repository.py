@@ -745,7 +745,7 @@ class Repository:
             graded_by = "stager"
             if r["ref_succeeded"] is not None:
                 succeeded, deepened, graded_by = r["ref_succeeded"], r["ref_deepened"], "apple"
-            applied = 1 if r["applied"] in (1, None) else 0
+            applied = arm = 1 if r["applied"] in (1, None) else 0
             delivered = self._steer_event_delivered(r, targets) if applied else None
             # An actuated maneuver whose water never moved is a CONTROL condition, whatever the
             # steerer intended. Through 2026-09-07 every "deepen" resolved against a bed pinned
@@ -756,6 +756,7 @@ class Repository:
                 applied = 0
             out.append({
                 "applied": applied,
+                "arm": arm,                 # as decided, whatever the water did
                 "delivered": delivered,
                 "deepened": int(deepened or 0),
                 "succeeded": int(succeeded or 0),

@@ -1043,6 +1043,10 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                 self._log(f"efficacy trial: tonight is {eff_info['arm']}")
         except Exception as exc:
             self._log(f"efficacy-trial apply skipped: {exc}")
+        # What the night just ended says about the live stages and the look-ahead, and whether
+        # this night is the look-ahead's to vary. It used to be read once per process: a move
+        # judged "off" went on acting, and one night's coin went on being tossed.
+        self._apply_staging_trust()
 
     def _apply_staging_trust(self) -> None:
         """Open or close tonight's trust gate for acting on stage labels (the deepen maneuver),

@@ -107,7 +107,9 @@ def update(conn, now: Optional[datetime] = None, truth: Optional[Dict[float, str
     conn.execute(DDL)
     have = {r[0] for r in conn.execute("SELECT night FROM steer_skill")}
     last = (now - timedelta(hours=12)).date()
-    todo = [(last - timedelta(days=i)).isoformat() for i in range(1, CAL_NIGHTS + 1)]
+    # in the morning ``last`` is the night just ended; from noon on it is tonight
+    ended = 0 if 4 <= now.hour < 12 else 1
+    todo = [(last - timedelta(days=i)).isoformat() for i in range(ended, CAL_NIGHTS + ended)]
     todo = [n for i, n in enumerate(todo) if i < FRESH_DAYS or n not in have][:BACKFILL]
     if truth is None:
         from sleepctl.ml.personal_stager import reference_labels
@@ -211,10 +213,15 @@ def forecast_skill(nights: list) -> dict:
 # ------------------------------------------------------------------------------- the trials
 def trial_rows(repo, move: str) -> List[dict]:
     """The move's coin-tossed episodes with their outcome. What counts as success: no change by
-    hand (anticipate), the stage was reached (ahead), no awakening (protect)."""
-    rows = [r for r in repo.maneuver_records(move) if r.get("randomised")]
+    hand (anticipate), the stage was reached (ahead), no awakening (protect).
+
+    Each episode counts in the arm the coin chose. Judging by whether the water moved (as for
+    deepen) put every protect, whose point is that nothing moves, and every small or cut-short
+    move among the untreated, so a move that made you reach for the phone counted FOR itself."""
+    rows = [dict(r, applied=r["arm"], delivered=True if r["arm"] else None)
+            for r in repo.maneuver_records(move) if r.get("randomised")]
     if move == "protect":
-        return [dict(r, succeeded=0 if r["caused_wake"] else 1, delivered=True) for r in rows]
+        return [dict(r, succeeded=0 if r["caused_wake"] else 1) for r in rows]
     if move == "anticipate":
         try:
             hands = [datetime.fromisoformat(r[0]) for r in

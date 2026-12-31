@@ -159,7 +159,7 @@ class LookAhead:
         if w is not None and allowed(w["f"]):
             ep = self._ep.get("anticipate") or self._begin(
                 "anticipate", now, w["f"], lead_min + w["left_min"], stage, suspended)
-            if ep["act"]:
+            if ep["act"] and not disturbed:    # an awakening is answered first, by its own rules
                 want, why = w["f"], "usual change by hand"
         elif "anticipate" in self._ep:
             self._end("anticipate", now)
