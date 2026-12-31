@@ -8,8 +8,8 @@ debt). Pure: the caller gathers the inputs (``dashboard/api/app/day_features.py`
 What it decides
 ---------------
 * **Call.** RECOVER when the illness watch fires, readiness is low (< 55), HRV is well below or
-  resting heart rate well above your usual, the debt is large (>= 5 h) or last night was 2 h+
-  short. PUSH when readiness is high (>= 78, with HRV or resting heart rate measured), the debt
+  resting heart rate well above your usual, the debt is large (>= 5 h), last night was 2 h+
+  short, or this week's effort is 1.5x your usual with HRV down. PUSH when readiness is high (>= 78, with HRV or resting heart rate measured), the debt
   small and nothing argues against it. Otherwise MAINTAIN.
 * **Training** (the owner logs workouts in another app, Zone): intensity and volume guidance and
   a one-line suggestion, never a programme.
@@ -44,6 +44,7 @@ PUSH_SCORE = 78.0
 RECOVER_SCORE = 55.0
 DEBT_RECOVER_H = 5.0
 DEBT_PUSH_MAX_H = 3.0
+LOAD_HIGH, LOAD_HRV_Z = 1.5, -0.5   # a hard week only means "recover" when HRV agrees
 NOTE = "Wellness guidance from your own baselines, not medical advice."
 
 
@@ -98,6 +99,9 @@ def decide(readiness: Optional[dict], debt_h: Optional[float] = None,
         rec.append(f"{debt_h:.1f} h of sleep debt")
     if sleep_h is not None and sleep_h < need_h - 2.0:
         rec.append(f"only {sleep_h:.1f} h asleep last night")
+    if (isinstance(load, (int, float)) and load >= LOAD_HIGH
+            and isinstance(zh, (int, float)) and zh <= LOAD_HRV_Z):
+        rec.append(f"this week's effort is {load:.1f}x your usual and your HRV is down")
     if rec:
         return {"call": RECOVER, "why": rec}
     known = isinstance(zh, (int, float)) or isinstance(zr, (int, float))

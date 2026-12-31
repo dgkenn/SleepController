@@ -197,14 +197,10 @@ def hr_dip_pct(conn, today: date) -> Optional[float]:
 
 
 def training_load(conn, today: date) -> Optional[float]:
-    """Acute:chronic workout minutes (last 7 days vs the 28-day weekly average)."""
-    end = datetime.combine(today, datetime.min.time())
-    rows = _health_rows(conn, "workout_minutes", end - timedelta(days=28), end)
-    if not rows:
-        return None
-    acute = sum(v for t, v in rows if t >= end - timedelta(days=7))
-    chronic = sum(v for _, v in rows) / 4.0
-    return round(acute / chronic, 2) if chronic >= 30 else None
+    """The last 7 days' effort against your usual week (``learning.training_load``)."""
+    from sleepctl.learning import training_load as tl
+    v = tl.view(conn, today)
+    return v["ratio"] if v else None
 
 
 def readiness(conn, today: Optional[date] = None, debt_h: Optional[float] = None,

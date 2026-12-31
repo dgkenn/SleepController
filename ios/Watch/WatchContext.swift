@@ -21,6 +21,7 @@ struct WatchContextView: View {
                                                    today: model.today, away: away)
             VStack(spacing: 10) {
                 PhaseHeader(phase: phase, away: away)
+                WatchRightNow(phase: phase, now: tl.date, away: away)
                 if away {
                     AwayContent(phase: phase, now: tl.date)
                 } else {
@@ -37,16 +38,12 @@ struct WatchContextView: View {
                         WatchComfortCheck()
                         WatchCheckin()
                         LastNightCard()
-                        WatchDayPlanCard()
-                        DaylightCard(morning: true)
+                        WatchMoreToday(phase: phase, now: tl.date, away: false)
                         WatchBedPrep()
                         WatchDial()
                     case .day:
-                        WatchDayPlanCard()
-                        DaylightCard(morning: false)
-                        WatchMovementLine()
                         CaffeineCard(now: tl.date)
-                        WatchDayCoachCard()
+                        WatchMoreToday(phase: phase, now: tl.date, away: false)
                         WatchBedPrep()
                         WatchDial()
                     case .evening:
@@ -84,14 +81,10 @@ private struct AwayContent: View {
                     WatchCheckin()
                 }
                 LastNightCard()
-                WatchDayPlanCard()
-                DaylightCard(morning: true)
+                WatchMoreToday(phase: phase, now: now, away: true)
             case .day:
-                WatchDayPlanCard()
-                DaylightCard(morning: false)
-                WatchMovementLine()
                 CaffeineCard(now: now)
-                WatchDayCoachCard(bed: false)
+                WatchMoreToday(phase: phase, now: now, away: true)
             case .evening:
                 EveningCard(now: now)
                 if !bare { WatchQuickLogRow() }
@@ -111,6 +104,52 @@ private struct AwayContent: View {
                 }
             }
         }
+    }
+}
+
+/// The one thing worth doing at this hour, the same as the phone's (Shared/RightNow.swift).
+/// Words only: the button for it is in the cards below. Bedtime has its own card.
+private struct WatchRightNow: View {
+    @Environment(WatchModel.self) private var model
+    let phase: DayPhase
+    let now: Date
+    let away: Bool
+
+    var body: some View {
+        if phase != .night, phase != .bedtime,
+           let c = RightNow.card(now: now, today: model.today, status: model.status, away: away) {
+            VStack(spacing: 2) {
+                Label(c.title, systemImage: c.icon).font(.headline)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("watch.now")
+                if let l = c.line {
+                    Text(l).font(.caption2).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+    }
+}
+
+/// The rest of the day's cards, one tap away.
+private struct WatchMoreToday: View {
+    let phase: DayPhase
+    let now: Date
+    let away: Bool
+
+    var body: some View {
+        NavigationLink("More today") {
+            ScrollView {
+                VStack(spacing: 10) {
+                    WatchDayPlanCard()
+                    DaylightCard(morning: phase == .morning)
+                    WatchMovementLine()
+                    WatchDayCoachCard(bed: !away)
+                }
+            }
+            .navigationTitle("More today")
+        }
+        .accessibilityIdentifier("watch.more.today")
     }
 }
 

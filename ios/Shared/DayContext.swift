@@ -80,6 +80,8 @@ public struct WatchToday: Codable, Equatable, Sendable {
     public var room: RoomNow?
     public var dayPlan: DayPlanBrief?     // the morning's call (Shared/DayPlan.swift)
     public var energy: EnergyBrief?
+    public var recap: EveningRecap?       // evenings (Shared/RightNow.swift)
+    public var nap: NapHint?              // midday
 }
 
 public struct Readiness: Codable, Equatable, Sendable {

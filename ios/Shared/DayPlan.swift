@@ -21,6 +21,7 @@ public struct DayPlanBrief: Codable, Equatable, Sendable {
     public var illness: Bool?
     public var tonightComfort: String?
     public var focusWindow: String?
+    public var load: TrainingLoad?
 }
 
 public struct EnergyBrief: Codable, Equatable, Sendable {

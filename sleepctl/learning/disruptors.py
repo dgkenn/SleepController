@@ -153,6 +153,9 @@ def _health_mean_by_day(conn, metric: str) -> Dict[str, float]:
 
 def _health_by_day_raw(conn, metric: str, from_hour: int = 0) -> Dict[str, float]:
     """Sum of a Health metric per local day, counting samples from ``from_hour`` on."""
+    from sleepctl.learning import workouts
+    if metric in workouts.METRICS:             # duplicates and a workout left running: cleaned
+        return workouts.by_day(conn, metric, from_hour)
     out: Dict[str, float] = {}
     try:
         for ts, v in conn.execute("SELECT ts, value FROM apple_health WHERE metric = ?",

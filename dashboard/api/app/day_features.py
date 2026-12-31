@@ -28,7 +28,11 @@ ILLNESS_RECHECK_H = 3.0                  # fallback re-check by day even without
 VITAL_METRICS = {"resting_heart_rate", "heart_rate_variability", "respiratory_rate",
                  "apple_sleeping_wrist_temperature", "sleeping_wrist_temperature"}
 _READINESS_TTL_S = 300.0
+RECAP_FROM_H = 17
+NAP_HOURS = (12, 15)
 _cache: dict = {}
+_loads: dict = {}
+_LOAD_TTL_S = 600.0
 _cache_lock = threading.Lock()
 
 
@@ -272,6 +276,21 @@ def energy_view(repo, audit: Optional[dict] = None, now: Optional[datetime] = No
     return out
 
 
+def _load(repo, at: datetime) -> Optional[dict]:
+    """This week's effort, kept 10 minutes (heart rate minute by minute is a big read)."""
+    from sleepctl.learning import training_load
+    key = ("load", getattr(repo, "path", None), at)
+    with _cache_lock:
+        hit = _loads.get(key)
+        if hit and time.monotonic() - hit[0] < _LOAD_TTL_S:
+            return hit[1]
+    v = training_load.view(repo.conn, now=at)
+    with _cache_lock:
+        _loads.clear()
+        _loads[key] = (time.monotonic(), v)
+    return v
+
+
 def day_plan_view(repo, audit: Optional[dict] = None, now: Optional[datetime] = None) -> dict:
     now = now or datetime.now()
     r = readiness_now(repo, audit, now)
@@ -285,6 +304,12 @@ def day_plan_view(repo, audit: Optional[dict] = None, now: Optional[datetime] = 
             plan = _plan(repo, audit, now, r, ill, focus=f"{bw['start']}–{bw['end']}")
     except Exception:
         energy = None
+    try:
+        # to the hour: the same week all through it, so it is worked out once
+        plan["load"] = _load(repo, now.replace(minute=0, second=0, microsecond=0)
+                             + timedelta(hours=1))
+    except Exception:
+        plan["load"] = None
     plan["date"] = now.date().isoformat()
     plan["generated"] = now.replace(microsecond=0).isoformat()
     plan["illness_watch"] = {k: ill.get(k) for k in ("level", "signals", "headline", "tonight")}
@@ -292,6 +317,17 @@ def day_plan_view(repo, audit: Optional[dict] = None, now: Optional[datetime] = 
         plan["energy"] = {k: energy.get(k) for k in ("summary", "best_window", "dip", "warnings",
                                                      "now")}
     return plan
+
+
+def recap(repo, audit: Optional[dict], now: datetime, bed: Optional[str] = None,
+          illness_level: Optional[str] = None) -> dict:
+    """The evening's one line (``learning.evening_recap``)."""
+    from sleepctl.insight import wiring
+    from sleepctl.learning import evening_recap
+    ctx = wiring.tonight_context(repo.conn, now, debt_h=(audit or {}).get("debt_h"),
+                                 illness_level=illness_level)
+    return evening_recap.build(ctx.get("factors"),
+                               bed or ((audit or {}).get("tonight") or {}).get("in_bed_by"))
 
 
 def add_to_watch_today(repo, out: dict, audit: Optional[dict], now: datetime) -> None:
@@ -309,6 +345,9 @@ def add_to_watch_today(repo, out: dict, audit: Optional[dict], now: datetime) ->
         "bed": bed.get("target"), "wind_down": bed.get("wind_down"),
         "earlier_by_min": bed.get("earlier_by_min"),
         "actions": p.get("actions"), "illness": p.get("illness"),
+        "load": ({k: p["load"].get(k) for k in ("level", "label", "ratio", "text", "week_min",
+                                                "workouts", "easy_min", "moderate_min",
+                                                "hard_min")} if p.get("load") else None),
         "tonight_comfort": p.get("tonight_comfort"), "focus_window": p.get("focus_window"),
         # which markers moved the call (insight.wiring.readiness_drivers)
         "drivers": [{k: d.get(k) for k in ("key", "name", "status", "text")}
@@ -321,3 +360,17 @@ def add_to_watch_today(repo, out: dict, audit: Optional[dict], now: datetime) ->
                          "best_end": (e.get("best_window") or {}).get("end"),
                          "dip": (e.get("dip") or {}).get("clock"),
                          "warnings": (e.get("warnings") or [])[:2]}
+    # what the phone's and the Watch's "Right now" card is chosen from (ios/Shared/RightNow.swift)
+    if RECAP_FROM_H <= now.hour or now.hour < 3:
+        try:
+            out["recap"] = recap(repo, audit, now, bed.get("target"),
+                                 (p.get("illness_watch") or {}).get("level"))
+        except Exception:
+            pass
+    if NAP_HOURS[0] <= now.hour < NAP_HOURS[1]:
+        try:
+            from app import day_coach
+            n = day_coach.nap_coach(repo, now, audit or {})
+            out["nap"] = {"suggest": bool(n.get("suggest")), "reason": n.get("reason")}
+        except Exception:
+            pass

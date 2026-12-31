@@ -147,7 +147,8 @@ def test_day_nudges_once_each_and_switchable(auth_client, monkeypatch):
         assert sent == ["sleepctl-day-nap", "sleepctl-day-shower"]
         # off switch
         r = auth_client.put("/day/nudges/config", json={"monthly": False})
-        assert r.json() == {"nap": True, "shower": True, "monthly": False, "alcohol": True}
+        assert r.json() == {"nap": True, "shower": True, "monthly": False, "alcohol": True,
+                            "recap": True}
         assert "monthly" not in [n["kind"] for n in day_coach.due_day_nudges(repo, first)]
         # never during a sleep session
         monkeypatch.setattr(services, "_in_session", lambda repo: True)
@@ -319,3 +320,44 @@ def test_the_real_estimate_runs_against_the_box_database(auth_client, monkeypatc
         _no_drinks(repo)
         _clear(repo)
         repo.close()
+
+
+def test_the_evening_line_is_pushed_once_and_only_when_something_matters(auth_client, monkeypatch):
+    from app import day_coach, day_features, services
+    monkeypatch.setattr(services, "_in_session", lambda repo: False)
+    monkeypatch.setattr(services, "_phone_push", lambda *a, **k: None)
+    monkeypatch.setattr(day_coach, "_audit",
+                        lambda repo: {"debt_h": 0.0, "tonight": {"in_bed_by": "23:00"}})
+    monkeypatch.setattr(day_features, "illness_view", lambda *a, **k: {"level": "clear"})
+    line = {"text": "Nothing today gets in the way of tonight.", "quiet": True}
+    monkeypatch.setattr(day_features, "recap", lambda *a, **k: line)
+
+    def kinds(at):
+        return [n["kind"] for n in day_coach.send_day_nudges(repo, at)]
+    repo = _repo()
+    try:
+        _clear(repo)
+        at = datetime(2026, 12, 15, 20, 0)
+        assert "recap" not in kinds(at)
+        line.update(text="Late caffeine today, so aim for bed at 23:30, not 23:00.", quiet=False)
+        assert "recap" not in kinds(at.replace(hour=18))        # too early
+        assert "recap" in kinds(at)
+        assert "recap" not in kinds(at.replace(minute=20))      # once an evening
+        from app import notification_prefs
+        assert notification_prefs.kind_for("sleepctl-day-recap")["key"] == "recap"
+    finally:
+        _clear(repo)
+
+
+def test_the_watchs_day_has_what_the_right_now_card_needs(auth_client, monkeypatch):
+    from app import day_features
+    repo = _repo()
+    try:
+        audit = {"debt_h": 5.0, "tonight": {"in_bed_by": "22:30"}}
+        noon, eve = {}, {}
+        day_features.add_to_watch_today(repo, noon, audit, datetime(2026, 12, 15, 13, 0))
+        assert "suggest" in noon["nap"] and "recap" not in noon and "load" in noon["day_plan"]
+        day_features.add_to_watch_today(repo, eve, audit, datetime(2026, 12, 15, 19, 0))
+        assert "short on sleep" in eve["recap"]["text"] and "nap" not in eve
+    finally:
+        _clear(repo)

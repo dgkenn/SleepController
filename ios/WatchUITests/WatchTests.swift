@@ -12,6 +12,16 @@ final class WatchScreensTests: CrawlTestCase {
         crawl("Watch · day", open: { launch(localHour: 13) }, here: onDial)
     }
 
+    func testWatchMoreToday() {
+        crawl("Watch · more today", open: { [unowned self] in
+            launch(localHour: 13)
+            let more = self.app.buttons["watch.more.today"]
+            _ = more.waitForExistence(timeout: 20)
+            for _ in 0..<5 where !more.isHittable { self.app.swipeUp() }
+            if more.exists { more.tap() }
+        }, here: { [unowned self] in self.app.buttons["watch.day.breathe"].exists })
+    }
+
     func testWatchMorning() {
         crawl("Watch · morning", open: { launch(localHour: 7.5) }, here: onDial)
     }
