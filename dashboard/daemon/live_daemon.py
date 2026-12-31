@@ -596,7 +596,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
         if self._simple():
             return []
         t, cfg, conn = self.cfg.tunables, self.cfg, self.repo.conn
-        out = ["deepening", "wake_ramp"]
+        out = ["deepening", "look_ahead", "wake_ramp"]
 
         def add(name, test) -> None:
             try:
@@ -898,14 +898,12 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
             controller.set_warm_pulse_arm(self._warm_pulse_on)
             # Deepening-response: gate tonight's deepen actuation on the learned do-no-harm policy
             # and the n-of-1 control schedule (does cooling actually deepen you, without waking you?).
-            from sleepctl.learning.deepening import (
-                deepening_records, learn_deepening, next_steer_mode)
+            from sleepctl.learning.deepening import deepening_records, learn_deepening
             self._deepen_policy = learn_deepening(deepening_records(self.repo), mode=mode)
-            steer_mode = (next_steer_mode(self._deepen_policy,
-                                          datetime.now().timetuple().tm_yday)
-                          if self._varies("deepening") else "act")
-            controller.set_steer_policy(
-                actuate=self._deepen_policy.enabled and steer_mode == "act")
+            # The control arm is a coin per episode on the nights this experiment owns, so both
+            # arms come from the same nights (it used to be one whole night in four).
+            controller.set_steer_policy(actuate=self._deepen_policy.enabled,
+                                        per_moment=self._varies("deepening"))
             # Personalized awakening prediction: tune the precursor detector to the trajectory that
             # precedes YOUR awakenings (earlier, more accurate pre-emption).
             from sleepctl.learning.wake_causation import awakening_precursor_profile
@@ -1058,6 +1056,18 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
         changed = bool(gate.get("trusted")) != bool(getattr(ctrl, "labels_trusted", False))
         ctrl.labels_trusted = bool(gate.get("trusted"))
         ctrl.labels_trust_reason = gate.get("reason")
+        try:    # ...the same question by question, and what the look-ahead may do tonight
+            from sleepctl.learning import steer_skill
+            pol = steer_skill.policy(self.repo)
+            ctrl.set_look_ahead(pol, randomise=self._varies("look_ahead"))
+            said = ", ".join(f"{m} {v['status']}" for m, v in pol["moves"].items())
+            if said != getattr(self, "_look_ahead_said", None):
+                self._look_ahead_said = said
+                self._log(f"look-ahead: {said}; trust " + ", ".join(
+                    f"{q} {v['trusted']}" for q, v in pol["trust"].items()))
+        except Exception as exc:
+            ctrl.set_look_ahead(None)
+            self._skip("look-ahead policy", exc)
         if changed or getattr(self, "_trust_logged", None) is None:
             self._trust_logged = True
             self._log(f"staging trust gate {'OPEN' if ctrl.labels_trusted else 'closed'}: "

@@ -56,6 +56,10 @@ class WakeDetector:
 
     def __init__(self, min_signals: int = 3, require_independent: bool = True, cfg=None) -> None:
         self.min_signals = min_signals
+        #: The stager's AWAKE has agreed with the reference on enough of this sleeper's nights
+        #: (learning.steer_skill): held for a second tick, it then speaks for two. It still may
+        #: not be the only witness.
+        self.trust_awake = False
         self.cfg = cfg
         # At least one signal must come from OUTSIDE the stage estimator (movement, heart rate
         # or respiration). The stager is allowed to make the case; it is not allowed to be the
@@ -84,6 +88,9 @@ class WakeDetector:
                 groups.add("motion")
             else:
                 groups.add(sig)
+        if (self.trust_awake and "awake_stage" in groups and prev is not None
+                and prev.stage is SleepStage.AWAKE):
+            groups.add("awake_held")
         return len(groups)
 
     def evaluate(

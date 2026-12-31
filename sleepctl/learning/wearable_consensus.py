@@ -968,6 +968,13 @@ def run(repo, **kw) -> dict:
         out["live_sources"] = score_live_sources(repo.conn)
     except Exception as exc:
         out["live_sources"] = {"error": repr(exc)[:200]}
+    # What the bed may steer by: trust per question, honest percentages, the forecast's skill,
+    # and when you usually change the bed yourself (learning.steer_skill).
+    try:
+        from sleepctl.learning.steer_skill import morning
+        out["steer_skill"] = morning(repo)
+    except Exception as exc:
+        out["steer_skill"] = {"error": repr(exc)[:200]}
     return out
 
 

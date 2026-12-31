@@ -23,7 +23,7 @@ KV_KEY = "night_experiment"
 USER = "user_experiment"
 TEMPERATURE = ("bedtime", "overnight")
 OTHERS = ("efficacy", "controller_trial", "efficacy_standing", "auto_program",
-          "preempt_withhold", "preempt_dose", "deepening", "wake_ramp")
+          "preempt_withhold", "preempt_dose", "deepening", "look_ahead", "wake_ramp")
 ALL = TEMPERATURE + OTHERS
 
 
