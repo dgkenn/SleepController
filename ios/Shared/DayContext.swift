@@ -140,9 +140,11 @@ public enum DayContext {
     }
 
     /// The phase. `wake` is this morning's (or the usual) wake; `inBedBy` tonight's bedtime.
+    /// `away`: a night running on the bed is then not yours (someone else in it, or a lie-in
+    /// left running), so the clock decides.
     public static func phase(now: Date, sessionRunning: Bool, today: WatchToday?,
-                             calendar: Calendar = .current) -> DayPhase {
-        if sessionRunning { return .night }
+                             away: Bool = false, calendar: Calendar = .current) -> DayPhase {
+        if sessionRunning && !away { return .night }
         let hour = Double(calendar.component(.hour, from: now))
             + Double(calendar.component(.minute, from: now)) / 60
         // morning: from the wake time (default 05:00) for 3 hours, never past 12:00

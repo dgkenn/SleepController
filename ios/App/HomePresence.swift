@@ -103,6 +103,9 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
 
     private func report(atHome: Bool) {
         Store.shared.atHome = atHome
+        if !atHome {
+            Task { @MainActor in LiveNight.endNow() }
+        }
         Task { try? await APIClient.shared.presence(atHome: atHome, source: "phone") }
     }
 }

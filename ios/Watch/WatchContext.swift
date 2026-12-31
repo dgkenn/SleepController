@@ -7,28 +7,22 @@ import SwiftUI
 ///   evening  - in bed by / lights down, caffeine done, drinks
 ///   bedtime  - "Going to sleep" first
 ///   night    - the dial and "I'm awake" only, dark
-/// ...and with the place: at home the bed's controls; away, the travel plan's light times and
-/// "Track my sleep" (the Watch stream without the bed), the bed folded under "Bed at home".
+/// ...and with the place: at home the bed's controls; away, the day's own cards (plan, daylight,
+/// caffeine, travel light times), "Track my sleep" (the Watch stream without the bed), the bed
+/// folded under "Bed at home". A night running on the bed while you are away is not yours.
 struct WatchContextView: View {
     @Environment(WatchModel.self) private var model
-    @Environment(HeartStreamer.self) private var heart
 
     var body: some View {
         WatchTicking { tl in
-            let phase = DayContext.phase(now: tl.date,
-                                         sessionRunning: model.status?.isSessionRunning ?? false,
-                                         today: model.today)
-            let away = model.place == .away || (model.today?.away ?? false)
+            let away: Bool = model.away
+            let phase: DayPhase = DayContext.phase(now: tl.date,
+                                                   sessionRunning: model.status?.isSessionRunning ?? false,
+                                                   today: model.today, away: away)
             VStack(spacing: 10) {
                 PhaseHeader(phase: phase, away: away)
                 if away {
-                    AwayCard(phase: phase, now: tl.date)
-                    if phase == .bedtime || phase == .night { TrackSleepButton() }
-                    if model.status != nil {
-                        NavigationLink("Bed at home") {
-                            ScrollView { VStack(spacing: 10) { WatchDial(); WatchSleepControls() } }
-                        }
-                    }
+                    AwayContent(phase: phase, now: tl.date)
                 } else {
                     switch phase {
                     case .night:
@@ -36,6 +30,7 @@ struct WatchContextView: View {
                     case .bedtime:
                         BedtimeCard(now: tl.date)
                         WatchSleepControls()
+                        WatchBedPrep()
                         NavigationLink("Breathe") { WatchBreatheView() }
                         WatchDial()
                     case .morning:
@@ -44,6 +39,7 @@ struct WatchContextView: View {
                         LastNightCard()
                         WatchDayPlanCard()
                         DaylightCard(morning: true)
+                        WatchBedPrep()
                         WatchDial()
                     case .day:
                         WatchDayPlanCard()
@@ -51,18 +47,127 @@ struct WatchContextView: View {
                         WatchMovementLine()
                         CaffeineCard(now: tl.date)
                         WatchDayCoachCard()
+                        WatchBedPrep()
                         WatchDial()
                     case .evening:
                         EveningCard(now: tl.date)
                         WatchEveningCheckin()
                         NavigationLink("Breathe") { WatchBreatheView() }
                         WatchQuickLogRow()
+                        WatchBedPrep()
                         WatchDial()
                         WatchSleepControls()
                     }
                 }
             }
         }
+    }
+}
+
+/// Away from home: what is useful anywhere, from the cached day, and the bed folded under
+/// "Bed at home". No dial on top, and nothing here changes the bed.
+private struct AwayContent: View {
+    @Environment(WatchModel.self) private var model
+    @Environment(HeartStreamer.self) private var heart
+    let phase: DayPhase
+    let now: Date
+
+    var body: some View {
+        let bare: Bool = model.today == nil
+        let asleepTime: Bool = phase == .bedtime || phase == .night
+        VStack(spacing: 10) {
+            TripCard()
+            switch phase {
+            case .morning:
+                if NightAtHome.wasHome(marked: UserDefaults.standard.string(forKey: NightAtHome.key), now: now) {
+                    WatchComfortCheck()
+                    WatchCheckin()
+                }
+                LastNightCard()
+                WatchDayPlanCard()
+                DaylightCard(morning: true)
+            case .day:
+                WatchDayPlanCard()
+                DaylightCard(morning: false)
+                WatchMovementLine()
+                CaffeineCard(now: now)
+                WatchDayCoachCard(bed: false)
+            case .evening:
+                EveningCard(now: now)
+                if !bare { WatchQuickLogRow() }
+                NavigationLink("Breathe") { WatchBreatheView(bed: false) }
+            case .bedtime, .night:
+                BedtimeCard(now: now)
+                TrackSleepButton()
+                NavigationLink("Breathe") { WatchBreatheView(bed: false) }
+            }
+            // nothing cached yet: at least the caffeine cutoff and the quick log
+            if bare && phase != .day { CaffeineCard(now: now) }
+            // a night tracked away can be stopped at any hour
+            if heart.running && !asleepTime { TrackSleepButton() }
+            if model.status != nil {
+                NavigationLink("Bed at home") {
+                    ScrollView { BedAtHome() }
+                }
+            }
+        }
+    }
+}
+
+private struct BedAtHome: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            WatchDial()
+            WatchBedPrep()
+            WatchSleepControls()
+        }
+    }
+}
+
+/// "Preheat +3" / "Pre-cool −3" before you get in (Shared/BedPrep.swift).
+private struct WatchBedPrep: View {
+    @Environment(WatchModel.self) private var model
+
+    var body: some View {
+        let info: BedPrepInfo? = model.status?.bedPrep
+        let line: String? = BedPrep.line(info, clock: { (d: Date) -> String in
+            d.formatted(date: .omitted, time: .shortened)
+        })
+        if BedPrep.shows(info: info, sessionRunning: model.status?.isSessionRunning ?? false, away: false) {
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    button(BedPrep.warm, name: "Preheat", level: "+3", tint: WatchTemp.hotter, id: "watch.prep.warm")
+                    button(BedPrep.cool, name: "Pre-cool", level: "−3", tint: WatchTemp.colder, id: "watch.prep.cool")
+                }
+                if model.prepSending { Text("Sending…").font(.caption2).foregroundStyle(.secondary) }
+                if let line {
+                    Text(line).font(.caption2).multilineTextAlignment(.center)
+                    Button("Stop") { Task { await model.setPrep(nil) } }
+                        .tint(.gray)
+                        .disabled(model.prepSending)
+                        .accessibilityIdentifier("watch.prep.stop")
+                }
+                if model.prepFailed {
+                    Text(BedPrep.failed).font(.caption2).foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+    }
+
+    private func button(_ dial: Int, name: String, level: String, tint: Color, id: String) -> some View {
+        Button {
+            Task { await model.setPrep(dial) }
+        } label: {
+            VStack(spacing: 0) {
+                Text(name).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Text(level).font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+        }
+        .tint(tint)
+        .disabled(model.prepSending)
+        .accessibilityIdentifier(id)
     }
 }
 
@@ -154,7 +259,7 @@ private struct CaffeineCard: View {
     let now: Date
     var body: some View {
         let cutoff = model.today?.cutoffToday ?? "14:00"
-        let left = DayContext.minutesUntil(cutoff, now: now) ?? 0
+        let left = Hero.minutesUntilToday(cutoff, now: now) ?? 0
         VStack(spacing: 4) {
             if left > 0 {
                 Text("Coffee is fine until \(cutoff)").font(.caption2)
@@ -214,21 +319,18 @@ private struct BedtimeCard: View {
     }
 }
 
-private struct AwayCard: View {
+/// The travel plan's light and sleep times, while there is a trip.
+private struct TripCard: View {
     @Environment(WatchModel.self) private var model
-    let phase: DayPhase
-    let now: Date
     var body: some View {
-        VStack(spacing: 3) {
-            if let tr = model.today?.travelToday {
-                let dest = tr.destination
+        if let tr = model.today?.travelToday {
+            let dest = tr.destination
+            VStack(spacing: 3) {
                 if let s = dest?.seekLight, s.count == 2 { Text("Seek light \(s[0])–\(s[1])").font(.caption2) }
                 if let a = dest?.avoidLight, a.count == 2 {
                     Text("Avoid light \(a[0])–\(a[1])").font(.caption2).foregroundStyle(.secondary)
                 }
                 if let b = dest?.bed, let w = dest?.wake { Text("Sleep \(b)–\(w) local").font(.caption2) }
-            } else {
-                Text("Away from home: the bed is idle.").font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -242,7 +344,7 @@ private struct TrackSleepButton: View {
             Button("Stop tracking") { Task { await heart.stopByUser() } }.tint(.gray)
                 .accessibilityIdentifier("watch.track.stop")
         } else {
-            Button("Track my sleep") { Task { await heart.start() } }.tint(.indigo)
+            Button("Track my sleep") { Task { await heart.start(awayTracking: true) } }.tint(.indigo)
                 .accessibilityIdentifier("watch.track.start")
         }
     }

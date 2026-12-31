@@ -136,6 +136,10 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var bedSurface: BedSurface?
     /// Auto's warm limit (nil on an older box).
     public var autoLimit: AutoLimit?
+    /// Preheat / pre-cool before bed (nil on an older box). Words: BedPrep.
+    public var bedPrep: BedPrepInfo?
+    /// The phone's geofence, as the box last heard it (nil: not set up, or an older box).
+    public var ownerHome: Bool?
 
     public init() {}
 

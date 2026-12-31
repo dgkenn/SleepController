@@ -40,7 +40,9 @@ import WatchKit
 /// Started by "Going to sleep" on the Watch, or from the iPhone's bedtime action
 /// (`HKHealthStore.startWatchApp` -> `WatchAppDelegate.handle(_:)`). "I'm up" keeps it going for
 /// 3 more minutes (`stopAfterGettingUp`) so the box sees you get out of bed: the heart rate's
-/// jump when you stand is the automatic morning stand test.
+/// jump when you stand is the automatic morning stand test. It also ends by itself
+/// (`StreamLimit`, Shared/AutoOpen.swift) when the night is over some other way, and says why to
+/// the box when it records nothing (`StreamNote`).
 @MainActor
 @Observable
 final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
@@ -116,11 +118,26 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
     /// tap, or two taps) made a second workout session the first never ended.
     private var starting = false
 
-    func start() async {
+    // when it ends by itself, and why nothing was recorded
+    private var limit: StreamLimit?
+    private var limitStopped = false
+    private var lastStatusAsk = Date.distantPast
+    private var heartSeen = false
+    private var motionSeen = false
+    private var pendingNote: String?
+    private var sentNote: String?
+    private var silentTask: Task<Void, Never>?
+    static let askStatusEverySeconds = 120.0
+
+    /// `awayTracking`: "Track my sleep" away from home, with no session on the bed to follow.
+    /// `restart`: after a session that died, the 14 hours go on counting.
+    func start(awayTracking: Bool = false, restart: Bool = false) async {
         stopTask?.cancel(); stopTask = nil; endingAt = nil
         guard !running, !starting else { return }
         starting = true
         defer { starting = false }
+        // one an app update or a crash left running is ended before another is made
+        await recoverLeftRunning()
         do {
             try await authorize()
             let cfg = HKWorkoutConfiguration()
@@ -136,15 +153,144 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             let now = Date()
             s.startActivity(with: now)
             try await b.beginCollection(at: now)
+            // it died while collection was beginning: `sessionDied` has dealt with it
+            guard session === s else { return }
             running = true
             error = nil
             wrist = WristCheck(now: now)
             worn = true
             streamStart = now               // (lastRun kept: a restarted session keeps the spacing)
+            if !restart || limit == nil {
+                limit = StreamLimit(startedAt: now, awayTracking: awayTracking)
+            }
+            lastStatusAsk = now
             startMotion()
+            watchForSilence(from: now)
         } catch {
-            self.error = error.localizedDescription
+            let why: String = error.localizedDescription
+            // a session already started would keep running unseen, one more with each retry
+            await abandonSession()
+            self.error = why
+            await report(StreamNote.startFailed(why))
         }
+    }
+
+    /// Ends the session we hold, if any, and throws its workout away.
+    private func abandonSession() async {
+        let s: HKWorkoutSession? = session
+        let b: HKLiveWorkoutBuilder? = builder
+        session = nil
+        builder = nil
+        running = false
+        guard let s else { return }
+        s.delegate = nil
+        s.end()
+        if let b {
+            try? await b.endCollection(at: Date())
+            b.discardWorkout()
+        }
+    }
+
+    // MARK: a session left running
+
+    private var recovery: Task<Void, Never>?
+
+    /// A workout session outlives the app (an update installed mid-recording, a crash): watchOS
+    /// keeps measuring and bringing the app up, while nothing here reads it. End it and throw it
+    /// away; `startIfNightNeedsIt` / `start` then decide about a fresh one. Asks for nothing.
+    func recoverLeftRunning() async {
+        if let pending = recovery {
+            await pending.value
+            return
+        }
+        guard Store.testBox == nil, session == nil, HKHealthStore.isHealthDataAvailable() else { return }
+        let task = Task { [weak self] () -> Void in
+            await self?.endLeftRunning()
+        }
+        recovery = task
+        await task.value
+        recovery = nil
+    }
+
+    private func endLeftRunning() async {
+        guard let left = await Self.activeSession(in: store), left !== session else { return }
+        let b: HKLiveWorkoutBuilder = left.associatedWorkoutBuilder()
+        left.end()
+        try? await b.endCollection(at: Date())
+        b.discardWorkout()
+        // on its own: a start waiting for this clean-up doesn't wait for the box too
+        Task { [weak self] in await self?.report("ended a workout left running") }
+    }
+
+    /// Nil when there is none, on an error, and when watchOS hasn't answered in 5 s (a night's
+    /// start waits for this).
+    private nonisolated static func activeSession(in store: HKHealthStore) async -> HKWorkoutSession? {
+        await withCheckedContinuation { (done: CheckedContinuation<HKWorkoutSession?, Never>) in
+            let once = OnceAnswer(done)
+            store.recoverActiveWorkoutSession { session, _ in
+                once.resume(session)
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { once.resume(nil) }
+        }
+    }
+
+    /// Three minutes in with neither a heart rate nor movement: tell the box.
+    private func watchForSilence(from started: Date) {
+        heartSeen = false
+        motionSeen = false
+        silentTask?.cancel()
+        silentTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(StreamNote.silentAfterS * 1_000_000_000))
+            guard !Task.isCancelled, let me = self, me.running,
+                  let note = StreamNote.silent(startedAt: started, heartSeen: me.heartSeen,
+                                               motionSeen: me.motionSeen, now: Date()) else { return }
+            await me.report(note)
+        }
+    }
+
+    /// Once per failure: the same words are not sent again until something was recorded.
+    private func report(_ note: String) async {
+        guard Store.testBox == nil, note != sentNote else { return }
+        pendingNote = note
+        await sendNote()
+    }
+
+    private func sendNote() async {
+        guard let note = pendingNote else { return }
+        let level = Double(WKInterfaceDevice.current().batteryLevel)
+        do {
+            try await APIClient.shared.sendWatchBatch([], batteryPct: level >= 0 ? level * 100 : nil,
+                                                      note: note)
+            sentNote = note
+            pendingNote = nil
+        } catch {
+            // kept: sent with the next upload, or at the next failure
+        }
+    }
+
+    /// The box's status, from the app's polls and from this stream's own.
+    func note(status st: BedStatus) {
+        limit?.status(sessionRunning: st.isSessionRunning, at: Date())
+        if !st.isSessionRunning { limitStopped = false }
+        stopIfOver()
+    }
+
+    /// The app's polls stop with the screen off, and the upload's reply says nothing about the
+    /// session: the stream asks now and then itself.
+    private func askStatusIfDue() async {
+        guard running, Date().timeIntervalSince(lastStatusAsk) >= Self.askStatusEverySeconds else { return }
+        lastStatusAsk = Date()
+        if let st = try? await APIClient.shared.status() { note(status: st) }
+    }
+
+    private func stopIfOver() {
+        guard running, !stopping, endingAt == nil, let l = limit,
+              l.shouldStop(now: Date()) else { return }
+        limit = nil
+        // still "running" on the box after 14 hours: not started again until that session ends
+        limitStopped = true
+        // a task of its own: stop() cancels the upload loop this may be called from
+        Task { [weak self] in await self?.stop() }
     }
 
     /// Ends the session and throws the workout away: it is a measurement, not exercise.
@@ -152,11 +298,16 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         stopping = true
         defer { stopping = false }
         stopTask?.cancel(); stopTask = nil; endingAt = nil
+        silentTask?.cancel(); silentTask = nil
         stopBCG()
         stopRun(keep: true)
         stopMotion()
         await upload()
-        guard let s = session else { running = false; return }
+        guard let s = session else {
+            running = false
+            await recoverLeftRunning()
+            return
+        }
         s.end()
         if let b = builder {
             try? await b.endCollection(at: Date())
@@ -185,6 +336,9 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         stopBCG()
         stopRun(keep: true)
         stopMotion()
+        session?.delegate = nil
+        session?.end()
+        builder?.discardWorkout()
         session = nil
         builder = nil
         running = false
@@ -195,14 +349,15 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         Task { [weak self] in
             await self?.upload()
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            await self?.start()
+            await self?.start(restart: true)
         }
     }
 
-    func startIfNightNeedsIt(_ st: BedStatus) {
+    func startIfNightNeedsIt(_ st: BedStatus, presence: Place) {
         // Not under the UI tests (a simulated box): the Health permission sheet the workout asks
         // for covers the night screen and every tap lands on it (2026-12-15 Watch lane).
-        guard Store.testBox == nil, st.needsWatchStream, !running, endingAt == nil,
+        guard Store.testBox == nil, st.needsWatchStream, !running, endingAt == nil, !limitStopped,
+              AutoOpen.allowed(sessionRunning: st.isSessionRunning, presence: presence, now: Date()),
               Date().timeIntervalSince(lastAutoStart) > 60 else { return }
         if let u = userStoppedAt, Date().timeIntervalSince(u) < 12 * 3600 { return }
         lastAutoStart = Date()
@@ -253,6 +408,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(Self.uploadEverySeconds * 1_000_000_000))
                 await self?.upload()
+                await self?.askStatusIfDue()
+                self?.stopIfOver()
             }
         }
     }
@@ -277,6 +434,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
             let c = Actigraphy.counts(magnitudes: mags)
             lastPIM = c.pim
             pim = c.pim
+            motionSeen = true
+            sentNote = nil
             sample["acc"] = c.json(fs: Self.sampleHz)
         }
         if running { worn = wrist.window(pim: pim, at: Date()) }
@@ -301,6 +460,7 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         uploading = true
         defer { uploading = false }
         flushLowRate()
+        await sendNote()
         if !pending.isEmpty {
             let batch = Array(pending.prefix(120))
             let level = Double(WKInterfaceDevice.current().batteryLevel)
@@ -525,8 +685,9 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
                                     didChangeTo toState: HKWorkoutSessionState,
                                     from fromState: HKWorkoutSessionState, date: Date) {
         Task { @MainActor in
+            guard workoutSession === self.session else { return }
             self.running = toState == .running
-            if toState == .ended || toState == .stopped, workoutSession === self.session {
+            if toState == .ended || toState == .stopped {
                 self.sessionDied(toState == .ended ? "ended" : "stopped")
             }
         }
@@ -550,6 +711,8 @@ final class HeartStreamer: NSObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuil
         let bpm = q.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
         Task { @MainActor in
             self.lastBPM = bpm
+            self.heartSeen = true
+            self.sentNote = nil
             self.wrist.heartRate(at: Date())
             self.worn = true
         }
@@ -640,5 +803,25 @@ final class BCGBuffer: @unchecked Sendable {
         let out = s
         s.removeAll()
         return out
+    }
+}
+
+/// A continuation answered by whichever comes first: watchOS or the time limit.
+private final class OnceAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<HKWorkoutSession?, Never>?
+
+    init(_ c: CheckedContinuation<HKWorkoutSession?, Never>) { waiting = c }
+
+    func resume(_ session: HKWorkoutSession?) {
+        lock.lock()
+        let c = waiting
+        waiting = nil
+        lock.unlock()
+        if let c {
+            c.resume(returning: session)
+        } else {
+            session?.end()          // found after the time limit: still not left running
+        }
     }
 }

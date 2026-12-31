@@ -7,14 +7,20 @@ import WatchKit
 /// the stress prompt (Watch/WatchStressCoach.swift).
 struct WatchDayCoachCard: View {
     @Environment(WatchModel.self) private var model
+    /// False away from home: the nap on the bed isn't offered.
+    private let bed: Bool
     @State private var nap: NapCoach?
     @State private var note: String?
     @State private var busy = false
     @State private var stressOn = WatchStressCoach.shared.enabled
 
+    init(bed: Bool = true) {
+        self.bed = bed
+    }
+
     var body: some View {
         VStack(spacing: 6) {
-            if let n = nap, n.suggest == true {
+            if bed, let n = nap, n.suggest == true {
                 Text("Nap 20 min?").font(.headline)
                 if let r = n.reason { Text(r).font(.caption2).multilineTextAlignment(.center) }
                 Button {

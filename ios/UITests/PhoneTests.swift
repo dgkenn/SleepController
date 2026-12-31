@@ -364,6 +364,28 @@ final class PhoneFlowTests: CrawlTestCase {
         }
     }
 
+    /// Preheat, the line with its Stop, then stopped.
+    func testPreheatAndStop() {
+        let flow = "Flow · preheat"
+        launch(localHour: 13)
+        tab("Bed")
+        guard app.buttons["bed.prep.warm"].waitForExistence(timeout: 25) else {
+            return step(flow, "Preheat on the Bed tab", false, describeScreen())
+        }
+        let r0 = box.requestMark, c0 = box.commandMark
+        step(flow, "Preheat +3 is tapped", tapScrolling("bed.prep.warm"))
+        let on = waitCall(Call(method: "POST", path: "/bed/prep", body: ["dial": "3"]),
+                          since: r0, cmdSince: c0)
+        step(flow, "Preheat +3 reaches the bed", on == nil, on ?? "")
+        step(flow, "a Stop button shows while it is on",
+             app.buttons["bed.prep.stop"].waitForExistence(timeout: 20))
+        let r1 = box.requestMark, c1 = box.commandMark
+        step(flow, "Stop is tapped", tapScrolling("bed.prep.stop"))
+        let off = waitCall(Call(method: "POST", path: "/bed/prep/stop"), since: r1, cmdSince: c1)
+        step(flow, "Stop reaches the bed", off == nil, off ?? "")
+        step(flow, "the Stop button goes", waitUntil(20) { !self.app.buttons["bed.prep.stop"].exists })
+    }
+
     /// +/- : the dial moves at once, quick taps go as one request, the bed takes it.
     func testDialTaps() {
         let flow = "Flow · dial +/-"

@@ -117,6 +117,11 @@ struct BedContent: View {
                 BedTopSlot(phase: phase, now: now, go: go)
                 TempControlCard()
                 NightSourceLine()
+                if BedPrep.shows(info: model.status?.bedPrep,
+                                 sessionRunning: model.status?.isSessionRunning ?? false,
+                                 away: model.presence == .away) {
+                    BedPrepCard()
+                }
                 if model.pollTrouble { TroubleRow() }
                 if light { MorningLightRow() }
                 QuickRows(now: now, go: go)
