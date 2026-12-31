@@ -10,7 +10,6 @@ hand changes are part of what a bad night is) and the evening check.
 
 from __future__ import annotations
 
-import json
 from datetime import date, datetime, timedelta
 from typing import Callable, Dict, List, Optional
 
@@ -38,6 +37,8 @@ CREATE TABLE IF NOT EXISTS night_facts (
 """
 _COLS = ("hand_changes", "asked", "ok", "slow", "missed", "auto_asked", "auto_missed", "hr_share",
          "hr_last", "session_min", "version")
+#: columns that need the bed report: a rebuild without it must not blank them
+_FROM_BED = ("asked", "ok", "slow", "missed", "auto_asked", "auto_missed")
 
 
 def ensure(conn) -> None:
@@ -110,6 +111,16 @@ def compute(conn, night: str, bed: Optional[Callable[[str], dict]] = None,
     return out
 
 
+def _keep_bed_facts(conn, night: str, fresh: dict) -> None:
+    """The bed report failed on a rebuild: keep what an earlier pass read from it."""
+    old = load(conn, night).get(night) or {}
+    if old.get("asked") is None:
+        return
+    fresh.update({c: old[c] for c in _FROM_BED})
+    # without the report only the hand changes on record are counted: never fewer than before
+    fresh["hand_changes"] = max(fresh["hand_changes"] or 0, old.get("hand_changes") or 0)
+
+
 def update(conn, now: Optional[datetime] = None, bed: Optional[Callable[[str], dict]] = None,
            version: Optional[str] = None) -> List[str]:
     """Write the finished nights that are fresh, and any missing one still on record."""
@@ -126,6 +137,8 @@ def update(conn, now: Optional[datetime] = None, bed: Optional[Callable[[str], d
         f = compute(conn, night, bed, have.get(night) or (version if back == 1 else None))
         if f is None:
             continue
+        if night in have and f["asked"] is None:
+            _keep_bed_facts(conn, night, f)
         conn.execute(f"INSERT OR REPLACE INTO night_facts (night, {', '.join(_COLS)}, at) VALUES "
                      f"({', '.join('?' * (len(_COLS) + 2))})",
                      (night, *(f[c] for c in _COLS), now.isoformat(timespec="seconds")))

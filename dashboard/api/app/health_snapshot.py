@@ -555,10 +555,20 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "data_center": _data_center_block(repo),
         "biomarkers": _biomarkers_block(repo),
         "insight": _insight_block(repo),
+        "evening_check": _evening_check_block(repo),
         "dreamt": _dreamt_block(_resolve_run_dir(run_dir)),
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }
     return scrub(snapshot)
+
+
+def _evening_check_block(repo) -> dict:
+    """Tonight's check (app/evening_check.py): each item's key and state, no readings."""
+    try:
+        from app import evening_check
+        return evening_check.public_summary(repo)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
 
 
 def _pod_raw_block(repo) -> dict:

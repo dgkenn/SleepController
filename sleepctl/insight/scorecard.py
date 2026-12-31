@@ -98,7 +98,7 @@ def _nights(conn, lo: date, hi: date) -> Dict[str, dict]:
 def _week(rows: List[dict]) -> Dict[str, dict]:
     out: Dict[str, dict] = {}
     asked = sum(r["asked"] or 0 for r in rows)
-    if asked:
+    if asked and sum(1 for r in rows if r["asked"] is not None) >= MIN_NIGHTS:
         ok, slow = sum(r["ok"] or 0 for r in rows), sum(r["slow"] or 0 for r in rows)
         out["bed_obeyed"] = {
             "value": 100.0 * ok / asked, "nights": sum(1 for r in rows if r["asked"]),
