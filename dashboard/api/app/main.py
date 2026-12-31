@@ -2211,7 +2211,7 @@ def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep
             raise HTTPException(422, f"{k} must be true or false")
         if kind is float and (finite_or_none(v) is None or isinstance(v, str)):
             raise HTTPException(422, f"{k} must be a finite number")
-        if k == warm_limit.KEY and not warm_limit.valid(v):
+        if k in (warm_limit.KEY, warm_limit.MORNING_KEY) and not warm_limit.valid(v):
             raise HTTPException(422, f"{k} must be 0 (off) or 65 to 95")
     for k, v in body.values.items():
         old = repo.conn.execute("SELECT value FROM settings_kv WHERE key=?", (k,)).fetchone()
@@ -2236,6 +2236,7 @@ _SETTINGS_KEYS: dict = {
     "bedtime_curve_enabled": bool,
     # Auto is never warmer than this water temperature (0 = off): docs/BED_CONTROL.md.
     warm_limit.KEY: float,
+    warm_limit.MORNING_KEY: float,
     **{k: float for k in ("bedtime_get_in_dial", "bedtime_sleep_dial", "bedtime_cool_hold_min",
                           "bedtime_ramp_min", "bedtime_ready_from_hour")},
     **{k: float for k in ("neutral_temp_f", "deep_bias_temp_f", "wake_ramp_temp_f",
@@ -2265,6 +2266,7 @@ def _config_defaults() -> dict:
         # Simple mode: the bed is your temperature + a bedtime warm start + a rise for the alarm.
         "simple_control": False,
         warm_limit.KEY: warm_limit.DEFAULT_F,
+        warm_limit.MORNING_KEY: warm_limit.MORNING_DEFAULT_F,
         # Your bedtime curve: cool to get in, warming while you fall asleep.
         "bedtime_curve_enabled": True,          # on for the live bed (run_daemon.py)
         "bedtime_get_in_dial": t.bedtime_get_in_dial, "bedtime_sleep_dial": t.bedtime_sleep_dial,

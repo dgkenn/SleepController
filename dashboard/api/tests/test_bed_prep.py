@@ -32,7 +32,7 @@ class Idle(World):
         self.present = present
         self.offs = 0
         self.d.client.live = SimpleNamespace(presence=lambda: self.present, summary=lambda: {})
-        self.d.repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('bed_prep','bed_rest')")
+        self.d.repo.conn.execute("DELETE FROM settings_kv WHERE key IN ('bed_prep','bed_rest','bed_up_off')")
         self.d.repo.conn.commit()
 
         async def off():
@@ -208,3 +208,86 @@ def test_status_says_whether_your_phone_is_home(auth_client):
         assert auth_client.post("/presence", json={"at_home": home, "source": "phone"}
                                 ).status_code == 200
         assert auth_client.get("/status").json()["owner_home"] is home
+
+
+# --- after you get up --------------------------------------------------------------------------
+
+def _got_up(monkeypatch, hour=7):
+    w = Idle(monkeypatch, hour=hour, present=True)
+    w.d._bed_alarm_status = lambda now=None: {"state": "none", "time": None}
+    w.bed.off, night = False, [True]
+    w.d._session_running = lambda: night[0]
+    w.run(120)
+    night[0] = False
+    return w
+
+
+def test_the_bed_goes_off_half_an_hour_after_you_get_up(monkeypatch):
+    w = _got_up(monkeypatch)
+    w.run(20 * 60)                               # still lying there
+    assert w.offs == 0
+    w.present = False
+    w.run(28 * 60)
+    assert w.offs == 0
+    w.run(4 * 60)
+    assert w.offs == 1 and w.bed.off
+    w.run(3600)
+    assert w.offs == 1
+
+
+def test_back_to_bed_starts_the_half_hour_again_and_no_reading_leaves_it_on(monkeypatch):
+    w = _got_up(monkeypatch)
+    w.present = False
+    w.run(25 * 60)
+    w.present = True
+    w.run(120)
+    w.present = False
+    w.run(25 * 60)
+    assert w.offs == 0
+    w = _got_up(monkeypatch)
+    w.present = None
+    w.run(2 * 3600)
+    assert w.offs == 0
+
+
+def test_not_before_the_pods_alarm_nor_up_in_the_night_nor_inside_your_temperature(monkeypatch):
+    w = _got_up(monkeypatch)
+    w.present = False
+    w.d._bed_alarm_status = lambda now=None: {"state": "armed", "time": "08:00"}
+    w.run(50 * 60)
+    assert w.offs == 0
+    w.run(45 * 60)
+    assert w.offs == 1                           # 30 min after it rang
+    w = _got_up(monkeypatch, hour=2)
+    w.present = False
+    w.run(2 * 3600)
+    assert w.offs == 0
+    w = _got_up(monkeypatch)
+    w.present = False
+    w.send("set_temp", {"target_f": 85.0})
+    assert w.run(58 * 60) == 0 and w.offs == 0
+
+
+def test_the_switch_off_survives_a_restart(monkeypatch):
+    w = _got_up(monkeypatch)
+    w.present = False
+    w.d.__dict__.pop("_up_pending", None)
+    w.run(32 * 60)
+    assert w.offs == 1
+
+
+def test_the_morning_limit(monkeypatch):
+    w = Idle(monkeypatch, hour=2, present=True)
+    w.d.repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'auto%max_f'")
+    w.d._session_running = lambda: True
+    assert w.d._auto_max_f() == 78.0
+    w.clock.t = w.clock.t.replace(hour=4)
+    assert w.d._auto_max_f() == 88.0
+    w.d._session_running = lambda: False
+    assert w.d._auto_max_f() == 78.0
+    w.d._session_running = lambda: True
+    w.d.repo.conn.execute("INSERT INTO settings_kv (key, value) VALUES ('auto_max_f', '0')")
+    w.d.__dict__.pop("_auto_max_cache")
+    assert w.d._auto_max_f() == 0.0              # off is off, all night
+    w.d.repo.conn.execute("DELETE FROM settings_kv WHERE key LIKE 'auto%max_f'")
+    w.d.repo.conn.commit()

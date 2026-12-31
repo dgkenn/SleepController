@@ -25,10 +25,14 @@ class AutoLimitMixin:
     AUTO_LIMIT_READ_S = 20.0
 
     def _auto_max_f(self) -> float:
+        """The limit in force now: the night's, or toward morning the higher one."""
         cached = self.__dict__.get("_auto_max_cache")
         mono = time.monotonic()
         if cached is None or not 0.0 <= mono - cached[1] < self.AUTO_LIMIT_READ_S:
-            cached = self.__dict__["_auto_max_cache"] = (warm_limit.read(self.repo.conn), mono)
+            cached = self.__dict__["_auto_max_cache"] = (
+                warm_limit.read(self.repo.conn), mono, warm_limit.read_morning(self.repo.conn))
+        if self._session_running() and warm_limit.is_morning(self._clock_now()):
+            return cached[2]
         return cached[0]
 
     def _auto_cap_level(self) -> Optional[int]:

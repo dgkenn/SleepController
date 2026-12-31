@@ -107,7 +107,7 @@ class LiveDaemon:
                 self.decisions.append(decision)
 
                 level = self.cycle.pending_level(decision, frame, now)
-                max_f = warm_limit.read(self.repo.conn)    # Auto's "never warmer than"
+                max_f = warm_limit.in_force(self.repo.conn, now)    # Auto's "never warmer than"
                 if level is not None and max_f:
                     level = min(level, warm_limit.cap_level(max_f))
                 if level is not None and not dry_run:

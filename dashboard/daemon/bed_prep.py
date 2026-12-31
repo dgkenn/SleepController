@@ -7,6 +7,9 @@
   minutes after the night ended, held an empty bed at 91 F all day and was still in force at
   bedtime. Manual is now only ever chosen (the Manual control, or ``{"manual": true}``).
 * When such a time is up with nobody in bed and no bedtime wait, the side is switched off.
+* After you get up, the bed is switched off once it has been empty for :data:`UP_EMPTY_MIN`
+  minutes (2026-12-27 it ran three hours on an empty bed). Not while an alarm of the Pod's is
+  still to come, inside the window of a temperature you set, or in the bedtime hours.
 * Manual itself on an empty bed: back to Auto and off after :data:`MANUAL_EMPTY_H` hours outside
   the bedtime wait.
 
@@ -28,6 +31,8 @@ class BedPrepMixin:
     #: The bed counts as ready within this many levels (about 1 F).
     PREP_READY_DELTA = 3
     MANUAL_EMPTY_H = 3.0
+    UP_KV_KEY = "bed_up_off"
+    UP_EMPTY_MIN = 30.0
 
     # -- the record: {"kind": "prep"|"app", "dial", "until", "ending"} ------------------
     def _prep_state(self) -> Optional[dict]:
@@ -151,6 +156,70 @@ class BedPrepMixin:
             await self._idle_off("the bed is off: its time was up and nobody is in it")
         except Exception as exc:
             self._skip("the bed's preparation", exc, note="retrying next tick")
+
+    # -- after you get up ---------------------------------------------------------------
+    def _set_up_pending(self, on: bool) -> None:
+        if self.__dict__.get("_up_pending") == on:
+            return
+        self.__dict__["_up_pending"] = on
+        try:
+            self.repo.conn.execute(
+                "INSERT INTO settings_kv (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.UP_KV_KEY, "1" if on else ""))
+            self.repo.conn.commit()
+        except Exception as exc:
+            self._skip("save the morning switch-off", exc)
+
+    def _up_is_pending(self) -> bool:
+        if "_up_pending" not in self.__dict__:
+            try:
+                row = self.repo.conn.execute("SELECT value FROM settings_kv WHERE key=?",
+                                             (self.UP_KV_KEY,)).fetchone()
+                self.__dict__["_up_pending"] = bool(row and row[0])
+            except Exception:
+                self.__dict__["_up_pending"] = False
+        return self.__dict__["_up_pending"]
+
+    def _pod_alarm_ahead(self, now) -> bool:
+        """The Pod still has an alarm to ring this morning (switching the side off may lose it)."""
+        try:
+            bed = self._bed_alarm_status() or {}
+            return (now.hour < 12 and bed.get("state") in ("armed", "still_on")
+                    and str(bed.get("time") or "99") > now.strftime("%H:%M"))
+        except Exception:
+            return False
+
+    async def _tend_after_getting_up(self, now) -> None:
+        """Each control tick: the night is over and the bed has been empty for half an hour."""
+        try:
+            if self._session_running():
+                self._set_up_pending(True)
+                self.__dict__.pop("_up_empty_since", None)
+                return
+            if not self._up_is_pending():
+                return
+            if self._bedtime_hours(now):
+                # up in the night: the bedtime wait keeps the bed ready (bed_rest.py)
+                self.__dict__.pop("_up_empty_since", None)
+                return
+            if self._side_is_off(self._safe_device_status()) is True:
+                self._set_up_pending(False)
+                return
+            if (self.mode != "auto" or not self.power_on or self.paused or self.away
+                    or self._app_hold_active() or self._live_bed_presence() is not False
+                    or self._pod_alarm_ahead(now)):
+                self.__dict__.pop("_up_empty_since", None)
+                return
+            since = self.__dict__.setdefault("_up_empty_since", now)
+            if now - since < timedelta(minutes=self.UP_EMPTY_MIN):
+                return
+            self.__dict__.pop("_up_empty_since", None)
+            self._set_up_pending(False)
+            self._user_override = None
+            await self._idle_off(f"the bed is off: you got up {self.UP_EMPTY_MIN:.0f} minutes ago")
+        except Exception as exc:
+            self._skip("switch the bed off after getting up", exc, note="retrying next tick")
 
     async def _tend_empty_manual(self, now) -> bool:
         if (self.mode != "manual" or self._session_running() or self._app_hold_active()

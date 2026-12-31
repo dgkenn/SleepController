@@ -972,7 +972,7 @@ class SleepController:
             except TypeError:
                 return 0.0
             if to_wake is not None and to_wake < 0:
-                to_wake = None
+                to_wake = 0.0     # sleeping in is still the morning, not the middle of the night
             from sleepctl.learning.autopilot import offset_at, transition_leads
             # Each phase change starts early enough for the bed (measured heat/cool rate and
             # lag) and the skin behind it to arrive by the boundary.
@@ -981,6 +981,7 @@ class SleepController:
                 self.induction_latency,
                 float(getattr(t, "thermal_response_lag_min", 12.0) or 0.0))
             self.autopilot_leads = leads
+            self._maybe_begin_morning(now, to_wake, leads)
             return offset_at(self.autopilot_offsets, max(0.0, since), to_wake, leads)
         if peak <= 0:
             return 0.0
@@ -997,6 +998,41 @@ class SleepController:
         ramp = max(1.0, float(getattr(t, "late_phase_ramp_min", 30.0)))
         return round(peak * min(1.0, (start - mins_to_wake) / ramp), 3)
 
+    #: The bedtime temperature you choose (daemon, from learning.comfort_revealed), or None.
+    learned_bedtime_f: Optional[float] = None
+    #: When tonight's evening bounds gave way to the morning's warmth (None: not yet).
+    morning_begun_at: Optional[datetime] = None
+    #: A cooler change of yours holds as tonight's ceiling at least this long.
+    MORNING_AFTER_COOLER_MIN = 120.0
+
+    def _maybe_begin_morning(self, now: datetime, to_wake: Optional[float], leads: dict) -> None:
+        """Cooling the bed at bedtime says nothing about the morning, when this sleeper warms it
+        (12-25 to 12-29: 66-70 F around 22:00, 85-94 F by 07:00). Its ceiling held all night and
+        blocked the learned morning warmth: it ends once, when the late phase's warm-up starts,
+        and not within two hours of the change. One made after that holds as before."""
+        try:
+            if self.morning_begun_at is not None or to_wake is None:
+                return
+            from sleepctl.learning.autopilot import LATE_MIN, ramp_min
+            o = self.autopilot_offsets or {}
+            mid, late = float(o.get("middle", 0.0)), float(o.get("late", 0.0))
+            if late < mid + 1.0:
+                return
+            if to_wake > LATE_MIN + float(leads.get("middle_late", 0.0)) + ramp_min(mid, late):
+                return
+            last = (getattr(self, "user_overrides", None) or [None])[-1]
+            if last and not last.get("warmer") and last.get("at"):
+                gone = (now - datetime.fromisoformat(str(last["at"]))).total_seconds() / 60.0
+                if gone < self.MORNING_AFTER_COOLER_MIN:
+                    return
+            self.morning_begun_at = now
+            self.session_ceiling_f = None
+            self._cool_chain = None
+            self.user_overrides = [x for x in getattr(self, "user_overrides", [])
+                                   if x.get("warmer")]
+        except Exception:
+            return
+
     def _phase_wake(self, now: datetime, required_wake):
         """The wake the phase schedule counts back from: the alarm, else the habitual wake when
         it belongs to this sleep (after onset, within 14 h of it)."""
@@ -1006,9 +1042,9 @@ class SleepController:
             return None
         m = float(self.habitual_wake_min_of_day)
         cand = now.replace(hour=int(m // 60) % 24, minute=int(m % 60), second=0, microsecond=0)
-        if cand < now - timedelta(hours=2):
-            cand += timedelta(days=1)
         try:
+            if cand <= self._sleep_onset_time:      # (one already past stays: you are sleeping in)
+                cand += timedelta(days=1)
             if not (self._sleep_onset_time < cand <= self._sleep_onset_time + timedelta(hours=14)):
                 return None
         except TypeError:
@@ -2733,9 +2769,10 @@ class SleepController:
             until = getattr(self, "_curve_awake_until", None)
             if (until is not None and now <= until and not self._hand_cooled()
                     and not bool(getattr(t, "settle_cooling_allowed", True))):
-                self.thermal.phase_offset_f = max(
-                    self.thermal.phase_offset_f,
-                    float(getattr(t, "wake_recovery_warm_f", 0.0) or 0.0))
+                warm = float(getattr(t, "wake_recovery_warm_f", 0.0) or 0.0)
+                phase_f = self.thermal.phase_offset_f
+                self.thermal.phase_offset_f = (phase_f + warm if phase_f < 0
+                                               else max(phase_f, warm))
             off = self.thermal.phase_offset_f
             phase = ""
             if self.autopilot_offsets and self._sleep_onset_time is not None:
@@ -2744,8 +2781,8 @@ class SleepController:
                     wake = self._phase_wake(now, required_wake)
                     since = (now - self._sleep_onset_time).total_seconds() / 60.0
                     to_wake = (wake - now).total_seconds() / 60.0 if wake is not None else None
-                    phase = phase_at(max(0.0, since), to_wake if to_wake and to_wake > 0
-                                     else None) + " "
+                    phase = phase_at(max(0.0, since), None if to_wake is None
+                                     else max(0.0, to_wake)) + " "
                 except Exception:
                     phase = ""
             why = f"{phase}phase of your learned curve ({off:+.1f}F)"
@@ -2923,13 +2960,20 @@ class SleepController:
             ramp *= (1.0 - speed)
         lo_f += warm
         hi_f += warm
+        goal = f"warming toward {hi_d:+.0f} to help you fall asleep"
+        done = f"holding {hi_d:+.0f} until you are asleep"
+        learned = self.learned_bedtime_f
+        if learned is not None and float(learned) < hi_f:
+            hi_f = float(learned)
+            goal = f"going to {hi_f:.0f}F, the temperature you choose at bedtime"
+            done = f"holding {hi_f:.0f}F, the temperature you choose at bedtime"
         if mins < hold:
             return lo_f, f"getting in at {lo_d:+.0f}"
         if ramp > 0 and mins < hold + ramp:
             frac = (mins - hold) / ramp
             f = lo_f + frac * (hi_f - lo_f)
-            return f, f"warming toward {hi_d:+.0f} to help you fall asleep"
-        return hi_f, f"holding {hi_d:+.0f} until you are asleep"
+            return f, goal
+        return hi_f, done
 
     def _simple_target(self, state, intent, now, required_wake, cfg):
         """Simple mode's whole control law, or None when it does not apply (off, idle, a nap).
@@ -3474,6 +3518,7 @@ class SleepController:
                 self.session_floor_f = min(floor, chosen)
         self.user_overrides = (getattr(self, "user_overrides", []) + [{
             "prior_target_f": prior, "warmer": bool(warmer), "level": level,
+            "at": now.isoformat(),
             "floor_f": getattr(self, "session_floor_f", None),
             "ceiling_f": getattr(self, "session_ceiling_f", None)}])[-50:]
 
@@ -3534,14 +3579,18 @@ class SleepController:
         floor = getattr(self, "session_floor_f", None)
         ceiling = getattr(self, "session_ceiling_f", None)
         overrides = getattr(self, "user_overrides", [])
-        if floor is None and ceiling is None and not overrides:
+        begun = self.morning_begun_at
+        if floor is None and ceiling is None and not overrides and begun is None:
             return None
         return {"floor_f": floor, "ceiling_f": ceiling,
+                "morning_begun_at": begun.isoformat() if begun else None,
                 "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides)}
 
     def restore_bounds(self, saved: dict) -> None:
         self.session_floor_f = saved.get("floor_f")
         self.session_ceiling_f = saved.get("ceiling_f")
+        begun = saved.get("morning_begun_at")
+        self.morning_begun_at = datetime.fromisoformat(begun) if begun else None
         self._cool_chain = saved.get("chain")
         self.user_overrides = list(saved.get("overrides") or [])
 
@@ -3552,7 +3601,9 @@ class SleepController:
         if self._hand_cooled():
             return
         try:
-            neutral = float(self.thermal.profile.neutral_f)
+            # (measured from where you sleep now: early in the night that can be under neutral)
+            neutral = (float(self.thermal.profile.neutral_f)
+                       + min(0.0, float(getattr(self.thermal, "phase_offset_f", 0.0) or 0.0)))
             last = self._last_target_f
             if (float(getattr(self, "_recovery_warm", 0.0) or 0.0) > 0.0 and last is not None
                     and float(last) <= neutral + 0.05):
@@ -3623,6 +3674,7 @@ class SleepController:
         cold (note_user_override) vanished at 02:00 with the night still running."""
         self.session_floor_f = None
         self.session_ceiling_f = None
+        self.morning_begun_at = None
         self._cool_chain = None
         self.user_overrides = []
 

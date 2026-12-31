@@ -640,6 +640,8 @@ BUTTON_CALLS = [
     ("Auto again", "POST", "/tonight/mode", {"mode": "auto"}, "set_mode", lambda s: s.get("mode") == "auto"),
     ("Never warmer than", "PUT", "/settings", {"values": {"auto_max_f": 78}}, None,
      lambda s: (s.get("auto_limit") or {}).get("on") is True),
+    ("Toward morning", "PUT", "/settings", {"values": {"auto_morning_max_f": 86}}, None,
+     lambda s: (s.get("auto_limit") or {}).get("morning_max_f") == 86),
     # Preheat / pre-cool before getting in
     ("Preheat +3", "POST", "/bed/prep", {"dial": 3}, None,
      lambda s: (s.get("bed_prep") or {}).get("dial") == 3),

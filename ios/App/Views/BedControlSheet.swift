@@ -83,9 +83,45 @@ struct BedControlSheet: View {
                 }
             }
             SendStateLine(phase: model.phase("autoMax"), retry: { retryLimit() })
+            // an older box has no morning limit
+            if shown > 0, model.shownMorningMax > 0 {
+                morningRow
+                SendStateLine(phase: model.phase("morningMax"), retry: { retryMorning() })
+            }
         } footer: {
-            Text(AutoLimitText.help)
+            Text(limitHelp)
         }
+    }
+
+    private var limitHelp: String {
+        guard model.shownAutoMax > 0, model.shownMorningMax > 0 else { return AutoLimitText.help }
+        return AutoLimitText.help + " " + AutoLimitText.morningHelp
+    }
+
+    /// Never below the night's limit: the box would use the night's then.
+    private var morningRow: some View {
+        let low: Double = min(max(model.shownAutoMax, AutoLimitText.lowF), AutoLimitText.highF)
+        let shown: Double = min(max(model.shownMorningMax, low), AutoLimitText.highF)
+        return Stepper(value: Binding<Double>(
+            get: { shown },
+            set: { (f: Double) in setMorning(f) }),
+                       in: low...AutoLimitText.highF, step: 1) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AutoLimitText.morningTitle)
+                Text(AutoLimitText.value(shown)).monospacedDigit().bold()
+            }
+        }
+        .accessibilityIdentifier("control.morningMax")
+    }
+
+    private func setMorning(_ f: Double) {
+        let v: Double = AutoLimitText.clamp(f)
+        Task { await model.setMorningMax(v) }
+    }
+
+    private func retryMorning() {
+        guard let f = model.failedMorningMax else { return }
+        setMorning(f)
     }
 
     private func setLimit(_ f: Double) {

@@ -462,6 +462,7 @@ class Replay:
     def __init__(self, night, repo, clock, findings, limit, deadline):
         self.night, self.repo, self.clock, self.found = night, repo, clock, findings
         self.limit_f, self.limit_fails = limit
+        self.morning_limit_f = None
         self.deadline = deadline
         self.cap_f, self._chain = None, None
         self.hand_level = None
@@ -484,12 +485,18 @@ class Replay:
         if state.value != self.last_state:                  # falling asleep, waking: a cause
             self.last_state = state.value
             self.excused_until = max(self.excused_until, now + timedelta(minutes=10))
-        if self.limit_f and level > self.level_of(self.limit_f) + 1:
-            detail = f"{f:.1f}F against a limit of {self.limit_f:.1f}F"
+        limit_f = self.limit_f
+        if limit_f and self.morning_limit_f and 3.5 <= now.hour + now.minute / 60.0 < 12.0:
+            limit_f = max(limit_f, self.morning_limit_f)       # Auto's own, warm_limit.py
+        if limit_f and level > self.level_of(limit_f) + 1:
+            detail = f"{f:.1f}F against a limit of {limit_f:.1f}F"
             rule = ("wake_ramp_above_limit" if waking else
                     "auto_above_limit" if self.limit_fails else "auto_well_above_neutral")
             self.found.add(rule, night, now, detail)
         cap = None
+        begun = getattr(d.cycle.controller, "morning_begun_at", None)
+        if begun is not None and self._chain and self._chain["at"] < begun:
+            self.cap_f, self._chain = None, None     # the evening's cooling ends (controller)
         if self.cap_f is not None:           # cooling is never pushed under the night's own floor
             cap = max(self.cap_f, float(d.cfg.tunables.maintenance_floor_f))
         if cap is not None and not waking and f > cap + 0.6:
@@ -680,6 +687,15 @@ def _copy_database(source: str, dest: str, deadline: float) -> None:
         src.close()
 
 
+def _morning_limit(conn) -> "float | None":
+    """The higher limit toward morning, or None in software from before it."""
+    try:
+        from sleepctl.controller import warm_limit
+        return warm_limit.read_morning(conn)
+    except (ImportError, AttributeError):
+        return None
+
+
 def _warm_limit(conn, neutral_f: float) -> "tuple[float, bool]":
     """(limit in water °F, whether going over it fails). 0 = switched off. Read the way the
     software itself reads it (its default included)."""
@@ -866,6 +882,7 @@ async def _replay_one(night, repo, clock, found, deadline, latency, software, Ap
         _stub_outside_world(d)
         replay.limit_f, replay.limit_fails = _warm_limit(
             conn, float(d.cycle.controller.thermal.profile.neutral_f))
+        replay.morning_limit_f = _morning_limit(conn)
         return d
 
     await replay.run(make_daemon)

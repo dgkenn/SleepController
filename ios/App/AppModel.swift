@@ -26,6 +26,9 @@ final class AppModel {
     var pendingAutoMax: Double?
     private var pendingAutoMaxAt: Date?
     var shownAutoMax: Double { pendingAutoMax ?? status?.autoLimit?.setting ?? 0 }
+    var pendingMorningMax: Double?
+    private var pendingMorningMaxAt: Date?
+    var shownMorningMax: Double { pendingMorningMax ?? status?.autoLimit?.morningSetting ?? 0 }
     /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
     /// the Bed tab then shows the offline card with direct Eight Sleep control.
     var boxUnreachable = false
@@ -339,6 +342,10 @@ final class AppModel {
             if let p = pendingPower, s.powerOn == p || pendingOld { pendingPower = nil }
             let limitOld = Date().timeIntervalSince(pendingAutoMaxAt ?? .distantPast) > 90
             if let f = pendingAutoMax, s.autoLimit?.shows(f) == true || limitOld { pendingAutoMax = nil }
+            let morningOld = Date().timeIntervalSince(pendingMorningMaxAt ?? .distantPast) > 90
+            if let f = pendingMorningMax, s.autoLimit?.showsMorning(f) == true || morningOld {
+                pendingMorningMax = nil
+            }
             if error != nil && busy == nil { error = nil }
             boxUnreachable = false
             confirmOptimistic(s)
@@ -803,6 +810,24 @@ final class AppModel {
         if phase("autoMax").isFailed, !inFlight.contains("autoMax") {
             failedAutoMax = pendingAutoMax ?? f
             pendingAutoMax = nil
+        }
+    }
+
+    /// ...and the higher one toward morning, the same way.
+    var failedMorningMax: Double?
+
+    func setMorningMax(_ f: Double) async {
+        pendingMorningMax = f
+        pendingMorningMaxAt = Date()
+        failedMorningMax = nil
+        await run("morningMax", latestWins: true, confirm: { (s: BedStatus) -> Bool in
+            s.autoLimit?.showsMorning(f) == true
+        }) {
+            try await self.api.setAutoMorningMax(f)
+        }
+        if phase("morningMax").isFailed, !inFlight.contains("morningMax") {
+            failedMorningMax = pendingMorningMax ?? f
+            pendingMorningMax = nil
         }
     }
 

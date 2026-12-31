@@ -422,7 +422,11 @@ def build_status(repo) -> dict:
 
 def _auto_limit(repo, extra: dict) -> dict:
     max_f = warm_limit.read(repo.conn)
+    al = extra.get("auto_limit") or {}
     return {"max_f": max_f, "on": bool(max_f),
+            # toward morning (03:30 on, a night running) Auto may go up to this
+            "morning_max_f": warm_limit.read_morning(repo.conn),
+            "in_force_f": al.get("max_f") if al.get("max_f") is not None else max_f,
             "limiting": bool(max_f and (extra.get("auto_limit") or {}).get("limiting"))}
 
 

@@ -154,6 +154,8 @@ enum Catalog {
                                               body: ["reason": "unexplained"])]),
         "control.autoMax": Intent(does: "Switches Auto's warm limit on / off",
                                   calls: [Call(method: "PUT", path: "/settings", body: ["values": "*"])]),
+        "control.morningMax": Intent(does: "Sets the higher limit Auto has toward morning",
+                                     calls: [Call(method: "PUT", path: "/settings", body: ["values": "*"])]),
         "bed.surface": Intent(does: "Says how the surface reading differs from the water number",
                               dialog: true),
         "dialog:OK": Intent(does: "Closes the explanation"),

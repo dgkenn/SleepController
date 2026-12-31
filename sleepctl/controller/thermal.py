@@ -241,8 +241,14 @@ class ThermalController:
                     # swallowed by the late-night warmth before), bounded in total.
                     cap = float(getattr(t, "preempt_max_total_f", 2.5) or 0.0)
                     warm = min(cap, max(0.0, phase) + nudge) if cap > 0 else phase + nudge
+                    # ...but late warmth you chose yourself is never cut back to that total
+                    warm = max(warm, phase)
                 else:
                     warm = max(phase, nudge)
+                if phase < 0:
+                    # You sleep this part of the night cooler than your neutral: a rescue is
+                    # measured from there, not a jump back up to the neutral.
+                    warm = phase + nudge
                 target = p.neutral_f + hot_bias + max(0.0, self.ambient_bias_f) + warm
             else:
                 target = neutral + nudge

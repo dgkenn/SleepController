@@ -761,13 +761,17 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                 self._comfort_revealed = {**(rev or {}), "model_neutral_f": model_n,
                                           "neutral_f": new_n, "why": why,
                                           "phase_extra_f": cr.phase_extra(
-                                              (rev or {}).get("phase_f") or {}, new_n)}
+                                              (rev or {}).get("phase_f") or {}, new_n),
+                                          "own_f": cr.own_phases(rev, new_n)}
                 rev = self._comfort_revealed if rev else None
-                if rev and abs(new_n - model_n) > 1e-6:
+                own = (rev or {}).get("own_f") or {}
+                controller.learned_bedtime_f = (new_n + own["early"] if "early" in own else None)
+                if rev and (abs(new_n - model_n) > 1e-6 or own):
                     late = float((rev.get("phase_extra_f") or {}).get("late") or 0.0)
+                    late = max(late, own.get("late", 0.0))
                     comfort = dict(comfort or {})
                     comfort["neutral_f"] = round(new_n, 2)
-                    comfort["cool_edge_f"] = round(new_n - 2.0, 2)
+                    comfort["cool_edge_f"] = round(new_n + min(0.0, own.get("early", 0.0)) - 2.0, 2)
                     comfort["warm_edge_f"] = round(new_n + max(3.0, late + 0.5), 2)
                     # The band is now YOURS, whatever it started from: say so. (setdefault
                     # kept the sweep's "evidence_corrected_2026-08-28" on a band re-centred on
@@ -779,6 +783,10 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
                     controller.thermal.set_measured_neutral(float(comfort["neutral_f"]))
                     self._log(f"comfort: neutral {model_n:.1f}F -> {new_n:.1f}F ({why}); "
                               f"band {comfort['cool_edge_f']}-{comfort['warm_edge_f']}F")
+                    if own:
+                        self._log("comfort: learned apart -- "
+                                  + ", ".join(f"{'bedtime' if k == 'early' else 'morning'} "
+                                              f"{new_n + v:.1f}F" for k, v in own.items()))
             except Exception as exc:
                 self._comfort_revealed = None
                 self._skip("revealed comfort", exc)
@@ -1184,10 +1192,16 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
             # Autopilot's offset there: it may explore warmer, never colder than you chose.
             extra = ((getattr(self, "_comfort_revealed", None) or {}).get("phase_extra_f")
                      or {})
-            if offsets is not None and extra:
+            # ...and a phase learned on its own (bedtime, morning) is where Autopilot starts
+            # from: its offset is on top of it, warmer or cooler alike.
+            own = (getattr(self, "_comfort_revealed", None) or {}).get("own_f") or {}
+            if offsets is not None:
                 for ph, ex in extra.items():
-                    if ph in offsets and ex is not None:
+                    if ph in offsets and ex is not None and ph not in own:
                         offsets[ph] = max(float(offsets[ph]), float(ex))
+                for ph, ex in own.items():
+                    if ph in offsets:
+                        offsets[ph] = round(float(offsets[ph]) + float(ex), 2)
             ctl.autopilot_offsets = offsets
             self.autopilot_plan = cur
         except Exception as exc:
@@ -7110,6 +7124,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMix
         await self._check_delivery(frame)
         await self._defend_app_hold(frame)
         await self._tend_prep(now)
+        await self._tend_after_getting_up(now)
         await self._split_tick()
         await self._watch_sync_backfill()
         await self._eight_backfill()

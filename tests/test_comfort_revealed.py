@@ -253,3 +253,53 @@ def test_one_rescue_towards_cold_moves_at_most_4f():
     _manual(c, datetime(2026, 12, 6, 23, 0), datetime(2026, 12, 7, 8, 0), 60.0)
     n, _ = cr.blend(70.0, cr.revealed(c, datetime(2026, 12, 7, 12, 30)))
     assert n == 77.0
+
+
+# --- bedtime and morning learned apart (2026-12-31) ------------------------------------------
+
+def _owner_night(c, day, early=68.0, middle=75.0, late=88.0, limited=False):
+    """Cooler at 22:00, the middle left to Auto, warmer at 05:00: 12-25 to 12-29."""
+    nxt = day + timedelta(days=1)
+    _hand(c, day.replace(hour=22), early, False)
+    _auto(c, day.replace(hour=23, minute=5), nxt.replace(hour=5), middle)
+    if limited:
+        c.execute("UPDATE state_history SET extra = json_set(extra, '$.auto_limit', "
+                  "json('{\"limiting\": true}')) WHERE ts >= ?", (day.isoformat(),))
+    _hand(c, nxt.replace(hour=5), late, True)
+    c.commit()
+
+
+def test_bedtime_and_morning_are_learned_apart_and_the_neutral_is_the_middle():
+    c = _db()
+    for k in range(5):
+        _owner_night(c, datetime(2026, 12, 25) + timedelta(days=k))
+    rev = cr.revealed(c, datetime(2026, 12, 30, 11))
+    got = rev["learned_f"]
+    assert abs(got["early"] - 68.0) < 0.6 and abs(got["late"] - 88.0) < 0.6
+    n, _ = cr.blend(74.0, rev)
+    assert abs(n - 75.0) < 0.6                         # the evening no longer drags it down
+    own = cr.own_phases(rev, n)
+    assert -8.0 <= own["early"] < -6.0 and 12.0 < own["late"] < 14.0
+
+
+def test_a_few_nights_are_not_enough_to_split_them():
+    c = _db()
+    for k in range(3):
+        _owner_night(c, datetime(2026, 12, 27) + timedelta(days=k))
+    rev = cr.revealed(c, datetime(2026, 12, 30, 11))
+    assert rev["learned_f"] == {} and cr.own_phases(rev, 75.0) == {}
+
+
+def test_a_phase_moves_at_most_4f_a_night_either_way():
+    c = _db()
+    for k, late in enumerate((78.0, 78.0, 78.0, 94.0)):
+        _owner_night(c, datetime(2026, 12, 26) + timedelta(days=k), late=late)
+    rev = cr.revealed(c, datetime(2026, 12, 30, 11))
+    assert abs(rev["learned_f"]["late"] - 82.0) < 0.6
+
+
+def test_autos_own_limit_is_not_your_choice():
+    c = _db()
+    _owner_night(c, datetime(2026, 12, 29), middle=78.0, limited=True)
+    s = cr._samples(c, datetime(2026, 12, 20))["2026-12-29"]
+    assert "middle" not in s and {"early", "late"} <= set(s)
