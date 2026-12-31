@@ -67,6 +67,10 @@ CATALOG: tuple = (
      "tags": ("sleepctl-watch-battery",),
      "why": "About two hours before your usual bedtime, when the Watch will not last the night "
             "(or has not reported lately). Once an evening; not in quiet hours."},
+    {"key": "evening_check", "group": "bed", "title": "Tonight's check",
+     "tags": ("sleepctl-evening-check",),
+     "why": "In the evening, only when the Watch, last night's heart rate, the bed, the alarm "
+            "or the phone needs a look. At most once a night; not in quiet hours."},
     {"key": "system_down", "group": "bed", "title": "The bed's computer needs attention",
      "urgent": True, "tags": (),
      "why": "The computer that steers your bed stopped working properly."},
