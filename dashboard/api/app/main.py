@@ -1463,7 +1463,7 @@ async def apple_export_upload(request: Request, token: str | None = None):
     root = _os.path.dirname(_os.path.abspath(settings.db_path))
     folder = _os.path.join(root, ".run", "imports")
     _os.makedirs(folder, exist_ok=True)
-    path = _os.path.join(folder, f"apple-export-{_dt.now():%Y%m%d-%H%M%S}.zip")
+    path = _os.path.join(folder, f"apple-export-{_dt.now():%Y%m%d-%H%M%S-%f}.zip")
     n, limit = 0, 4 * 1024 ** 3
     with open(path, "wb") as fh:
         async for chunk in request.stream():

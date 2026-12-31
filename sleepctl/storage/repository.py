@@ -126,6 +126,16 @@ def _jload(value) -> dict:
     return json.loads(value)
 
 
+def _action(v) -> CorrectionAction:
+    """A word this version does not know reads as "hold": one such row used to take the whole
+    "why it did that" list down with it."""
+    try:
+        return CorrectionAction(v)
+    except ValueError:
+        return {"warm": CorrectionAction.WARMER, "cool": CorrectionAction.COOLER}.get(
+            v, CorrectionAction.HOLD)
+
+
 class Repository:
     """Read/write access to the sleepctl dataset."""
 
@@ -1127,7 +1137,7 @@ class Repository:
             state=ControllerState(r["controller_state"])
             if r["controller_state"]
             else ControllerState.IDLE,
-            action=CorrectionAction(r["action"]),
+            action=_action(r["action"]),
             magnitude_f=r["magnitude_f"],
             reason=r["reason"],
             held=_i2b(r["held"]),

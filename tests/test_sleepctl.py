@@ -59,6 +59,11 @@ def test_storage_roundtrip():
 
     assert r.recent_nights(5)[-1].temp_profile_summary == {"min": 64}
     assert r.recent_interventions(5)[0].held is True
+    # a row with a word this version does not know must not take the whole list down
+    r.conn.execute("UPDATE interventions SET action = 'warm'")
+    assert r.recent_interventions(5)[0].action is CorrectionAction.WARMER
+    r.conn.execute("UPDATE interventions SET action = 'sideways'")
+    assert r.recent_interventions(5)[0].action is CorrectionAction.HOLD
     assert r.latest_baselines().get("avg_hrv_7d_median") == 68.0
     assert r.get_context("2026-06-23").steps == 8000
     assert r.samples_for_night("2026-06-23")[0].stage is SleepStage.DEEP
