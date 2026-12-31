@@ -835,6 +835,13 @@ class EightSleepDirectClient:
             if d is not None:
                 hr_hist.append((d.timestamp(), v))
 
+        # This session's whole record at its own times, for ml.bed_stager.
+        series = {}
+        for name, key in (("hr", "heartRate"), ("hrv", hrv_key), ("rr", "respiratoryRate"),
+                          ("tnt", "tnt")):
+            pts = [(_parse_iso(t), v) for t, v in clean_series(ts.get(key), key)]
+            series[name] = [(d.timestamp(), v) for d, v in pts if d is not None]
+
         stages = session.get("stages") or []
         stage = stages[-1].get("stage") if stages else None
         sample_ts = _last_ts("heartRate") or _last_ts(hrv_key) or _last_ts("respiratoryRate")
@@ -868,6 +875,7 @@ class EightSleepDirectClient:
             "hrv": _last(hrv_key),
             "hrv_metric": hrv_key,
             "hr_history": hr_hist,
+            "series": series,
             "respiratory_rate": _last("respiratoryRate"),
             "bed_temp_c": _last("tempBedC"),
             "room_temp_c": _last("tempRoomC"),

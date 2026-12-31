@@ -454,7 +454,7 @@ class SleepController:
 
     # ------------------------------------------------------------ staging chain additions
     #: Stage sources from the prior hypnogram / a stale nowcast with no live physiology.
-    WEAK_STAGE_SOURCES = ("prior", "nowcast")
+    WEAK_STAGE_SOURCES = ("prior", "nowcast", "quiet")
 
     def set_personal_staging(self, profile) -> None:
         """The personal staging profile (``learning.personal_staging``): transition matrix,
@@ -636,7 +636,12 @@ class SleepController:
             if getattr(cfg.tunables, "stage_nowcast_enabled", True) and self.pod_stages.segments:
                 nc = sp.nowcast(self.pod_stages, now, onset, cycle_min=cyc, shares=shares,
                                 trans=prof.get("trans") if prof.get("in_use") == "personal" else None)
-            if nc is not None:
+            # Breathing, movement and the phone, read by a model that has beaten the clock on
+            # this sleeper's held-out nights (ml.personal_stager.quiet_model). Still weak.
+            quiet = personal_stager.quiet_probs(frame, cfg)
+            if quiet:
+                p, src = quiet, "quiet"
+            elif nc is not None:
                 p, src = nc[0], "nowcast"
             else:
                 anchor, k = self.pod_stages.cycle_anchor(onset)
@@ -665,12 +670,14 @@ class SleepController:
                     getattr(self, "_sonar_movement", None), now.timestamp()) is True
             except Exception:
                 sonar_restless = False
-            p = sp.weak_evidence(p, movement=frame.movement, breath_cv=cv,
-                                 resp_sd=_resp_sd(frame, getattr(self, "_recent_frames", None)),
-                                 tnt=getattr(frame, "pod_tnt", None),
-                                 awake_movement=float(cfg.tunables.est_stage_awake_movement),
-                                 sonar_restless=sonar_restless)
-            key = "awake" if (src == "nowcast" and p.get("awake", 0.0) >= 0.5) \
+            if src != "quiet":                     # that model has already read these
+                p = sp.weak_evidence(
+                    p, movement=frame.movement, breath_cv=cv,
+                    resp_sd=_resp_sd(frame, getattr(self, "_recent_frames", None)),
+                    tnt=getattr(frame, "pod_tnt", None),
+                    awake_movement=float(cfg.tunables.est_stage_awake_movement),
+                    sonar_restless=sonar_restless)
+            key = "awake" if (src in ("nowcast", "quiet") and p.get("awake", 0.0) >= 0.5) \
                 else sp.argmax(p, sp.SLEEP_CLASSES)
             stage = sp.key_stage(key)
             conf = round(min(sp.WEAK_CONF_CAP, p.get(key, 0.0)), 3)

@@ -1901,6 +1901,26 @@ def night(date: str, repo=Depends(repo_dep), user: str = AuthDep):
     raise HTTPException(404, "night not found")
 
 
+class SharedNightBody(BaseModel):
+    shared: bool
+
+
+@app.get("/nights/{date}/shared")
+def shared_night(date: str, repo=Depends(repo_dep), user: str = AuthDep):
+    """Was there a second person in the bed (learning.shared_nights)? Private: login only."""
+    from sleepctl.learning import shared_nights
+    return shared_nights.view(repo.conn, date)
+
+
+@app.post("/nights/{date}/shared")
+def mark_shared_night(date: str, body: SharedNightBody, repo=Depends(repo_dep), user: str = AuthDep):
+    from sleepctl.learning import shared_nights
+    try:
+        return shared_nights.mark(repo.conn, date, body.shared)
+    except ValueError:
+        raise HTTPException(422, "date must be YYYY-MM-DD")
+
+
 @app.get("/nights/{date}/samples")
 def samples(date: str, repo=Depends(repo_dep), user: str = AuthDep):
     return [

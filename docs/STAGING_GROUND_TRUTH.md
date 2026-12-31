@@ -69,3 +69,24 @@ Sources: Apple Watch Series 8 vs PSG (PMC11511193, PMC12038347); OpenVitals READ
 - The wrist-motion "awake" override is replayed every morning with it off and at other
   thresholds (`learning/motion_wake_tuning.py`) and changes only on a held-out win over 5+
   nights that never catches fewer marked awakenings.
+
+## What the stager learns from, and what it must earn (2026-12-31)
+
+Refitted each morning when anything new has arrived. Everything below is decided on nights the
+model did not see, and reported in the health snapshot (`staging_consensus.personal_stager`).
+
+- **How it is fitted and read** (`personal_stager.tune`): tempered class weights, dropping what is
+  constant over a night, and a causal filter over time. The choice itself is held out too.
+- **The bed's own record** (`ml/bed_stager.py`): heart rate, HRV, breathing and tossing at the time
+  they were *measured*, learned against Apple's stages on Watch nights, then carried forward by the
+  delay that was really there. It joins the model only if it adds 0.02 and wins two nights in three.
+  Eight Sleep's own stages are never a label: that would teach a copy of its opinion.
+  With the Watch on, Eight Sleep may pass on the Watch's heart rate, so heart rate and HRV enter
+  only as changes within the night.
+- **No heart rate at all** (`personal_stager.quiet_model`): breathing, movement, the phone and the
+  clock, used only if it beats the clock alone. It labels the night; the bed never acts on it.
+- **What each app is good at** (`learning/rater_strengths.py`): scored on known awakenings (a tap, a
+  hand on the dial) against how often the app says awake anyway. An app that reliably catches those
+  Apple slept through adds its *awake* to the labels. Deep and REM cannot be settled without EEG.
+- **Shared nights** (`learning/shared_nights.py`): a second person in the bed, by the switch on the
+  night's page or the other side's own profile. Left out of training; never published.

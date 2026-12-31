@@ -57,7 +57,7 @@ _ALIASES = {"wake": "awake", "awake": "awake", "w": "awake", "light": "light", "
 #: Confidence ceiling of a stage with no live physiology behind it (prior / stale nowcast).
 WEAK_CONF_CAP = 0.35
 #: Sources this module emits without live physiology. The controller treats these as weak.
-WEAK_SOURCES = ("prior", "nowcast")
+WEAK_SOURCES = ("prior", "nowcast", "quiet")
 #: Adult norms as shares of SLEEP (not of time in bed): ~61% light, ~17% deep, ~22% REM.
 NORM_SHARES = {"light": 0.61, "deep": 0.17, "rem": 0.22}
 CYCLE_MIN = 90.0

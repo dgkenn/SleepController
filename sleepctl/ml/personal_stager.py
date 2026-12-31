@@ -63,6 +63,22 @@ MIN_NIGHT_EPOCHS = 120
 MAX_TRAIN_NIGHTS = 45
 #: the reference posterior an epoch needs to become a label (wearable_consensus.CONF_MIN)
 LABEL_CONF_MIN = 0.7
+#: how the model is fitted and read, chosen each morning on held-out nights (:func:`tune`).
+#: ``power`` tempers the class weights (1 = every stage counts equally, which over-calls the
+#: rare ones; 0 = as they come); ``lean`` drops what is constant over a night, which a handful
+#: of nights cannot teach; ``smooth`` is how much one epoch may move the filtered answer.
+BASE_CONFIG = {"power": 1.0, "lean": False, "smooth": None}
+TUNE_POWERS, TUNE_SMOOTH = (1.0, 0.5), (None, 0.3, 0.7)
+TUNE_MIN_GAIN, TUNE_MAX_WAKE_LOSS, TUNE_MAX_NIGHTS = 0.02, 0.02, 20
+NIGHT_CONSTANT_GROUPS = ("context", "history", "apple_health", "room")
+#: the smoothing forgets across a gap longer than this many epochs (10 min)
+SMOOTH_MAX_GAP = 20
+#: the model for ticks with NO heart rate (Watch off, Eight Sleep's session closed): only what
+#: still arrives then. Not the bed's own level (the controller sets it from the stage).
+QUIET_GROUPS = ("clock", "circadian", "breathing", "movement", "sonar_movement", "phone", "evidence")
+QUIET_MIN_GAIN, QUIET_MIN_KAPPA = 0.05, 0.10
+#: held-out gain the bed's own record (ml.bed_stager) must bring to become part of the model
+BED_MIN_GAIN, BED_MIN_WINS, BED_MIN_KAPPA = 0.02, 2 / 3, 0.10
 #: confidence the live label carries at most (below a real Pod stage, like every estimate)
 DEFAULT_CONF_CAP = 0.7
 
@@ -142,6 +158,10 @@ FEATURES: List[Tuple[str, str]] = [
     # wrist counts (signals.sonar_motion); ``sonar_move_missing`` is 1 when there is none.
     ("sonar_move", "sonar_movement"), ("sonar_moving_frac", "sonar_movement"),
     ("sonar_still_min", "sonar_movement"), ("sonar_move_missing", "sonar_movement"),
+    # APPENDED 2026-12-31: the bed's record staged at its own time and carried to now
+    # (ml.bed_stager). In the model only once it has earned it (use_bed).
+    ("bed_p_awake", "stack_bed"), ("bed_p_light", "stack_bed"),
+    ("bed_p_deep", "stack_bed"), ("bed_p_rem", "stack_bed"),
 ]
 FEATURE_NAMES: List[str] = [n for n, _ in FEATURES]
 FEATURE_GROUP: Dict[str, str] = dict(FEATURES)
@@ -163,7 +183,7 @@ SIGNAL_INVENTORY: List[dict] = [
     {"signal": "Phone sounds (snore, cough, speech), noise spikes/level, pickups, breath pauses, turns", "lands": "night_events", "groups": ["phone", "evidence"]},
     {"signal": "Phone 1 Hz loudness", "lands": "signal_chunks audio_level", "groups": ["phone"]},
     {"signal": "Phone sonar movement", "lands": "signal_chunks sonar -> recent_sonar_movement", "groups": ["sonar_movement"], "note": "low confidence; only on ticks without live wrist counts"},
-    {"signal": "Pod HR / HRV / breathing (trends, lagged)", "lands": "client._physiology", "groups": ["pod"]},
+    {"signal": "Pod HR / HRV / breathing (trends, lagged)", "lands": "client._physiology", "groups": ["pod", "stack_bed"]},
     {"signal": "Pod toss-and-turn, short awakes, snoring", "lands": "client._physiology", "groups": ["pod"]},
     {"signal": "Pod presence, session gap", "lands": "frame.presence, sensor_inventory", "groups": ["pod"]},
     {"signal": "Eight Sleep stage (lagged, at arrival) + age", "lands": "client._physiology.stage", "groups": ["pod_stage_lagged"]},
@@ -576,6 +596,17 @@ def _pod_feats(frame, now, ctx) -> dict:
     return out
 
 
+def _bed_feats(now, ctx) -> dict:
+    """The bed's own record, staged at the time it was measured and carried to now."""
+    m = (_LIVE_MODEL or {}).get("bed")
+    series = (((ctx or {}).get("pod") or {}).get("phys") or {}).get("series")
+    if not m or not series or now is None:
+        return {}
+    from sleepctl.ml.bed_stager import answer
+    p = answer(m, series, now)
+    return {f"bed_p_{c}": v for c, v in p.items()} if p else {}
+
+
 def _health_feats(now, ctx) -> dict:
     out: dict = {}
     h = (ctx or {}).get("health") or {}
@@ -688,6 +719,7 @@ def compute_epoch(frame, sleep_hr_base=None, recent=None, cfg=None, *, minutes_s
                lambda: _event_feats(now, ctx),
                lambda: _evidence_breath(now, ctx),
                lambda: _pod_feats(frame, now, ctx),
+               lambda: _bed_feats(now, ctx),
                lambda: _health_feats(now, ctx),
                lambda: _context_feats(now, ctx)):
         try:
@@ -761,8 +793,9 @@ def _softmax(Z):
     return E / E.sum(axis=1, keepdims=True)
 
 
-def _fit_lr(D, y, l2: float = 0.02, iters: int = 250, lr: float = 0.08):
-    """Class-weighted multinomial logistic regression (Adam). ``y`` = class indices."""
+def _fit_lr(D, y, l2: float = 0.02, iters: int = 250, lr: float = 0.08, power: float = 1.0):
+    """Class-weighted multinomial logistic regression (Adam). ``y`` = class indices; ``power``
+    tempers the weights."""
     import numpy as np
     n, d = D.shape
     K = len(CLASSES)
@@ -771,6 +804,8 @@ def _fit_lr(D, y, l2: float = 0.02, iters: int = 250, lr: float = 0.08):
     counts = Y.sum(axis=0)
     cw = np.where(counts > 0, n / (K * np.maximum(counts, 1.0)), 0.0)
     cw = np.clip(cw, 0.0, 5.0)
+    if power != 1.0:
+        cw = np.where(counts > 0, cw ** power, 0.0)
     w = cw[y]
     wsum = max(float(w.sum()), 1e-9)
     W = np.zeros((d, K))
@@ -791,11 +826,11 @@ def _fit_lr(D, y, l2: float = 0.02, iters: int = 250, lr: float = 0.08):
     return W, b
 
 
-def fit_model(X, y, names: Sequence[str]) -> dict:
+def fit_model(X, y, names: Sequence[str], power: float = 1.0) -> dict:
     """``X`` (n x len(names), NaN = absent), ``y`` class indices -> a JSON-able model."""
     prep = _fit_prep(X)
     D = _apply_prep(X, prep)
-    W, b = _fit_lr(D, y)
+    W, b = _fit_lr(D, y, power=power)
     return {"version": MODEL_VERSION, "names": list(names), "prep": prep,
             "W": [[round(float(v), 6) for v in r] for r in W], "b": [round(float(v), 6) for v in b],
             "classes": list(CLASSES)}
@@ -822,13 +857,108 @@ def decide(probs: Dict[str, float]) -> str:
     return max(CLASSES, key=lambda c: probs.get(c, 0.0))
 
 
+# ------------------------------------------------------------------------------ over time
+def transitions(nights: List[dict]) -> List[List[float]]:
+    """P(next epoch's stage | this one's) from the reference, lightly smoothed."""
+    import numpy as np
+    C = np.full((4, 4), 0.5) + 10.0 * np.eye(4)
+    for n in nights:
+        t, y = n["t"], n["y"]
+        for k in np.where(np.abs(np.diff(t) - EPOCH_S) < 1.0)[0]:
+            C[y[k], y[k + 1]] += 1.0
+    return [[round(float(v), 6) for v in row] for row in C / C.sum(axis=1, keepdims=True)]
+
+
+def carry(q, trans, epochs: int):
+    """``q`` moved ``epochs`` epochs on by how stages follow each other."""
+    import numpy as np
+    out = np.asarray(q, dtype=float) @ np.linalg.matrix_power(np.asarray(trans, dtype=float), epochs)
+    return out / out.sum()
+
+
+class StageFilter:
+    """A causal filter over the model's answers: what the stage was, moved on by how stages
+    follow each other, then updated by this epoch. One per night of epochs, in order; asking
+    again within the same epoch replaces that epoch's answer."""
+
+    def __init__(self, smooth: dict) -> None:
+        import numpy as np
+        self.A = np.asarray(smooth["trans"], dtype=float)
+        self.beta = float(smooth["beta"])
+        self.max_gap = SMOOTH_MAX_GAP
+        self.prev = self.cur = None                     # (epoch number, probabilities)
+
+    def step(self, unix: float, p):
+        import numpy as np
+        e = int(math.floor(float(unix) / EPOCH_S))
+        if self.cur is not None and self.cur[0] != e:
+            self.prev = self.cur
+        base = self.prev
+        p = np.asarray(p, dtype=float)
+        if base is None or not 0 < e - base[0] <= self.max_gap:
+            q = p
+        else:
+            q = carry(base[1], self.A, e - base[0]) \
+                * np.power(np.maximum(p, 1e-6), self.beta)
+            q = q / q.sum()
+        self.cur = (e, q)
+        return q
+
+
+def _smoothed(P, t, smooth: Optional[dict]):
+    import numpy as np
+    if not smooth:
+        return P
+    f = StageFilter(smooth)
+    return np.vstack([f.step(u, p) for u, p in zip(t, P)])
+
+
 # ------------------------------------------------------------------------------ live
 _LIVE_MODEL: Optional[dict] = None
+_LIVE_FILTER: Optional[StageFilter] = None
 
 
 def set_live_model(model: Optional[dict]) -> None:
-    global _LIVE_MODEL
+    """The model in use. The filter's memory survives a re-read of the same model (every
+    30 min) and starts afresh with a new one."""
+    global _LIVE_MODEL, _LIVE_FILTER
+    old, new = (_LIVE_MODEL or {}).get("smooth"), (model or {}).get("smooth")
+    if old != new or _LIVE_FILTER is None:
+        try:
+            _LIVE_FILTER = StageFilter(new) if new else None
+        except Exception:
+            _LIVE_FILTER = None
     _LIVE_MODEL = model
+
+
+def _live_probs(feats: Dict[str, Optional[float]], now: Optional[float]
+                ) -> Optional[Dict[str, float]]:
+    """The live model's answer now, filtered over the night when the model asks for it."""
+    p = predict_proba(feats, _LIVE_MODEL)
+    if not p or _LIVE_FILTER is None or now is None or not has_core_signal(feats):
+        return p
+    try:
+        q = _LIVE_FILTER.step(now, [p.get(c, 0.0) for c in CLASSES])
+        return {c: float(q[i]) for i, c in enumerate(CLASSES)}
+    except Exception:
+        return p
+
+
+def quiet_probs(frame, cfg=None) -> Optional[Dict[str, float]]:
+    """``{stage: p}`` for a tick with no heart rate, from breathing, movement, the phone and
+    the clock -- only once that model has beaten the clock alone on held-out nights."""
+    q = (_LIVE_MODEL or {}).get("quiet")
+    feats = getattr(frame, "stage_features", None)
+    if not q or not q.get("enabled") or not feats \
+            or not getattr(getattr(cfg, "tunables", None), "personal_stager_live", True):
+        return None
+    if all(feats.get(k) is None for k in ("resp_rate_frame", "br_rate", "sonar_move",
+                                          "movement_index")):
+        return None                                     # only the clock: that is the prior's job
+    try:
+        return predict_proba(feats, q.get("model"))
+    except Exception:
+        return None
 
 
 def refresh_live_model(conn) -> Optional[dict]:
@@ -866,7 +996,7 @@ def live_estimate(frame, sleep_hr_base, recent, cfg, *, minutes_since_start=None
         return None
     if not has_core_signal(feats):
         return None
-    probs = predict_proba(feats, m)
+    probs = _live_probs(feats, _now_unix(frame, getattr(frame, "stage_ctx", None) or {}))
     if not probs:
         return None
     from sleepctl.models import SleepStage
@@ -1061,7 +1191,8 @@ class EpochLogger:
         personal = (pe[0], pe[1]) if pe is not None else None
         if personal is None and _LIVE_MODEL:
             try:
-                pr = predict_proba(feats, _LIVE_MODEL)
+                pr = _live_probs(feats, now.timestamp() if isinstance(now, datetime)
+                                 else float(now))
                 if pr:
                     lab = decide(pr)
                     personal = (lab, pr[lab])
@@ -1220,8 +1351,11 @@ def reference_labels(conn) -> Dict[float, str]:
     try:
         from sleepctl.learning.wearable_consensus import ensure_schema, load_report
         ensure_schema(conn)
-        rows = conn.execute("SELECT epoch_unix, stage, confidence, apple, eightsleep "
-                            "FROM consensus_hypnogram WHERE COALESCE(fallback, 0) = 0").fetchall()
+        from sleepctl.learning.shared_nights import nights as shared_nights
+        shared = shared_nights(conn)              # two people in the bed: not this sleeper's signals
+        rows = [r[1:] for r in conn.execute(
+            "SELECT night_date, epoch_unix, stage, confidence, apple, eightsleep "
+            "FROM consensus_hypnogram WHERE COALESCE(fallback, 0) = 0") if r[0] not in shared]
         # a Pod that only echoes Apple agreeing with Apple confirms nothing
         echo = (((load_report(conn) or {}).get("gates") or {}).get("eightsleep")
                 or {}).get("echoes_apple")
@@ -1233,6 +1367,18 @@ def reference_labels(conn) -> Dict[float, str]:
             out[float(t)] = stage
         elif not echo and apple in CLASSES and apple == eight:
             out[float(t)] = apple
+    # Awake from the app that has proved it catches awakenings Apple sleeps through.
+    try:
+        from sleepctl.learning.rater_strengths import helper
+        app = helper(conn)
+        if app:
+            for nd, t in conn.execute(
+                    f"SELECT night_date, epoch_unix FROM consensus_hypnogram WHERE {app} = 'awake' "
+                    "AND apple IS NOT NULL AND COALESCE(fallback, 0) = 0"):
+                if nd not in shared:
+                    out[float(t)] = "awake"
+    except Exception:
+        pass
     return out
 
 
@@ -1298,6 +1444,7 @@ def training_nights(conn, labels: Optional[Dict[float, str]] = None) -> List[dic
         X = np.array([[it[1]["features"].get(n) if it[1]["features"].get(n) is not None
                        else np.nan for n in FEATURE_NAMES] for it in use], dtype=float)
         nights.append({"night_date": nd, "X": X,
+                       "t": np.array([it[0] for it in use], dtype=float),
                        "y": np.array([CLASSES.index(it[2]) for it in use], dtype=int),
                        "live": [_chain_label(it[1], pod_leads) for it in use]})
     return nights[-MAX_TRAIN_NIGHTS:]
@@ -1311,18 +1458,185 @@ def _kappa(truth: Sequence[str], pred: Sequence[Optional[str]]) -> Optional[floa
     return cohen_kappa([a for a, _ in pairs], [b for _, b in pairs])
 
 
-def validate(nights: List[dict]) -> dict:
-    """Leave-one-night-out: the personal model vs the live chain on the same epochs."""
+def _columns(X, names: Sequence[str]):
+    if list(names) == FEATURE_NAMES:
+        return X
+    return X[:, [FEATURE_NAMES.index(n) for n in names]]
+
+
+def _names(lean: bool, bed: bool = False) -> List[str]:
+    drop = (NIGHT_CONSTANT_GROUPS if lean else ()) + (() if bed else ("stack_bed",))
+    return [n for n in FEATURE_NAMES if FEATURE_GROUP[n] not in drop]
+
+
+def _bed_record(conn, nights: List[dict]) -> Tuple[dict, Optional[dict]]:
+    """Put the bed model's held-out answers into ``nights`` (in place, whatever was logged), so
+    past nights teach how far to trust it. Returns its report and the model fitted on all."""
     import numpy as np
-    per = []
+    from sleepctl.ml import bed_stager
+    cols = [FEATURE_NAMES.index(f"bed_p_{c}") for c in CLASSES]
+    for n in nights:
+        n["X"][:, cols] = np.nan
+    try:
+        ns = bed_stager.nights(conn, reference_labels(conn))
+        ages: Dict[str, list] = {}
+        for t, r in sorted(logged_epochs(conn).items()):
+            a = (r["features"] or {}).get("pod_phys_age_min")
+            if a is not None:
+                ages.setdefault(r["night_date"], []).append((t, float(a)))
+        got = bed_stager.held_out(ns, ages)
+        answers = got.pop("answers")
+        for n in nights:
+            for k, t in enumerate(n["t"]):
+                p = answers.get(float(t))
+                if p:
+                    n["X"][k, cols] = [_r(p[c]) for c in CLASSES]
+        return got, bed_stager.fit(ns)
+    except Exception as exc:
+        return {"nights": 0, "error": repr(exc)[:200]}, None
+
+
+def _fit_on(nights: List[dict], names: Sequence[str], power: float = 1.0) -> dict:
+    import numpy as np
+    X = np.vstack([n["X"][::2] for n in nights])              # neighbours are near-duplicates
+    y = np.concatenate([n["y"][::2] for n in nights])
+    return fit_model(_columns(X, names), y, names, power=power)
+
+
+def _held_out(nights: List[dict], names: Sequence[str], power: float = 1.0) -> list:
+    """Each night's probabilities from a model that never saw it (None with too few others)."""
+    out = []
     for i, nt in enumerate(nights):
-        others = [n for j, n in enumerate(nights) if j != i]
-        if len(others) < 2:
+        others = nights[:i] + nights[i + 1:]
+        out.append(None if len(others) < 2 else
+                   _proba_matrix(_fit_on(others, names, power), _columns(nt["X"], names)))
+    return out
+
+
+def tune(nights: List[dict], base: Optional[list] = None) -> dict:
+    """``{"config", "adopted", "reason", ...}``: how to fit and read the model. Every candidate
+    is scored on held-out nights, and the CHOICE is held out too: each night is judged by the
+    candidate the other nights would have picked, so trying twelve cannot win by luck."""
+    import numpy as np
+    out = {"config": dict(BASE_CONFIG), "adopted": False, "reason": ""}
+    if len(nights) < GATE_MIN_NIGHTS:
+        out["reason"] = f"{len(nights)} night(s), needs {GATE_MIN_NIGHTS}"
+        return out
+    if base is not None:
+        base = base[-TUNE_MAX_NIGHTS:]
+    nights = nights[-TUNE_MAX_NIGHTS:]
+    trans = [transitions(nights[:i] + nights[i + 1:]) for i in range(len(nights))]
+    truth = [[CLASSES[int(k)] for k in n["y"]] for n in nights]
+    asleep = [["awake" if s == "awake" else "light" for s in tr] for tr in truth]
+    configs, K, W = [], [], []
+    for lean in (False, True):
+        for power in TUNE_POWERS:
+            plain = not lean and power == 1.0
+            P = base if plain and base is not None else _held_out(nights, _names(lean), power)
+            for beta in TUNE_SMOOTH:
+                k, w = [], []
+                for i, n in enumerate(nights):
+                    Q = _smoothed(P[i], n["t"], beta and {"trans": trans[i], "beta": beta})
+                    pred = [CLASSES[int(c)] for c in Q.argmax(axis=1)]
+                    k.append(_kappa(truth[i], pred) or 0.0)
+                    w.append(_kappa(asleep[i], ["awake" if s == "awake" else "light"
+                                                for s in pred]) or 0.0)
+                configs.append({"power": power, "lean": lean, "smooth": beta})
+                K.append(k)
+                W.append(w)
+    K, W, n = np.array(K), np.array(W), len(nights)
+    b = configs.index(BASE_CONFIG)
+    picks = [int(((K.sum(axis=1) - K[:, i]) / (n - 1)).argmax()) for i in range(n)]
+    gains = [float(K[picks[i], i] - K[b, i]) for i in range(n)]
+    wake = float(np.mean([W[picks[i], i] - W[b, i] for i in range(n)]))
+    best, gain, wins = int(K.mean(axis=1).argmax()), sum(gains) / n, sum(g > 0 for g in gains)
+    ok = (best != b and gain >= TUNE_MIN_GAIN and wins > n / 2 and wake >= -TUNE_MAX_WAKE_LOSS)
+    out.update({"adopted": bool(ok), "nights": n, "gain": round(gain, 3), "wins": int(wins),
+                "wake_gain": round(wake, 3), "kappa_before": round(float(K[b].mean()), 3),
+                "kappa_best": round(float(K[best].mean()), 3), "best": configs[best]})
+    if ok:
+        out["config"] = dict(configs[best])
+    out["reason"] = (f"held-out gain {gain:+.3f} over {n} nights, better on {wins}, awake "
+                     f"{wake:+.3f}: " + ("adopted" if ok else "the plain model stays"))
+    return out
+
+
+def use_bed(nights: List[dict], cfg: dict) -> dict:
+    """``{"used", "reason"}``: does the bed's own record, staged at the time it was measured and
+    carried to now (:mod:`sleepctl.ml.bed_stager`), make the model better on held-out nights?"""
+    import numpy as np
+    out: dict = {"used": False}
+    recent = nights[-TUNE_MAX_NIGHTS:]
+    col = FEATURE_NAMES.index("bed_p_light")
+    have = sum(bool(np.isfinite(n["X"][:, col]).any()) for n in recent)
+    if have < GATE_MIN_NIGHTS:
+        out["reason"] = f"{have} night(s) with the bed's record, needs {GATE_MIN_NIGHTS}"
+        return out
+    ks = []
+    for bed in (False, True):
+        P = _held_out(recent, _names(cfg["lean"], bed), cfg["power"])
+        ks.append([])
+        for i, n in enumerate(recent):
+            Q = _smoothed(P[i], n["t"], cfg["smooth"] and {
+                "trans": transitions(recent[:i] + recent[i + 1:]), "beta": cfg["smooth"]})
+            ks[-1].append(_kappa([CLASSES[int(c)] for c in n["y"]],
+                                 [CLASSES[int(c)] for c in Q.argmax(axis=1)]) or 0.0)
+    gains = [b - a for a, b in zip(*ks)]
+    gain, wins = sum(gains) / len(gains), sum(g > 0 for g in gains)
+    out.update({"used": bool(gain >= BED_MIN_GAIN and wins >= BED_MIN_WINS * len(gains)),
+                "gain": round(gain, 3), "wins": wins, "nights": len(gains)})
+    out["reason"] = (f"held-out gain {gain:+.3f} over {len(gains)} nights, better on {wins}: "
+                     + ("in use" if out["used"] else "not used"))
+    return out
+
+
+def _clock_only(mso: float) -> str:
+    from sleepctl.controller.stage_prior import SLEEP_CLASSES, argmax, cycle_prior
+    return argmax(cycle_prior(mso), SLEEP_CLASSES)
+
+
+def quiet_model(nights: List[dict]) -> dict:
+    """The model for ticks without a heart rate, and whether it earned its place: held-out,
+    after sleep onset, against what is used today (where in a sleep cycle the clock says)."""
+    names = [n for n in FEATURE_NAMES if FEATURE_GROUP[n] in QUIET_GROUPS]
+    out: dict = {"enabled": False, "nights": 0}
+    if len(nights) < 3:
+        out["reason"] = f"{len(nights)} night(s), needs {GATE_MIN_NIGHTS}"
+        return out
+    col, per = FEATURE_NAMES.index("mins_since_onset"), []
+    recent = nights[-TUNE_MAX_NIGHTS:]
+    for n, P in zip(recent, _held_out(recent, names)):
+        use = [k for k, m in enumerate(n["X"][:, col]) if m == m and m >= 0.0]
+        if len(use) < MIN_NIGHT_EPOCHS:
             continue
-        Xtr = np.vstack([n["X"][::2] for n in others])        # neighbours are near-duplicates
-        ytr = np.concatenate([n["y"][::2] for n in others])
-        m = fit_model(Xtr, ytr, FEATURE_NAMES)
-        P = _proba_matrix(m, nt["X"])
+        truth = [CLASSES[int(n["y"][k])] for k in use]
+        a = _kappa(truth, [CLASSES[int(P[k].argmax())] for k in use])
+        c = _kappa(truth, [_clock_only(float(n["X"][k, col])) for k in use])
+        if a is not None and c is not None:
+            per.append((a, c))
+    n = len(per)
+    out["nights"] = n
+    if not n:
+        out["reason"] = "no night with enough labelled sleep"
+        return out
+    ka, kc = sum(a for a, _ in per) / n, sum(c for _, c in per) / n
+    wins = sum(a > c for a, c in per)
+    out.update({"kappa": round(ka, 3), "kappa_clock": round(kc, 3), "wins": wins,
+                "enabled": bool(n >= GATE_MIN_NIGHTS and ka >= QUIET_MIN_KAPPA
+                                and ka - kc >= QUIET_MIN_GAIN and wins > n / 2)})
+    out["reason"] = (f"without a heart rate: held-out kappa {ka:.3f} against {kc:.3f} from the "
+                     f"clock alone over {n} night(s), better on {wins}")
+    out["model"] = _fit_on(nights, names)
+    return out
+
+
+def validate(nights: List[dict], held: Optional[list] = None) -> dict:
+    """Leave-one-night-out: the personal model vs the live chain on the same epochs."""
+    per = []
+    held = _held_out(nights, _names(False)) if held is None else held
+    for nt, P in zip(nights, held):
+        if P is None:
+            continue
         pred = [CLASSES[int(k)] for k in P.argmax(axis=1)]
         truth = [CLASSES[int(k)] for k in nt["y"]]
         both = [k for k, lv in enumerate(nt["live"]) if lv is not None]
@@ -1373,6 +1687,21 @@ def _coverage(nights: List[dict]) -> Dict[str, float]:
     return out
 
 
+def _learned_from(conn, nights: List[dict]) -> str:
+    """A fingerprint of everything a fit depends on."""
+    import hashlib
+    h = hashlib.sha256(f"{MODEL_VERSION} {len(FEATURE_NAMES)}".encode())
+    for n in nights:
+        h.update(n["night_date"].encode() + n["t"].tobytes() + n["y"].tobytes() + n["X"].tobytes())
+        h.update(repr(n["live"]).encode())
+    try:
+        for row in conn.execute("SELECT day, fetched FROM eight_nights ORDER BY day"):
+            h.update(repr(tuple(row)).encode())
+    except Exception:
+        pass
+    return h.hexdigest()
+
+
 def train(conn, *, force_enable: Optional[bool] = None) -> dict:
     """The nightly pass (``wearable_consensus.run``): prune the log, validate, fit on every
     night, store model + status. Never raises."""
@@ -1402,19 +1731,46 @@ def train(conn, *, force_enable: Optional[bool] = None) -> dict:
         rec["enabled"] = False
         _kv_set(conn, rec)
         return status
+    # The pass takes a minute or two and follows every Health upload: nothing new, nothing to do.
+    was, stamp = _kv_get(conn) or {}, _learned_from(conn, nights)
+    if force_enable is None and was.get("learned_from") == stamp and was.get("model"):
+        return {k: v for k, v in was.items() if k != "model"}
+    status["learned_from"] = stamp
     try:
-        import numpy as np
-        val = validate(nights)
+        bed, bed_fitted = _bed_record(conn, nights)
+        held = _held_out(nights, _names(False))
+        val = validate(nights, held)
         ok, reason = gate(val)
         if force_enable is not None:
             ok = bool(force_enable)
-        X = np.vstack([n["X"][::2] for n in nights])
-        y = np.concatenate([n["y"][::2] for n in nights])
-        model = fit_model(X, y, FEATURE_NAMES)
+        try:
+            tuned = tune(nights, held)
+        except Exception as exc:
+            tuned = {"config": dict(BASE_CONFIG), "adopted": False,
+                     "reason": f"failed: {exc!r}"[:200]}
+        cfg = tuned["config"]
+        try:
+            bed["model_gain"] = (use_bed(nights, cfg) if (bed.get("kappa") or 0.0) >= BED_MIN_KAPPA
+                                 else {"used": False, "reason": "on its own it does not follow "
+                                                                "the stages yet"})
+        except Exception as exc:
+            bed["model_gain"] = {"used": False, "reason": f"failed: {exc!r}"[:200]}
+        model = _fit_on(nights, _names(cfg["lean"], bed["model_gain"]["used"]), cfg["power"])
+        if bed_fitted:
+            model["bed"] = bed_fitted
+        if cfg["smooth"]:
+            model["smooth"] = {"trans": transitions(nights), "beta": cfg["smooth"]}
+        try:
+            quiet = quiet_model(nights)
+        except Exception as exc:
+            quiet = {"enabled": False, "reason": f"failed: {exc!r}"[:200]}
+        if quiet.get("model"):
+            model["quiet"] = {"enabled": quiet["enabled"], "model": quiet.pop("model")}
         status.update({"enabled": bool(ok), "reason": reason,
                        "held_out": {k: val.get(k) for k in ("nights", "kappa_personal",
                                                              "kappa_live", "gain", "wins")},
                        "per_night": val.get("per_night", []),
+                       "tuning": tuned, "no_heart_rate": quiet, "bed_record": bed,
                        "coverage": _coverage(nights)})
         _kv_set(conn, {**status, "model": model})
     except Exception as exc:
@@ -1432,7 +1788,8 @@ def status(conn, *, detail: bool = False) -> dict:
                "reason": "not trained yet (needs logged nights; trains with the morning consensus)"}
     else:
         out = {k: rec.get(k) for k in ("trained_at", "feature_version", "nights", "epochs",
-                                       "enabled", "reason", "held_out", "coverage")}
+                                       "enabled", "reason", "held_out", "coverage",
+                                       "tuning", "no_heart_rate", "bed_record")}
         out["has_model"] = bool(rec.get("model"))
         if detail:
             out["per_night"] = rec.get("per_night")
