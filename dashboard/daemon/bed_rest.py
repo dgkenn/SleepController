@@ -23,7 +23,7 @@ class BedRestMixin:
     #: Your own commands that mean someone wants the bed (off and stop do not).
     TOUCH_COMMANDS = frozenset({
         "set_temp", "nudge_temp", "set_mode", "power_on", "induce_sleep", "start_nap",
-        "start", "resume", "away_off", "safe_default", "end_session", "woke_up"})
+        "start", "resume", "away_off", "safe_default", "end_session", "woke_up", "bed_prep"})
 
     def _rest_state(self) -> dict:
         st = self.__dict__.get("_rest")
@@ -95,6 +95,8 @@ class BedRestMixin:
         hours = float(getattr(t, "empty_bed_off_hours", 3.0) or 0.0)
         if hours <= 0:
             return False
+        if self._app_hold_active():
+            return False                 # a temperature of yours (or a preheat) has its window
         evening = (now - timedelta(hours=12)).date()
         st = self._rest_state()
         if st.get("evening") != evening.isoformat():

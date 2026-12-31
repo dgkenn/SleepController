@@ -371,6 +371,9 @@ def build_status(repo) -> dict:
         "confidence": rt.get("confidence"),
         "power_on": extra.get("power_on", True),
         "away": extra.get("away", False),
+        # Your phone's own home / away (its geofence; null = not set up): the Watch has none and
+        # must not open by itself for a night you are not in
+        "owner_home": presence_state(repo).get("at_home"),
         "wake": extra.get("wake"),
         "target_level": rt.get("target_level"),                    # commanded device level
         "device_level": extra.get("device_level"),                 # bed's reported actual level
@@ -384,6 +387,8 @@ def build_status(repo) -> dict:
         "hold": extra.get("hold"),
         # Your own temperature: sending | on | not_following, until when (daemon app_hold.py)
         "app_hold": extra.get("app_hold"),
+        # Preheat / pre-cool before you get in (daemon bed_prep.py); null until the daemon has it
+        "bed_prep": extra.get("bed_prep"),
         "bed_delivery": extra.get("bed_delivery"),
         # Auto's "never warmer than" limit (the setting itself, so a change shows at once)
         "auto_limit": _auto_limit(repo, extra),
@@ -2389,6 +2394,18 @@ def note_watch_worn(repo, worn: bool, source: str = "apple_watch") -> bool:
         return True
     except Exception:
         return False
+
+
+def note_watch_problem(repo, note: str) -> None:
+    """The Watch says why it is not recording: kept for the health report and the log."""
+    text = " ".join(str(note).split())[:200]
+    try:
+        _kv_set_json(repo, "watch_problem", {"note": text,
+                                             "at": datetime.now(timezone.utc).isoformat()})
+        repo.log_event("sensor", "warn", "watch_not_recording",
+                       f"Apple Watch is not recording: {text}", {})
+    except Exception:
+        pass
 
 
 def _push_wearable_link(repo, kind: str, title: str, body: str, now: datetime) -> None:

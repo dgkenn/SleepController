@@ -858,6 +858,15 @@ def _controller_block(repo) -> dict:
     return out
 
 
+def _watch_problem(repo) -> "dict | None":
+    try:
+        row = repo.conn.execute("SELECT value FROM settings_kv WHERE key='watch_problem'").fetchone()
+        rec = json.loads(row[0]) if row and row[0] else None
+        return {"note": str(rec.get("note"))[:200], "at": rec.get("at")} if rec else None
+    except Exception:
+        return None
+
+
 def _wearable_block(repo, run_dir) -> dict:
     """The armband pipeline verdict -- connected / streaming / consumed -- without biometrics.
 
@@ -885,6 +894,8 @@ def _wearable_block(repo, run_dir) -> dict:
         "hr_stage": _stage(pl.get("hr")), "ppi_stage": _stage(pl.get("ppi")),
         "acc_stage": _stage(pl.get("acc")),
         "battery_pct": (pl.get("battery") or {}).get("pct"),
+        # why the Watch says it is not recording (its own words, scrubbed like everything here)
+        "watch_problem": _watch_problem(repo),
         "receivers": [{k: r.get(k) for k in ("source", "state", "streams", "age_s")}
                       for r in (pl.get("receivers") or [])],
         "used": {

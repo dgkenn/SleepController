@@ -232,10 +232,11 @@ def test_only_you_end_it_early(monkeypatch, cmd):
 
 
 def test_before_the_night_starts_it_is_locked_too(monkeypatch):
-    """Outside a night a change sets Manual (docs/FEATURES.md); nothing guarded that before."""
+    """Outside a night a change is held for its window like in one (it used to switch the bed to
+    Manual, which never ends: 2026-12-30, test_bed_prep.py); nothing guarded that before."""
     w = World(monkeypatch, session=False)
     lv = w.tap(20)
-    assert w.d.mode == "manual"
+    assert w.d.mode == "auto"
     w.run(60)
     w.bed.target = -40
     assert w.run(120) <= 24 and w.bed.target == lv

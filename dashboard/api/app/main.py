@@ -1210,6 +1210,8 @@ class WatchBatchBody(BaseModel):
     apply unchanged)."""
     samples: list[dict] = Field(default_factory=list, max_length=120)
     battery_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    #: Why the Watch is not recording ("start failed: ...", "no heart rate 3 min").
+    note: str | None = Field(default=None, max_length=200)
 
 
 @app.post("/watch/ingest")
@@ -1232,12 +1234,17 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
             worn_now = smp["worn"]
     changed = services.note_watch_worn(repo, worn_now) if worn_now is not None else False
     now = _time.monotonic()
-    if worn_now is not False and (changed or now - _hds_last_link >= _HDS_LINK_EVERY_S):
+    # A batch without a window is only its battery (or a note): the app is there, but nothing is
+    # being measured. 2026-12-23 to 12-30 those read as "connected" all week.
+    if body.samples and worn_now is not False and (
+            changed or now - _hds_last_link >= _HDS_LINK_EVERY_S):
         services.ingest_hr(repo, {"link": "connected", "source": "apple_watch",
                                   "streams": ["HR + motion (Apple Watch app)"]})
         _hds_last_link = now
     if body.battery_pct is not None:
         services.ingest_hr(repo, {"battery_pct": body.battery_pct, "source": "apple_watch"})
+    if body.note:
+        services.note_watch_problem(repo, body.note)
     ok = bad = 0
     for smp in body.samples:
         if not isinstance(smp, dict):
@@ -1775,6 +1782,27 @@ def set_temp(body: TempBody, repo=Depends(repo_dep), user: str = AuthDep):
     if body.source:
         p["source"] = body.source
     return _enqueue(repo, "set_temp", p)
+
+
+class BedPrepBody(BaseModel):
+    dial: int = Field(ge=-5, le=5)
+
+
+@app.post("/bed/prep")
+def bed_prep(body: BedPrepBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """Preheat (+) or pre-cool (-) the bed before you get in: held 90 min, then Auto
+    (daemon bed_prep.py). /status ``bed_prep`` says when it is on and when it is ready."""
+    if body.dial == 0:
+        raise HTTPException(422, "dial must be warmer (+1 to +5) or colder (-1 to -5)")
+    state = str(bridge.read_runtime_state(repo.conn).get("state") or "idle").lower()
+    if state not in ("idle", "off", "stopped"):
+        raise HTTPException(409, "a night is running: change the temperature instead")
+    return {"ok": True, **_enqueue(repo, "bed_prep", {"dial": body.dial})}
+
+
+@app.post("/bed/prep/stop")
+def bed_prep_stop(repo=Depends(repo_dep), user: str = AuthDep):
+    return {"ok": True, **_enqueue(repo, "bed_prep_stop")}
 
 
 @app.post("/tonight/temp/nudge")

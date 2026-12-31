@@ -77,6 +77,7 @@ from sleepctl.storage.backup import maybe_run_backup
 import command_spec as cs
 from app_hold import AppHoldMixin
 from auto_limit import AutoLimitMixin
+from bed_prep import BedPrepMixin
 from bed_rest import BedRestMixin
 from app import bridge
 
@@ -113,7 +114,7 @@ def _parse_wake_dt(wake_time):
         return None
 
 
-class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
+class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedPrepMixin, BedRestMixin):
     @property
     def dry_run(self) -> bool:
         return self._dry_run
@@ -2509,6 +2510,12 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                     # learns from it and tonight's floor/ceiling moves. (It used to switch the
                     # rest of the night to Manual, unlearned.)
                     await self._app_override(p, t)
+                elif t in ("set_temp", "nudge_temp") and self._app_change_while_idle(p):
+                    await self._idle_app_change(p, t)      # held for its window, never Manual
+                elif t == "bed_prep":
+                    await self._start_prep(p)
+                elif t == "bed_prep_stop":
+                    await self._stop_prep()
                 elif t == "set_temp":
                     cs.apply_set_temp(self, p)
                     await self._app_manual_set()
@@ -4714,6 +4721,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
                       # Auto's "never warmer than" limit, and the empty bed switched off.
                       "auto_limit": self._auto_limit_status(),
                       "bed_rest": self._bed_rest_status(),
+                      "bed_prep": self._prep_status(),
                       # The other side of the bed (split sides); see app/bed_sides.py.
                       "sides": getattr(self, "_split_out", None),
                       "thermal_trial": self.thermal_trial_arm,
@@ -7101,6 +7109,7 @@ class LiveDashboardDaemon(AppHoldMixin, AutoLimitMixin, BedRestMixin):
         self._record_thermal(frame, now)
         await self._check_delivery(frame)
         await self._defend_app_hold(frame)
+        await self._tend_prep(now)
         await self._split_tick()
         await self._watch_sync_backfill()
         await self._eight_backfill()

@@ -134,3 +134,15 @@ Only a live "empty" counts. No live reading, a person on either side of the bed,
 from the Pod or a temperature of yours in force leaves it on: the processed presence flags lag
 and can read False under a sleeper. It starts again when anyone gets in, the side is switched on,
 a session starts or you use the controls, and the wait is then counted from that moment.
+
+## No night running: preheat, pre-cool and a temperature set by day (daemon bed_prep.py)
+
+- **Preheat +3 / Pre-cool -3** (`POST /bed/prep {"dial": 3}`, `POST /bed/prep/stop`): held 90 min.
+  Get in and it stays until the time is up; then Auto. Refused while a night runs.
+- **A temperature set in the app** is held for its window, then Auto. It used to switch the bed to
+  Manual, which has no end: on 2026-12-30 one set at 07:14, two minutes after the night ended, held
+  an empty bed at 91 F all day and was still in force at bedtime. Manual now has to be chosen.
+- **When the time is up** and the bed's live sensor says it is empty, the side is switched off (from
+  20:00 the bedtime wait takes over instead). No sensor reading: Auto's limit applies, but the bed
+  is not switched off.
+- **Manual on an empty bed** ends after 3 h outside 20:00-05:00: off, and back to Auto.

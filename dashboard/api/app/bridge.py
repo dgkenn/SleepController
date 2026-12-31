@@ -21,6 +21,8 @@ VALID_COMMANDS = {
     "power_on", "power_off", "away_on", "away_off", "prime",
     # The other side of the bed's own temperature (settings_kv, applied by the daemon)
     "set_sides",
+    # Preheat / pre-cool before you get in ({"dial": +-1..5}), and stop it (daemon bed_prep.py)
+    "bed_prep", "bed_prep_stop",
     # On-demand onset induction + nap sessions
     "induce_sleep", "start_nap", "end_session",
     # The alarm turned off entirely while it rings; the night goes on
