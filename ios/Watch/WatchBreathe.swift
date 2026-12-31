@@ -13,6 +13,8 @@ struct WatchBreatheView: View {
     /// bed's warmth, logged as "daytime".
     let daytime: Bool
     let trigger: String?
+    /// False away from home: no bed warmth to offer.
+    let bed: Bool
     @State private var minutes: Int
     @State private var warmBed: Bool
     @State private var running = false
@@ -25,11 +27,12 @@ struct WatchBreatheView: View {
 
     private let inS = 4.0, outS = 6.0
 
-    init(daytime: Bool = false, trigger: String? = nil) {
+    init(daytime: Bool = false, trigger: String? = nil, bed: Bool = true) {
         self.daytime = daytime
         self.trigger = trigger
+        self.bed = bed
         _minutes = State(initialValue: daytime ? 2 : 5)
-        _warmBed = State(initialValue: !daytime)
+        _warmBed = State(initialValue: !daytime && bed)
     }
 
     var body: some View {
@@ -49,7 +52,7 @@ struct WatchBreatheView: View {
             } else {
                 if let d = done { Text(d).font(.footnote) }
                 Stepper("\(minutes) min", value: $minutes, in: 2...15)
-                if !daytime {
+                if !daytime && bed {
                     Toggle("Warm the bed", isOn: $warmBed).font(.footnote)
                 }
                 Button("Breathe") { start() }.tint(.indigo)

@@ -287,9 +287,10 @@ public final class APIClient: @unchecked Sendable {
     /// `["hr": bpm?, "acc": Actigraphy.Counts.json]`. docs/NIGHT_SENSORS.md.
     /// The reply's `capture` says how often to take wrist heartbeat windows.
     @discardableResult
-    public func sendWatchBatch(_ samples: [[String: Any]], batteryPct: Double?) async throws
-        -> [String: Any] {
+    public func sendWatchBatch(_ samples: [[String: Any]], batteryPct: Double?,
+                               note: String? = nil) async throws -> [String: Any] {
         var body: [String: Any] = ["samples": samples]
+        if let n = note { body["note"] = String(n.prefix(200)) }
         if let b = batteryPct, b >= 0 { body["battery_pct"] = (b * 100).rounded() / 100 }
         let data = try await request("POST", "/watch/ingest", json: body)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]

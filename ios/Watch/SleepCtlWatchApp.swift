@@ -233,8 +233,22 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
 
     /// Daytime stress breathing (Watch/WatchStressCoach.swift): notifications + HR observer.
     func applicationDidFinishLaunching() {
+        // a session an update or a crash left running (`start` waits for this clean-up)
+        Task { @MainActor in await HeartStreamer.shared.recoverLeftRunning() }
         Task { @MainActor in WatchStressCoach.shared.activate() }
         Task { @MainActor in await WatchBatteryReport.shared.reportIfDue() }
+    }
+
+    /// watchOS relaunched us with a workout session still running: end it, and if a night of
+    /// yours still wants the stream, begin a fresh one.
+    func handleActiveWorkoutRecovery() {
+        Task { @MainActor in
+            await HeartStreamer.shared.recoverLeftRunning()
+            guard let st = try? await APIClient.shared.status() else { return }
+            let place: Place = await APIClient.shared.probePlace()
+            let presence: Place = AutoOpen.presence(geofence: nil, place: place, boxAway: st.away)
+            HeartStreamer.shared.startIfNightNeedsIt(st, presence: presence)
+        }
     }
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {

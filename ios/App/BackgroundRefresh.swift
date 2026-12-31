@@ -15,7 +15,15 @@ enum BackgroundRefresh {
             let work = Task {
                 if let s = try? await APIClient.shared.status() {
                     AlarmNotifications.shared.sync(with: s)
-                    await MainActor.run { AppModel.kickWatchIfNeeded(s) }
+                    let place: Place = await APIClient.shared.probePlace()
+                    let presence: Place = AutoOpen.presence(geofence: Store.shared.atHome,
+                                                            place: place, boxAway: s.away)
+                    // one missed probe in the background is not enough to end the night's card
+                    let gone: Bool = Store.shared.atHome == false || s.away == true
+                    await MainActor.run {
+                        AppModel.kickWatchIfNeeded(s, presence: presence)
+                        if gone { LiveNight.endNow() }
+                    }
                 }
                 await HealthSync.shared.sync()
                 await MovementCoach.shared.refresh()  // hourly steps up, breaks re-planned

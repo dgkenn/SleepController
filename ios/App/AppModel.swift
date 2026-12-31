@@ -119,6 +119,12 @@ final class AppModel {
     /// arrived a moment after launch and pushed the dial down under a finger.
     var today: WatchToday? = AppModel.cachedToday()
     var place: Place = .unknown
+    /// Nothing opens by itself before the first look at where you are.
+    private var placeProbed = false
+    var presence: Place {
+        AutoOpen.presence(geofence: Store.shared.atHome, place: place,
+                          boxAway: status?.away ?? today?.away)
+    }
     private var todayAt: Date?
     private var roomAt: Date?
 
@@ -269,9 +275,12 @@ final class AppModel {
         return parts.joined(separator: "|")
     }
 
-    /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min).
-    static func kickWatchIfNeeded(_ s: BedStatus) {
-        guard Store.testBox == nil, s.needsWatchStream else { return }
+    /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min),
+    /// unless you are away (`AutoOpen`).
+    static func kickWatchIfNeeded(_ s: BedStatus, presence: Place) {
+        guard Store.testBox == nil, s.needsWatchStream,
+              AutoOpen.allowed(sessionRunning: s.isSessionRunning, presence: presence,
+                               now: Date()) else { return }
         let key = "watch.kick.at"
         let last = Store.shared.defaults.object(forKey: key) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 600 else { return }
@@ -329,13 +338,13 @@ final class AppModel {
             boxUnreachable = false
             confirmOptimistic(s)
             confirmMarks(s)
-            Self.kickWatchIfNeeded(s)
+            if placeProbed { Self.kickWatchIfNeeded(s, presence: presence) }
             Self.coverNightIfNeeded(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
             if changed {
                 // only when something changed: every 5 s this reloaded every widget, rewrote the
                 // Live Activity and messaged the Watch -- main-thread work that made taps lag
-                LiveNight.sync(with: s)
+                if placeProbed { LiveNight.sync(with: s, presence: presence) }
                 WatchBridge.shared.push(status: s)
                 WidgetCenter.shared.reloadAllTimelines()
             }
@@ -375,6 +384,11 @@ final class AppModel {
                 try? await api.presence(atHome: true, source: "phone-wifi")
             }
             place = p
+            placeProbed = true
+            if let s = status {
+                Self.kickWatchIfNeeded(s, presence: presence)
+                LiveNight.sync(with: s, presence: presence)
+            }
             if let t = try? await api.watchToday() {
                 today = t
                 if let d = try? JSON.encoder.encode(t) {
@@ -862,6 +876,16 @@ final class AppModel {
     func induce() async {
         await run("induce", confirm: { (s: BedStatus) -> Bool in s.isSessionRunning }) {
             try await self.api.induce()
+        }
+    }
+
+    /// Preheat (+3), pre-cool (-3) or stop (nil). "Applied" only once the box's status shows it.
+    func setPrep(_ dial: Int?) async {
+        await run("prep", latestWins: true, confirm: { (s: BedStatus) -> Bool in
+            BedPrep.confirmed(s.bedPrep, dial: dial)
+        }) {
+            let s: BedStatus = try await self.api.setBedPrep(dial)
+            self.status = s
         }
     }
 

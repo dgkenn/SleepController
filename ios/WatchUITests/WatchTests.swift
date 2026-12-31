@@ -96,6 +96,71 @@ final class WatchFlowTests: CrawlTestCase {
              state.exists ? state.label : describeScreen())
     }
 
+    private func reveal(_ e: XCUIElement) {
+        for _ in 0..<10 where !(e.exists && e.isHittable) { app.swipeUp() }
+    }
+
+    /// Preheat, switch to pre-cool, stop: each reaches the bed and the line follows.
+    func testPreheatAndPreCool() {
+        let flow = "Watch flow · preheat"
+        launch(localHour: 13)
+        let warm = app.buttons["watch.prep.warm"]
+        guard warm.waitForExistence(timeout: 30) else {
+            return step(flow, "Preheat shows at home", false, describeScreen())
+        }
+        reveal(warm)
+        let r0 = box.requestMark, c0 = box.commandMark
+        warm.tap()
+        let on = waitCall(Call(method: "POST", path: "/bed/prep", body: ["dial": "3"]),
+                          since: r0, cmdSince: c0)
+        step(flow, "Preheat +3 reaches the bed", on == nil, on ?? "")
+        let stop = app.buttons["watch.prep.stop"]
+        step(flow, "a Stop button shows while it is on", stop.waitForExistence(timeout: 20))
+        let cool = app.buttons["watch.prep.cool"]
+        reveal(cool)
+        let r1 = box.requestMark, c1 = box.commandMark
+        cool.tap()
+        let over = waitCall(Call(method: "POST", path: "/bed/prep", body: ["dial": "-3"]),
+                            since: r1, cmdSince: c1)
+        step(flow, "Pre-cool switches over", over == nil, over ?? "")
+        _ = stop.waitForExistence(timeout: 10)
+        reveal(stop)
+        let r2 = box.requestMark, c2 = box.commandMark
+        stop.tap()
+        let off = waitCall(Call(method: "POST", path: "/bed/prep/stop"), since: r2, cmdSince: c2)
+        step(flow, "Stop reaches the bed", off == nil, off ?? "")
+    }
+
+    /// Away: no dial and no preheat on the face; the bed stays behind "Bed at home".
+    func testAwayHidesTheBed() {
+        let flow = "Watch flow · away"
+        box.scenario("away")
+        launch(localHour: 13)
+        let link = app.buttons["Bed at home"]
+        guard link.waitForExistence(timeout: 30) else {
+            return step(flow, "the away face shows", false, describeScreen())
+        }
+        step(flow, "the away face shows", true)
+        step(flow, "no dial on the away face", !app.buttons["watch.dial.plus"].exists)
+        step(flow, "no preheat on the away face", !app.buttons["watch.prep.warm"].exists)
+        reveal(link)
+        link.tap()
+        step(flow, "Bed at home has the dial",
+             app.buttons["watch.dial.plus"].waitForExistence(timeout: 10), describeScreen())
+    }
+
+    /// A box without preheat: no buttons.
+    func testOlderBoxHasNoPreheat() {
+        let flow = "Watch flow · older box"
+        box.scenario("prep_old")
+        launch(localHour: 13)
+        let dial = app.buttons["watch.dial.plus"]
+        guard dial.waitForExistence(timeout: 30) else {
+            return step(flow, "the day face shows", false, describeScreen())
+        }
+        step(flow, "no preheat buttons", !app.buttons["watch.prep.warm"].waitForExistence(timeout: 8))
+    }
+
     /// The bed buzzing with nothing armed here: the alarm screen shows and Alarm off works.
     func testBuzzingWithNothingArmed() {
         let flow = "Watch flow · buzzing, nothing armed"

@@ -10,7 +10,13 @@ import Foundation
 enum LiveNight {
     private static var observing = Set<String>()
 
-    static func sync(with s: BedStatus) {
+    /// Away: any card ends at once (watchOS mirrors it to the wrist). Started only when
+    /// `AutoOpen` allows it.
+    static func sync(with s: BedStatus, presence: Place) {
+        if presence == .away {
+            endNow()
+            return
+        }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let state = NightActivityAttributes.ContentState(status: s)
         let current = Activity<NightActivityAttributes>.activities
@@ -19,7 +25,7 @@ enum LiveNight {
             if let a = current.first {
                 Task { await a.update(content) }
                 observe(a)
-            } else {
+            } else if AutoOpen.allowed(sessionRunning: true, presence: presence, now: Date()) {
                 start(content)
             }
         } else {
@@ -29,6 +35,12 @@ enum LiveNight {
                                 dismissalPolicy: .after(Date().addingTimeInterval(15 * 60)))
                 }
             }
+        }
+    }
+
+    static func endNow() {
+        for a in Activity<NightActivityAttributes>.activities {
+            Task { await a.end(nil, dismissalPolicy: .immediate) }
         }
     }
 

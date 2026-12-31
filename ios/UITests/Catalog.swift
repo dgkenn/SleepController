@@ -44,6 +44,13 @@ enum Catalog {
                              calls: [nudge]),
         "send.retry": Intent(does: "Sends the change that didn't reach the bed again"),
         "bed.retry": Intent(does: "Asks the bed's computer for its status again"),
+        // Bed: preheat / pre-cool before getting in (at home, no night running)
+        "bed.prep.warm": Intent(does: "Preheats the bed to +3 for 90 minutes",
+                                calls: [Call(method: "POST", path: "/bed/prep", body: ["dial": "3"])]),
+        "bed.prep.cool": Intent(does: "Pre-cools the bed to −3 for 90 minutes",
+                                calls: [Call(method: "POST", path: "/bed/prep", body: ["dial": "-3"])]),
+        "bed.prep.stop": Intent(does: "Stops preheating / pre-cooling",
+                                calls: [Call(method: "POST", path: "/bed/prep/stop")]),
         // Bed: the hero card (the box's GET /insights/now, else the day's own card)
         "hero.action": Intent(does: "Does what the box's \"now\" suggests (opens its screen or tab)"),
         "hero.checkin": Intent(does: "Opens the morning check-in", opens: "Check-in"),
@@ -384,6 +391,12 @@ enum Catalog {
     static let watch: [String: Intent] = [
         "watch.dial.plus": Intent(does: "Hotter: one dial step warmer (also the Digital Crown)", calls: [nudge]),
         "watch.dial.minus": Intent(does: "Colder: one dial step cooler (also the Digital Crown)", calls: [nudge]),
+        "watch.prep.warm": Intent(does: "Preheats the bed to +3 for 90 minutes",
+                                  calls: [Call(method: "POST", path: "/bed/prep", body: ["dial": "3"])]),
+        "watch.prep.cool": Intent(does: "Pre-cools the bed to −3 for 90 minutes",
+                                  calls: [Call(method: "POST", path: "/bed/prep", body: ["dial": "-3"])]),
+        "watch.prep.stop": Intent(does: "Stops preheating / pre-cooling",
+                                  calls: [Call(method: "POST", path: "/bed/prep/stop")]),
         "watch.sleep": Intent(does: "Going to sleep: overnight heart rate + movement stream, bedtime curve",
                               calls: [Call(method: "POST", path: "/tonight/induce", command: "induce_sleep")],
                               last: true),

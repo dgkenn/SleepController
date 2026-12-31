@@ -136,6 +136,8 @@ public struct BedStatus: Codable, Equatable, Sendable {
     public var bedSurface: BedSurface?
     /// Auto's warm limit (nil on an older box).
     public var autoLimit: AutoLimit?
+    /// Preheat / pre-cool before bed (nil on an older box). Words: BedPrep.
+    public var bedPrep: BedPrepInfo?
 
     public init() {}
 

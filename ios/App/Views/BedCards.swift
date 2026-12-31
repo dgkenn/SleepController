@@ -300,3 +300,56 @@ struct MiniStat: View {
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
     }
 }
+
+/// Preheat or pre-cool before you get in (Shared/BedPrep.swift).
+struct BedPrepCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let _ = PerfProbe.render("BedPrepCard")
+        let info: BedPrepInfo? = model.status?.bedPrep
+        let phase: SendPhase = model.phase("prep")
+        let line: String? = BedPrep.line(info, clock: { (d: Date) -> String in
+            d.formatted(date: .omitted, time: .shortened)
+        })
+        Card {
+            SectionLabel(text: "Before you get in")
+            HStack(spacing: 10) {
+                button(BedPrep.warm, tint: Theme.hotter, id: "bed.prep.warm")
+                button(BedPrep.cool, tint: Theme.colder, id: "bed.prep.cool")
+            }
+            if let line {
+                HStack(spacing: 8) {
+                    Text(line).font(.subheadline)
+                    Spacer(minLength: 4)
+                    Button("Stop") { Task { await model.setPrep(nil) } }
+                        .buttonStyle(.bordered)
+                        .disabled(phase.inFlight)
+                        .accessibilityIdentifier("bed.prep.stop")
+                }
+            }
+            if phase.isFailed {
+                Text(BedPrep.failed).font(.footnote).foregroundStyle(.orange)
+            } else if phase.inFlight {
+                Text(SendLine.text(phase)).font(.footnote).foregroundStyle(.secondary)
+            }
+            Text(BedPrep.footnote).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private func button(_ dial: Int, tint: Color, id: String) -> some View {
+        Button {
+            Task { await model.setPrep(dial) }
+        } label: {
+            Text(BedPrep.title(dial))
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(tint)
+        .disabled(model.phase("prep").inFlight)
+        .accessibilityIdentifier(id)
+    }
+}

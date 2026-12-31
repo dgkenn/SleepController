@@ -21,6 +21,10 @@ final class WatchModel: NSObject, WCSessionDelegate {
     /// The day at a glance (GET /watch/today), cached so it still shows away or offline.
     var today: WatchToday? = WatchModel.cachedToday()
     var place: Place = .unknown
+    var presence: Place {
+        AutoOpen.presence(geofence: nil, place: place, boxAway: status?.away ?? today?.away)
+    }
+    var away: Bool { presence == .away }
     private var todayAt: Date?
 
     private let api = APIClient.shared
@@ -211,6 +215,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
         if todayAt == nil || Date().timeIntervalSince(todayAt!) > 600 {
             todayAt = Date()
             place = await api.probePlace()
+            Store.shared.defaults.set(place.rawValue, forKey: "watch.place")   // the widget's snapshot
             if let t = try? await api.watchToday() {
                 today = t
                 if let d = try? JSON.encoder.encode(t) {
@@ -226,7 +231,9 @@ final class WatchModel: NSObject, WCSessionDelegate {
             error = nil
             pollFailures = 0
             confirmOptimistic(st)
-            HeartStreamer.shared.startIfNightNeedsIt(st)
+            markNightAtHome()
+            HeartStreamer.shared.note(status: st)
+            HeartStreamer.shared.startIfNightNeedsIt(st, presence: presence)
             WristAlarm.shared.update(ringing: st.wakeAlert?.ringing == true,
                                      snoozed: st.wakeAlert?.snoozedUntil != nil)
         } catch {
@@ -236,6 +243,34 @@ final class WatchModel: NSObject, WCSessionDelegate {
             if pollFailures >= 2 || status == nil {
                 self.error = place == .away ? nil : error.localizedDescription
             }
+        }
+    }
+
+    private func markNightAtHome() {
+        let now = Date()
+        guard presence == .home, NightAtHome.counts(now) else { return }
+        UserDefaults.standard.set(NightAtHome.night(now), forKey: NightAtHome.key)
+    }
+
+    // MARK: preheat / pre-cool (Shared/BedPrep.swift)
+
+    var prepSending = false
+    var prepFailed = false
+
+    /// Success is felt only once the box shows it.
+    func setPrep(_ dial: Int?) async {
+        guard !prepSending else { return }
+        prepSending = true
+        prepFailed = false
+        defer { prepSending = false }
+        WKInterfaceDevice.current().play(.click)
+        do {
+            status = try await api.setBedPrep(dial)
+            lastUpdated = Date()
+            WKInterfaceDevice.current().play(.success)
+        } catch {
+            prepFailed = true
+            WKInterfaceDevice.current().play(.failure)
         }
     }
 
