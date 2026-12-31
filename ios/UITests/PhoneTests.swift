@@ -839,10 +839,13 @@ final class PhoneFlowTests: CrawlTestCase {
         XCTAssertTrue(tapScrolling("bed.control", opened: { [unowned self] in
             self.app.navigationBars["Control"].exists
         }), describeScreen())
-        // on screen a stepper is its two buttons
-        XCTAssertNotNil(scrollTo("control.morningMax-Increment"), describeScreen())
+        // `scrollTo` calls every stepper's button "Stepper:Increment": this one by its element
+        XCTAssertNotNil(scrollTo("control.autoMax"), describeScreen())
         let plus = app.steppers["control.morningMax"].buttons.element(boundBy: 1)
         XCTAssertTrue(plus.waitForExistence(timeout: 10), describeScreen())
+        for _ in 0..<6 where !plus.isHittable { scrollUp() }
+        waitQuiet()
+        XCTAssertTrue(plus.isHittable, describeScreen())
         let before = (box.status()["auto_limit"] as? [String: Any])?["morning_max_f"] as? Double ?? 0
         XCTAssertGreaterThan(before, 0, "the box has a morning limit")
         plus.tap()
