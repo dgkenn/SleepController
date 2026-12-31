@@ -118,7 +118,8 @@ final class FakeBox {
 
     // MARK: setting the scene
 
-    /// "idle" | "night" | "ringing" | "checkin_due" | "alert" | "clear" | "manual"
+    /// "idle" | "night" | "ringing" | "checkin_due" | "alert" | "clear" | "manual" | "away" |
+    /// "prep_on" | "prep_reached" | "prep_old"
     func scenario(_ name: String) {
         send("POST", "/__test__/scenario", ["name": name])
     }

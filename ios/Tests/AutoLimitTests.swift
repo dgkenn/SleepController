@@ -16,6 +16,29 @@ final class AutoLimitTests: XCTestCase {
         XCTAssertEqual(try status(#"{"state": "idle", "auto_limit": 7}"#).state, "idle")
     }
 
+    func testTheMorningLimit() throws {
+        let s = try status(#"{"state": "maintenance", "auto_limit": {"max_f": 78.0, "on": true, "limiting": true, "morning_max_f": 88.0, "in_force_f": 88.0}}"#)
+        XCTAssertEqual(s.autoLimit?.setting, 78)
+        XCTAssertEqual(s.autoLimit?.morningSetting, 88)
+        XCTAssertEqual(s.autoLimit?.showsMorning(88), true)
+        XCTAssertEqual(AutoLimitText.limitingLine(s.autoLimit), "Auto is at your 88°F limit")
+        // an older box has none, and the row stays hidden
+        XCTAssertEqual(AutoLimit(maxF: 78, on: true).morningSetting, 0)
+        XCTAssertEqual(AutoLimit(maxF: 78, on: true).current, 78)
+        XCTAssertEqual(AutoLimit(maxF: 0, on: false, inForceF: 88).current, 0)
+    }
+
+    func testASwitchOffTheBedHasNotConfirmedIsSaid() throws {
+        let s = try status(#"{"state": "idle", "off_pending": {"kind": "stop", "since": "2026-12-31T14:00:00"}}"#)
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: false, holdUntil: nil, hold: nil,
+                                            offPending: s.offPending),
+                       "Switching off · the bed hasn't confirmed it yet")
+        XCTAssertEqual(BedReadout.ownerLine(mode: "auto", powerOn: false, holdUntil: nil, hold: nil),
+                       "Bed off · turn it on under Control")
+        XCTAssertNil(try status(#"{"state": "idle", "off_pending": null}"#).offPending)
+        XCTAssertNil(try status(#"{"state": "idle", "off_pending": 7}"#).offPending?.since)
+    }
+
     func testOffMeansOff() {
         XCTAssertEqual(AutoLimit(maxF: 0, on: false).setting, 0)
         XCTAssertEqual(AutoLimit(maxF: 78, on: false).setting, 0)

@@ -18,6 +18,13 @@ struct WatchAlarmScreen: View {
                 Label(alert?.ringing == true ? "Alarm" : "Waking you", systemImage: "alarm.waves.left.and.right.fill")
                     .font(.footnote).foregroundStyle(.orange)
             }
+            if let line = model.alarmFailed ? AlarmLine.failed : model.alarmNote {
+                Text(line).font(.footnote.weight(.semibold)).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("watch.alarm.problem")
+            } else if case .sending = model.alarmAction, let line = model.alarmResult {
+                Text(line).font(.caption2).foregroundStyle(.secondary)
+            }
             Button {
                 WKInterfaceDevice.current().play(.click)
                 Task { await model.snooze() }
@@ -27,35 +34,27 @@ struct WatchAlarmScreen: View {
             }
             .tint(.indigo)
             .accessibilityIdentifier("watch.alarm.snooze")
-            HStack(spacing: 6) {
-                Button {
-                    WKInterfaceDevice.current().play(.stop)
-                    Task { await model.alarmOff() }
-                } label: {
-                    VStack(spacing: 0) {
-                        Image(systemName: "bell.slash.fill")
-                        Text("Alarm off").font(.caption2)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .tint(.gray)
-                .accessibilityIdentifier("watch.alarm.off")
-                Button {
-                    WKInterfaceDevice.current().play(.success)
-                    Task {
-                        await model.wakeUp()
-                        heart.stopAfterGettingUp()
-                    }
-                } label: {
-                    VStack(spacing: 0) {
-                        Image(systemName: "sun.max.fill")
-                        Text("I'm up").font(.caption2)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .tint(.orange)
-                .accessibilityIdentifier("watch.alarm.up")
+            Button {
+                WKInterfaceDevice.current().play(.stop)
+                Task { await model.stopAlarm() }
+            } label: {
+                Label("Alarm off", systemImage: "bell.slash.fill")
+                    .font(.title3.bold()).frame(maxWidth: .infinity, minHeight: 54)
             }
+            .tint(.gray)
+            .accessibilityIdentifier("watch.alarm.off")
+            Button {
+                WKInterfaceDevice.current().play(.success)
+                Task {
+                    await model.wakeUp()
+                    heart.stopAfterGettingUp()
+                }
+            } label: {
+                Label("I'm up", systemImage: "sun.max.fill")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .tint(.orange)
+            .accessibilityIdentifier("watch.alarm.up")
             Button {
                 WKInterfaceDevice.current().play(.click)
                 Task { await model.lightsOff() }
@@ -104,18 +103,8 @@ struct WatchNightScreen: View {
                 .monospacedDigit()
                 .foregroundStyle(dimmed ? Self.dimInk : Self.ink)
             if !dimmed {
-                Group {
-                    if pending != 0 {
-                        Text(pending > 0 ? "hotter \(pending)" : "colder \(-pending)")
-                    } else if let n = model.dialNote {
-                        Text(n)
-                    } else if let w = s?.wake?.wakeTime {
-                        Text("alarm \(w)")
-                    } else {
-                        Text(" ")
-                    }
-                }
-                .font(.caption2).foregroundStyle(Self.dimInk)
+                // the alarm, and for a moment what your taps are doing
+                WatchAlarmRow(night: true, id: "watch.night.alarm", note: tapNote(pending))
                 HStack(spacing: 6) {
                     nightButton("Colder", "arrow.down", WatchTemp.colder) { step(-1) }
                         .accessibilityIdentifier("watch.night.hot")
@@ -164,6 +153,12 @@ struct WatchNightScreen: View {
         .sheet(isPresented: $showWhy) {
             AwakeReasonView()
         }
+    }
+
+    private func tapNote(_ pending: Int) -> String? {
+        if pending > 0 { return "hotter \(pending)" }
+        if pending < 0 { return "colder \(-pending)" }
+        return model.dialNote
     }
 
     private func nightButton(_ title: String, _ icon: String, _ color: Color,

@@ -24,14 +24,31 @@ enum WakeAlarm {
         (try? await AlarmManager.shared.requestAuthorization()) == .authorized
     }
 
+    /// Scheduling runs one call at a time (two at once left an alarm nobody kept track of).
+    private static let chain = CancellableChain()
+
     /// One alarm at `date` (replacing any we set). Same time as already set: nothing to do.
     static func schedule(at date: Date, title: LocalizedStringResource) async {
+        let task = chain.enqueue { (generation: Int) in
+            await place(at: date, title: title, generation: generation)
+        }
+        await task.value
+    }
+
+    /// Every alarm this app has goes, ringing ones too, and so does one still being scheduled.
+    static func cancel() {
+        chain.cancel()
+        removeAll()
+    }
+
+    private static func place(at date: Date, title: LocalizedStringResource, generation: Int) async {
+        guard chain.isCurrent(generation) else { return }
         let d = UserDefaults.standard
         if let prev = d.object(forKey: atKey) as? Double, abs(prev - date.timeIntervalSince1970) < 30,
-           d.string(forKey: idKey) != nil {
+           let stored = d.string(forKey: idKey), stillThere(stored) {
             return
         }
-        cancel()
+        removeAll()
         let stop = AlarmButton(text: "I'm awake", textColor: .white, systemImageName: "sun.max.fill")
         let snooze = AlarmButton(text: "Snooze", textColor: .white, systemImageName: "zzz")
         let alert = AlarmPresentation.Alert(title: title, stopButton: stop,
@@ -46,6 +63,10 @@ enum WakeAlarm {
         let id = UUID()
         do {
             _ = try await AlarmManager.shared.schedule(id: id, configuration: config)
+            guard chain.isCurrent(generation) else {   // cancelled while it was being made
+                remove(id)
+                return
+            }
             d.set(id.uuidString, forKey: idKey)
             d.set(date.timeIntervalSince1970, forKey: atKey)
         } catch {
@@ -53,10 +74,27 @@ enum WakeAlarm {
         }
     }
 
-    static func cancel() {
+    private static func stillThere(_ stored: String) -> Bool {
+        guard let all = try? AlarmManager.shared.alarms else { return true }
+        return all.contains { $0.id.uuidString == stored }
+    }
+
+    private static func remove(_ id: UUID) {
+        try? AlarmManager.shared.stop(id: id)      // refused unless it is alerting
+        try? AlarmManager.shared.cancel(id: id)
+    }
+
+    private static func removeAll() {
         let d = UserDefaults.standard
-        if let s = d.string(forKey: idKey), let id = UUID(uuidString: s) {
-            try? AlarmManager.shared.cancel(id: id)
+        let all = (try? AlarmManager.shared.alarms) ?? []
+        for alarm in all {
+            if alarm.state == .alerting { try? AlarmManager.shared.stop(id: alarm.id) }
+            try? AlarmManager.shared.cancel(id: alarm.id)
+        }
+        // the stored one too, in case the list could not be read
+        if let s = d.string(forKey: idKey), let id = UUID(uuidString: s),
+           !all.contains(where: { $0.id == id }) {
+            remove(id)
         }
         d.removeObject(forKey: idKey)
         d.removeObject(forKey: atKey)

@@ -32,6 +32,19 @@ struct SnoozeControl: ControlWidget {
 }
 
 @available(iOS 18.0, *)
+struct AlarmOffControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.dgkenn.sleepctl.control.alarmoff") {
+            ControlWidgetButton(action: AlarmOffControlIntent()) {
+                Label("Turn off the alarm", systemImage: "bell.slash.fill")
+            }
+        }
+        .displayName("Turn off the alarm")
+        .description("Tonight's alarm off, and the bed stops if it is ringing.")
+    }
+}
+
+@available(iOS 18.0, *)
 struct WakeUpControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.dgkenn.sleepctl.control.awake") {

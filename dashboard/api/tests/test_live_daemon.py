@@ -60,7 +60,9 @@ def test_live_set_temp_reaches_device():
 
     assert client.level_set_count >= 1  # a heating command was actually sent
     rt = bridge.read_runtime_state(repo.conn)
-    assert rt["mode"] == "manual"
+    # held for its window in Auto (it used to become an endless Manual: test_bed_prep.py)
+    assert rt["mode"] == "auto"
+    assert rt["extra"]["app_hold"]["target_f"] == 64
     assert abs(rt["target_temp_f"] - 64) < 0.01
 
 

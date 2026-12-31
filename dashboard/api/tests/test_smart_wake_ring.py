@@ -311,12 +311,16 @@ def test_the_apps_plus_minus_in_auto_is_held_then_handed_back_and_learned():
     assert abs(d._user_override["target_f"] - 72.0) < 1e-6 and d.mode == "auto"
 
 
-def test_outside_a_night_the_app_still_sets_manual():
+def test_outside_a_night_the_app_is_a_timed_hold_and_manual_must_be_asked_for():
+    """It used to set Manual, which held an empty bed at 91 F all day (2026-12-30)."""
     d, _ = _daemon()
     d.mode = "auto"
     bridge.enqueue_command(d.repo.conn, "nudge_temp", {"delta_f": 1.0})
     _run(d._apply_commands())
-    assert d.mode == "manual"
+    assert d.mode == "auto" and d._app_hold_active()
+    bridge.enqueue_command(d.repo.conn, "set_temp", {"target_f": 80.0, "manual": True})
+    _run(d._apply_commands())
+    assert d.mode == "manual" and d.manual_target_f == 80.0
 
 
 def test_a_late_ring_is_never_put_back_too_close_to_the_deadline():

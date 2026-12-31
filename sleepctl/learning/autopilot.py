@@ -54,6 +54,7 @@ EARLY_MIN = 180.0
 LATE_MIN = 180.0
 #: Smooth phase changes over this long, so the bed never steps.
 RAMP_MIN = 20.0
+RAMP_MIN_PER_F = 6.0
 EXPLORE_STEP_F = 1.0          # how far warmer than the best one night may try
 #: ...and how far colder: this sleeper's cold side is the steep one (about 3x the awakenings one
 #: degree colder), so colder steps are half as big. Simulated (bed dynamics measured, 40 nights):
@@ -174,6 +175,12 @@ def phase_at(minutes_since_onset: float, minutes_to_wake: Optional[float]) -> st
     return "middle"
 
 
+def ramp_min(before: float, after: float) -> float:
+    """Minutes a change is spread over: :data:`RAMP_MIN`, longer for a big one (your own
+    bedtime-to-morning warmth can be 10 F and more), about 1 F per 6 minutes."""
+    return max(RAMP_MIN, abs(float(after) - float(before)) * RAMP_MIN_PER_F)
+
+
 def offset_at(offsets: Dict[str, float], minutes_since_onset: float,
               minutes_to_wake: Optional[float],
               leads: Optional[Dict[str, float]] = None) -> float:
@@ -197,17 +204,18 @@ def offset_at(offsets: Dict[str, float], minutes_since_onset: float,
         steps.append((b2 - float(leads.get("middle_late", 0.0)), m, l))
         if b2 <= EARLY_MIN:                           # no middle phase at all
             steps = [(b2 - float(leads.get("middle_late", 0.0)), e, l)]
-        elif steps[1][0] - RAMP_MIN < steps[0][0]:
+        elif steps[1][0] - ramp_min(m, l) < steps[0][0]:
             # The two ramps overlap (a ~6 h night): one ramp straight from early to late,
             # rather than the first finishing and the value then jumping.
             steps = [(steps[1][0], e, l)]
     val = e
     for end, before, after in steps:
-        start = end - RAMP_MIN
+        ramp = ramp_min(before, after)
+        start = end - ramp
         if t >= end:
             val = after
         elif t > start:
-            val = before + (after - before) * (t - start) / RAMP_MIN
+            val = before + (after - before) * (t - start) / ramp
             break
         else:
             break

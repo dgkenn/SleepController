@@ -140,9 +140,11 @@ public enum DayContext {
     }
 
     /// The phase. `wake` is this morning's (or the usual) wake; `inBedBy` tonight's bedtime.
+    /// `away`: a night running on the bed is then not yours (someone else in it, or a lie-in
+    /// left running), so the clock decides.
     public static func phase(now: Date, sessionRunning: Bool, today: WatchToday?,
-                             calendar: Calendar = .current) -> DayPhase {
-        if sessionRunning { return .night }
+                             away: Bool = false, calendar: Calendar = .current) -> DayPhase {
+        if sessionRunning && !away { return .night }
         let hour = Double(calendar.component(.hour, from: now))
             + Double(calendar.component(.minute, from: now)) / 60
         // morning: from the wake time (default 05:00) for 3 hours, never past 12:00
@@ -176,6 +178,16 @@ public enum DayContext {
     }
 }
 
+/// Is it the bed's computer that answered at the home address? On another Wi-Fi the same
+/// address can be a router, whose page or error once counted as being home.
+public enum HomeAnswer {
+    public static func isBox(status: Int?, body: Data) -> Bool {
+        guard status == 200,
+              let d = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return false }
+        return d["ok"] as? Bool == true && d["ts"] is String
+    }
+}
+
 public extension APIClient {
     func watchToday() async throws -> WatchToday {
         try decode(WatchToday.self, try await request("GET", "/watch/today"))
@@ -195,8 +207,8 @@ public extension APIClient {
         cfg.waitsForConnectivity = false
         #endif
         do {
-            let (_, resp) = try await URLSession(configuration: cfg).data(for: req)
-            return (resp as? HTTPURLResponse) != nil ? .home : .away
+            let (body, resp) = try await URLSession(configuration: cfg).data(for: req)
+            return HomeAnswer.isBox(status: (resp as? HTTPURLResponse)?.statusCode, body: body) ? .home : .away
         } catch {
             return .away
         }

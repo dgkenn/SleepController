@@ -30,6 +30,20 @@ final class DayContextTests: XCTestCase {
         XCTAssertEqual(DayContext.phase(now: at(2), sessionRunning: true, today: t, calendar: cal), .night)
     }
 
+    func testANightOnTheBedWhileYouAreAwayFollowsTheClock() {
+        let t = today()
+        func phase(_ h: Int) -> DayPhase {
+            DayContext.phase(now: at(h), sessionRunning: true, today: t, away: true, calendar: cal)
+        }
+        XCTAssertEqual(phase(8), .morning)
+        XCTAssertEqual(phase(13), .day)
+        XCTAssertEqual(phase(20), .evening)
+        XCTAssertEqual(phase(23), .bedtime)
+        XCTAssertEqual(phase(2), .bedtime)
+        XCTAssertEqual(DayContext.phase(now: at(13), sessionRunning: true, today: t, away: false,
+                                        calendar: cal), .night)
+    }
+
     func testBedtimeAfterMidnightIsTonight() {
         let t = today(bed: "00:30")
         XCTAssertEqual(DayContext.phase(now: at(23, 45), sessionRunning: false, today: t, calendar: cal), .bedtime)

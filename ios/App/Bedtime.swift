@@ -33,7 +33,26 @@ enum Bedtime {
         let cfg = HKWorkoutConfiguration()
         cfg.activityType = .mindAndBody
         cfg.locationType = .indoor
-        HKHealthStore().startWatchApp(with: cfg) { _, _ in }
+        HKHealthStore().startWatchApp(with: cfg) { success, error in
+            guard !success else { return }
+            let why: String = error?.localizedDescription ?? "no reason given"
+            Task { await Bedtime.reportLaunchFailure(why) }
+        }
+    }
+
+    /// The box hears why the Watch app didn't open, once an hour at most.
+    nonisolated static func reportLaunchFailure(_ why: String) async {
+        guard Store.testBox == nil else { return }
+        let key = "watch.launch.note.at"
+        let last: Date = Store.shared.defaults.object(forKey: key) as? Date ?? .distantPast
+        guard Date().timeIntervalSince(last) >= 3600 else { return }
+        Store.shared.defaults.set(Date(), forKey: key)
+        let note: String = "phone could not open the Watch app: \(why)"
+        do {
+            try await APIClient.shared.sendWatchBatch([], batteryPct: nil, note: note)
+        } catch {
+            Store.shared.defaults.removeObject(forKey: key)    // not heard: said at the next failure
+        }
     }
 }
 
@@ -67,6 +86,9 @@ struct SleepCtlShortcuts: AppShortcutsProvider {
         AppShortcut(intent: GoingToSleepIntent(),
                     phrases: ["Going to sleep with \(.applicationName)", "\(.applicationName) bedtime"],
                     shortTitle: "Going to sleep", systemImageName: "bed.double.fill")
+        AppShortcut(intent: AlarmOffControlIntent(),
+                    phrases: ["Turn off the \(.applicationName) alarm", "\(.applicationName) alarm off"],
+                    shortTitle: "Turn off the alarm", systemImageName: "bell.slash.fill")
         AppShortcut(intent: ImAwakeIntent(),
                     phrases: ["I'm awake in \(.applicationName)", "\(.applicationName) good morning"],
                     shortTitle: "I'm awake", systemImageName: "sun.max.fill")

@@ -371,6 +371,9 @@ def build_status(repo) -> dict:
         "confidence": rt.get("confidence"),
         "power_on": extra.get("power_on", True),
         "away": extra.get("away", False),
+        # Your phone's own home / away (its geofence; null = not set up): the Watch has none and
+        # must not open by itself for a night you are not in
+        "owner_home": presence_state(repo).get("at_home"),
         "wake": extra.get("wake"),
         "target_level": rt.get("target_level"),                    # commanded device level
         "device_level": extra.get("device_level"),                 # bed's reported actual level
@@ -384,6 +387,10 @@ def build_status(repo) -> dict:
         "hold": extra.get("hold"),
         # Your own temperature: sending | on | not_following, until when (daemon app_hold.py)
         "app_hold": extra.get("app_hold"),
+        # Preheat / pre-cool before you get in (daemon bed_prep.py); null until the daemon has it
+        "bed_prep": extra.get("bed_prep"),
+        # You switched the bed off and it still reads on (daemon off_owed.py keeps trying)
+        "off_pending": extra.get("off_pending"),
         "bed_delivery": extra.get("bed_delivery"),
         # Auto's "never warmer than" limit (the setting itself, so a change shows at once)
         "auto_limit": _auto_limit(repo, extra),
@@ -417,7 +424,11 @@ def build_status(repo) -> dict:
 
 def _auto_limit(repo, extra: dict) -> dict:
     max_f = warm_limit.read(repo.conn)
+    al = extra.get("auto_limit") or {}
     return {"max_f": max_f, "on": bool(max_f),
+            # toward morning (03:30 on, a night running) Auto may go up to this
+            "morning_max_f": warm_limit.read_morning(repo.conn),
+            "in_force_f": al.get("max_f") if al.get("max_f") is not None else max_f,
             "limiting": bool(max_f and (extra.get("auto_limit") or {}).get("limiting"))}
 
 
@@ -2391,6 +2402,18 @@ def note_watch_worn(repo, worn: bool, source: str = "apple_watch") -> bool:
         return False
 
 
+def note_watch_problem(repo, note: str) -> None:
+    """The Watch says why it is not recording: kept for the health report and the log."""
+    text = " ".join(str(note).split())[:200]
+    try:
+        _kv_set_json(repo, "watch_problem", {"note": text,
+                                             "at": datetime.now(timezone.utc).isoformat()})
+        repo.log_event("sensor", "warn", "watch_not_recording",
+                       f"Apple Watch is not recording: {text}", {})
+    except Exception:
+        pass
+
+
 def _push_wearable_link(repo, kind: str, title: str, body: str, now: datetime) -> None:
     try:
         last = _kv_get_json(repo, _WEARABLE_LINK_PUSH_KEY) or {}
@@ -4101,6 +4124,9 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
 
     # The bed is online but does not take its temperatures (sleepctl.controller.bed_delivery):
     # on 2026-12-21/22 that went two nights without a word. Not said twice when it is offline.
+    owed = _off_alert(extra.get("off_pending"), now)
+    if owed:
+        out.append(owed)
     dv = extra.get("bed_delivery")
     ah = extra.get("app_hold")
     # A temperature you set speaks for itself (below), once per temperature.
@@ -4148,6 +4174,25 @@ def _detect_failure_conditions(rt: dict, repo, now: datetime) -> list[dict]:
         })
 
     return out
+
+
+_OFF_ALERT_AFTER_S = 60.0
+
+
+def _off_alert(owed, now: datetime) -> "dict | None":
+    """You switched the bed off, and a minute later it still has not confirmed it."""
+    try:
+        since = datetime.fromisoformat(str(owed["since"]))
+        since = since if since.tzinfo else since.astimezone()
+        if (now - since).total_seconds() < _OFF_ALERT_AFTER_S:
+            return None
+        return {"code": "bed_not_off", "severity": "critical",
+                "title": "Your bed is still on",
+                "body": "You switched it off, but the bed has not confirmed it. It is still being "
+                        "tried. To be sure, switch your side off in the Eight Sleep app or unplug "
+                        "the hub.", "once": str(owed["since"])}
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _hold_alert(ah: dict) -> "dict | None":

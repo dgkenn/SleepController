@@ -26,6 +26,9 @@ final class AppModel {
     var pendingAutoMax: Double?
     private var pendingAutoMaxAt: Date?
     var shownAutoMax: Double { pendingAutoMax ?? status?.autoLimit?.setting ?? 0 }
+    var pendingMorningMax: Double?
+    private var pendingMorningMaxAt: Date?
+    var shownMorningMax: Double { pendingMorningMax ?? status?.autoLimit?.morningSetting ?? 0 }
     /// True when the last status poll couldn't reach the bed's computer (it is off or offline):
     /// the Bed tab then shows the offline card with direct Eight Sleep control.
     var boxUnreachable = false
@@ -119,6 +122,17 @@ final class AppModel {
     /// arrived a moment after launch and pushed the dial down under a finger.
     var today: WatchToday? = AppModel.cachedToday()
     var place: Place = .unknown
+    /// Nothing opens by itself before the first look at where you are.
+    private var placeProbed = false
+    var presence: Place {
+        AutoOpen.presence(geofence: Store.shared.atHome, place: place,
+                          boxAway: status?.away ?? today?.away)
+    }
+    /// For what opens by itself (`AutoOpen.certain`).
+    var autoPresence: Place {
+        AutoOpen.certain(geofence: Store.shared.atHome, place: place,
+                         boxAway: status?.away ?? today?.away)
+    }
     private var todayAt: Date?
     private var roomAt: Date?
 
@@ -252,14 +266,29 @@ final class AppModel {
             guard let v, v.isFinite else { return "-" }
             return String(Int((v / step).rounded()))
         }
-        return [s.state ?? "", s.mode ?? "", "\(s.powerOn ?? true)", s.wake?.wakeTime ?? "",
-                "\(s.wakeAlert?.ringing ?? false)", s.wakeAlert?.snoozedUntil ?? "",
-                r(s.headingLevel), r(s.bedNow?.nowLevel, 5), r(s.room?.f)].joined(separator: "|")
+        // one part a line: as one long literal the compiler gives up on it
+        let alert: WakeAlert? = s.wakeAlert
+        var parts: [String] = []
+        parts.append(s.state ?? "")
+        parts.append(s.mode ?? "")
+        parts.append(String(s.powerOn ?? true))
+        parts.append(s.wake?.wakeTime ?? "")
+        parts.append(String(alert?.ringing ?? false))
+        parts.append(alert?.snoozedUntil ?? "")
+        parts.append(alert?.bed?.state ?? "")
+        parts.append(alert?.bed?.time ?? "")
+        parts.append(r(s.headingLevel))
+        parts.append(r(s.bedNow?.nowLevel, 5))
+        parts.append(r(s.room?.f))
+        return parts.joined(separator: "|")
     }
 
-    /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min).
-    static func kickWatchIfNeeded(_ s: BedStatus) {
-        guard Store.testBox == nil, s.needsWatchStream else { return }
+    /// A night without the Watch's stream: launch the Watch app into it (at most every 10 min),
+    /// unless you are away (`AutoOpen`).
+    static func kickWatchIfNeeded(_ s: BedStatus, presence: Place) {
+        guard Store.testBox == nil, s.needsWatchStream,
+              AutoOpen.allowed(sessionRunning: s.isSessionRunning, presence: presence,
+                               now: Date()) else { return }
         let key = "watch.kick.at"
         let last = Store.shared.defaults.object(forKey: key) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 600 else { return }
@@ -313,17 +342,21 @@ final class AppModel {
             if let p = pendingPower, s.powerOn == p || pendingOld { pendingPower = nil }
             let limitOld = Date().timeIntervalSince(pendingAutoMaxAt ?? .distantPast) > 90
             if let f = pendingAutoMax, s.autoLimit?.shows(f) == true || limitOld { pendingAutoMax = nil }
+            let morningOld = Date().timeIntervalSince(pendingMorningMaxAt ?? .distantPast) > 90
+            if let f = pendingMorningMax, s.autoLimit?.showsMorning(f) == true || morningOld {
+                pendingMorningMax = nil
+            }
             if error != nil && busy == nil { error = nil }
             boxUnreachable = false
             confirmOptimistic(s)
             confirmMarks(s)
-            Self.kickWatchIfNeeded(s)
+            if placeProbed { Self.kickWatchIfNeeded(s, presence: autoPresence) }
             Self.coverNightIfNeeded(s)
             if changedWake { AlarmNotifications.shared.sync(with: s) }
             if changed {
                 // only when something changed: every 5 s this reloaded every widget, rewrote the
                 // Live Activity and messaged the Watch -- main-thread work that made taps lag
-                LiveNight.sync(with: s)
+                if placeProbed { LiveNight.sync(with: s, presence: autoPresence) }
                 WatchBridge.shared.push(status: s)
                 WidgetCenter.shared.reloadAllTimelines()
             }
@@ -363,6 +396,11 @@ final class AppModel {
                 try? await api.presence(atHome: true, source: "phone-wifi")
             }
             place = p
+            placeProbed = true
+            if let s = status {
+                Self.kickWatchIfNeeded(s, presence: autoPresence)
+                LiveNight.sync(with: s, presence: autoPresence)
+            }
             if let t = try? await api.watchToday() {
                 today = t
                 if let d = try? JSON.encoder.encode(t) {
@@ -775,6 +813,24 @@ final class AppModel {
         }
     }
 
+    /// ...and the higher one toward morning, the same way.
+    var failedMorningMax: Double?
+
+    func setMorningMax(_ f: Double) async {
+        pendingMorningMax = f
+        pendingMorningMaxAt = Date()
+        failedMorningMax = nil
+        await run("morningMax", latestWins: true, confirm: { (s: BedStatus) -> Bool in
+            s.autoLimit?.showsMorning(f) == true
+        }) {
+            try await self.api.setAutoMorningMax(f)
+        }
+        if phase("morningMax").isFailed, !inFlight.contains("morningMax") {
+            failedMorningMax = pendingMorningMax ?? f
+            pendingMorningMax = nil
+        }
+    }
+
     /// "How was the bed?" in the morning check-in: saved on the tap.
     func answerComfort(_ temperature: String) async {
         await run("comfort") { try await self.api.comfort(temperature: temperature) }
@@ -791,6 +847,7 @@ final class AppModel {
     }
 
     func snooze(minutes: Int? = nil) async {
+        AlarmSwitch.markOn()        // the alarm is wanted again: stop retrying an "off"
         await run("snooze", confirm: { (s: BedStatus) -> Bool in s.wakeAlert?.snoozedUntil != nil }) {
             try await self.api.snooze(minutes: minutes)
         }
@@ -823,14 +880,18 @@ final class AppModel {
     }
 
     /// The alarm stops and the lights go off and stay off; the night is not ended (stay in bed).
+    /// Sent again if the network drops it, until the alarm is wanted again.
     func alarmOff() async {
+        let started = Date()
+        AlarmSwitch.markOff(started)
+        AlarmNotifications.shared.cancelAll()      // at once: the request may take a while
         await run("alarm-off", confirm: { (s: BedStatus) -> Bool in
             s.wakeAlert?.ringing != true && s.wakeAlert?.snoozedUntil == nil
         }) {
-            try await self.api.alarmOff()
+            _ = try await AlarmRetry.send({ try await self.api.alarmOff() },
+                                          cancelled: { AlarmSwitch.turnedOn(since: started) })
         }
         if !phase("alarm-off").isFailed { lightsOffAt = Date() }
-        AlarmNotifications.shared.cancelAll()
     }
 
     /// From the smart window's start (lights rising) to an hour after the alarm, while a night
@@ -845,6 +906,16 @@ final class AppModel {
     func induce() async {
         await run("induce", confirm: { (s: BedStatus) -> Bool in s.isSessionRunning }) {
             try await self.api.induce()
+        }
+    }
+
+    /// Preheat (+3), pre-cool (-3) or stop (nil). "Applied" only once the box's status shows it.
+    func setPrep(_ dial: Int?) async {
+        await run("prep", latestWins: true, confirm: { (s: BedStatus) -> Bool in
+            BedPrep.confirmed(s.bedPrep, dial: dial)
+        }) {
+            let s: BedStatus = try await self.api.setBedPrep(dial)
+            self.status = s
         }
     }
 
@@ -867,18 +938,30 @@ final class AppModel {
         }
     }
 
+    /// The last change to tonight's alarm was turning it off (a Retry must not set one).
+    var alarmChangeWasOff = false
+
     func setWake(time: String, windowMin: Int?, vibrationPower: Int?) async {
-        await run("setWake", confirm: { (s: BedStatus) -> Bool in (s.wake?.wakeTime ?? "-").hasPrefix(time) }) {
+        AlarmSwitch.markOn()
+        alarmChangeWasOff = false
+        await run("setWake", latestWins: true,
+                  confirm: { (s: BedStatus) -> Bool in (s.wake?.wakeTime ?? "-").hasPrefix(time) }) {
             try await self.api.setWake(time: time, windowMin: windowMin,
                                        vibrationPower: vibrationPower)
         }
     }
 
+    /// Tonight's alarm off, sent again if the network drops it.
     func clearWake() async {
-        await run("setWake", confirm: { (s: BedStatus) -> Bool in s.wake?.wakeTime == nil }) {
-            try await self.api.clearWake()
+        let started = Date()
+        AlarmSwitch.markOff(started)
+        alarmChangeWasOff = true
+        AlarmNotifications.shared.cancelAll()      // at once: the request may take a while
+        await run("setWake", latestWins: true,
+                  confirm: { (s: BedStatus) -> Bool in AlarmLine.isDone(.turnOff, s) }) {
+            _ = try await AlarmRetry.send({ try await self.api.clearWake() },
+                                          cancelled: { AlarmSwitch.turnedOn(since: started) })
         }
-        AlarmNotifications.shared.cancelAll()
     }
 
     // MARK: the hero and the insight feed

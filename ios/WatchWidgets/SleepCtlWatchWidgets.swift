@@ -10,16 +10,22 @@ struct DayEntry: TimelineEntry {
     let phase: DayPhase
     let today: WatchToday?
     let status: BedStatus?
+    /// Away from home: the bed's temperature is never shown.
+    let away: Bool
     let relevance: TimelineEntryRelevance?
 }
 
 struct DayProvider: TimelineProvider {
     func placeholder(in context: Context) -> DayEntry {
-        DayEntry(date: Date(), phase: .evening, today: nil, status: nil, relevance: nil)
+        DayEntry(date: Date(), phase: .evening, today: nil, status: nil, away: false, relevance: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (DayEntry) -> Void) {
-        completion(entry(at: Date(), today: cachedToday(), status: Store.shared.lastStatus))
+        let today: WatchToday? = cachedToday()
+        let status: BedStatus? = Store.shared.lastStatus
+        let place = Place(rawValue: Store.shared.defaults.string(forKey: "watch.place") ?? "") ?? .unknown
+        completion(entry(at: Date(), today: today, status: status,
+                         away: isAway(place: place, status: status, boxAway: status?.away ?? today?.away)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<DayEntry>) -> Void) {
@@ -29,7 +35,11 @@ struct DayProvider: TimelineProvider {
                 today = t
                 if let d = try? JSON.encoder.encode(t) { Store.shared.defaults.set(d, forKey: "watch.today") }
             }
-            let status = (try? await APIClient.shared.status()) ?? Store.shared.lastStatus
+            let fresh: BedStatus? = try? await APIClient.shared.status()
+            let status: BedStatus? = fresh ?? Store.shared.lastStatus
+            let place: Place = await APIClient.shared.probePlace()
+            Store.shared.defaults.set(place.rawValue, forKey: "watch.place")
+            let away: Bool = isAway(place: place, status: status, boxAway: fresh?.away ?? today?.away)
             let now = Date()
             // one entry now, then every 30 min for 12 h: the phase (and its card) moves on its own
             let entries = (0..<24).map { k in
@@ -38,7 +48,7 @@ struct DayProvider: TimelineProvider {
                           var c = s
                           c.wakeAlert = nil       // a ringing alarm is only "now"
                           return c
-                      })
+                      }, away: away)
             }
             completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(1800))))
         }
@@ -49,9 +59,14 @@ struct DayProvider: TimelineProvider {
         return try? JSON.decoder.decode(WatchToday.self, from: d)
     }
 
-    private func entry(at date: Date, today: WatchToday?, status: BedStatus?) -> DayEntry {
+    private func isAway(place: Place, status: BedStatus?, boxAway: Bool?) -> Bool {
+        let fence: Bool? = AutoOpen.watchGeofence(ownerHome: status?.ownerHome, place: place)
+        return AutoOpen.presence(geofence: fence, place: place, boxAway: boxAway) == .away
+    }
+
+    private func entry(at date: Date, today: WatchToday?, status: BedStatus?, away: Bool) -> DayEntry {
         let phase = DayContext.phase(now: date, sessionRunning: status?.isSessionRunning ?? false,
-                                     today: today)
+                                     today: today, away: away)
         let ringing = status?.wakeAlert?.ringing == true
         let score: Float = ringing ? 1.0 : {
             switch phase {
@@ -62,7 +77,7 @@ struct DayProvider: TimelineProvider {
             case .day: return 0.2
             }
         }()
-        return DayEntry(date: date, phase: phase, today: today, status: status,
+        return DayEntry(date: date, phase: phase, today: today, status: status, away: away,
                         relevance: TimelineEntryRelevance(score: score))
     }
 }
@@ -81,17 +96,16 @@ struct DayWidgetView: View {
             let detail = [bed, sleep].compactMap { $0 }.joined(separator: " · ")
             return ("sun.max.fill", call, detail.isEmpty ? nil : detail)
         case .day:
-            let cut = t?.cutoffToday ?? "14:00"
-            let left = DayContext.minutesUntil(cut, now: entry.date) ?? 0
-            return ("cup.and.saucer.fill", left > 0 ? "Caffeine until \(cut)" : "No more caffeine",
-                    t?.daylightMin.map { "Daylight \(Int($0)) min" })
+            let face = DayFace.make(today: t, now: entry.date)
+            return (face.icon, face.text, face.detail)
         case .evening:
             if let bed = t?.tonight?.inBedBy, let m = DayContext.minutesUntil(bed, now: entry.date), m > 0 {
                 return ("moon.fill", "Bed \(bed)", "in \(DayContext.span(m))")
             }
             return ("moon.fill", "Evening", nil)
         case .bedtime:
-            return ("bed.double.fill", "Going to sleep", t?.tonight?.inBedBy.map { "bed \($0)" })
+            return ("bed.double.fill", entry.away ? "Bedtime" : "Going to sleep",
+                    t?.tonight?.inBedBy.map { "bed \($0)" })
         case .night:
             if entry.status?.wakeAlert?.ringing == true { return ("alarm.fill", "Alarm", "tap to snooze") }
             let d = entry.status?.headingLevel.map { Dial.format(Dial.dial(level: $0)) } ?? "--"
@@ -127,7 +141,7 @@ struct DayWidgetView: View {
         let t = entry.today
         switch entry.phase {
         case .morning: return t?.readiness?.score.map { "\(Int($0))" } ?? "AM"
-        case .day: return t?.cutoffToday ?? "14:00"
+        case .day: return DayFace.make(today: t, now: entry.date).short
         case .evening, .bedtime: return t?.tonight?.inBedBy ?? "bed"
         case .night: return entry.status?.headingLevel.map { Dial.format(Dial.dial(level: $0)) } ?? "--"
         }
@@ -155,7 +169,7 @@ struct SleepCtlWatchWidgets: Widget {
                 .containerBackground(.black, for: .widget)
         }
         .configurationDisplayName("Your day")
-        .description("Readiness in the morning, caffeine by day, bedtime in the evening, the bed at night.")
+        .description("Readiness in the morning, your day by day, bedtime in the evening, the bed at night.")
         .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryInline,
                             .accessoryCorner])
     }

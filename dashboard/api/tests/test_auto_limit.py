@@ -31,7 +31,7 @@ def _clean():
     def wipe():
         repo = get_repo()
         repo.conn.execute("DELETE FROM settings_kv WHERE key IN "
-                          "('auto_max_f', 'app_hold', 'user_override_hold', 'bed_rest')")
+                          "('auto_max_f', 'auto_morning_max_f', 'app_hold', 'user_override_hold', 'bed_rest')")
         repo.conn.commit()
         repo.close()
     wipe()
@@ -42,6 +42,11 @@ def _clean():
 def _world(monkeypatch, f=90.0):
     """A night in Auto whose controller wants ``f``."""
     w = World(monkeypatch)
+    # late evening whatever the real time is: toward morning a higher limit applies
+    w.clock.t = w.last_control = w.clock.t.replace(hour=22, minute=0)
+    w.d._last_command_at = w.clock.t - timedelta(minutes=10)
+    w.d.cycle.controller.restore_session_state("maintenance", w.clock.t - timedelta(hours=2),
+                                               {"deep_min": 10.0})
     import app_hold
     import auto_limit
     monkeypatch.setattr(auto_limit, "time", app_hold.time)   # the same pretend clock
@@ -185,8 +190,13 @@ def test_settings_and_status(auth_client):
     for bad in (50, 99, -1):
         assert auth_client.put("/settings", json={"values": {"auto_max_f": bad}}).status_code == 422
     assert auth_client.put("/settings", json={"values": {"auto_max_f": 80}}).status_code == 200
-    assert auth_client.get("/status").json()["auto_limit"] == {"max_f": 80.0, "on": True,
-                                                              "limiting": False}
+    assert auth_client.get("/status").json()["auto_limit"] == {
+        "max_f": 80.0, "on": True, "limiting": False, "morning_max_f": 88.0, "in_force_f": 80.0}
+    for bad in (50, 99, -1):
+        assert auth_client.put("/settings", json={"values": {"auto_morning_max_f": bad}}
+                               ).status_code == 422
+    assert auth_client.put("/settings", json={"values": {"auto_morning_max_f": 84}}).status_code == 200
+    assert auth_client.get("/status").json()["auto_limit"]["morning_max_f"] == 84.0
     auth_client.put("/settings", json={"values": {"auto_max_f": 0}})
     assert auth_client.get("/status").json()["auto_limit"]["on"] is False
 
@@ -203,3 +213,15 @@ def test_steady_hold_never_warms_past_your_level_above_the_limit(monkeypatch):
     level = w.tap(lv(85))
     w.d._end_app_hold()                       # a change still honoured, without the app's lock
     assert w.d._cap_hold_level(level + 6, level) == level
+
+
+def test_toward_morning_auto_may_go_to_the_morning_limit(monkeypatch):
+    w = _world(monkeypatch, 95.0)
+    w.run(5 * 60)
+    assert w.bed.target == CAP
+    w.clock.t = w.last_control = (w.clock.t + timedelta(days=1)).replace(hour=4)
+    w.run(5 * 60)
+    assert w.bed.target == warm_limit.cap_level(88.0) and max(w.bed.writes) <= lv(88)
+    w.clock.t = w.last_control = w.clock.t.replace(hour=12, minute=1)
+    w.run(5 * 60)
+    assert w.bed.target == CAP

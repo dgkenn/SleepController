@@ -1210,6 +1210,8 @@ class WatchBatchBody(BaseModel):
     apply unchanged)."""
     samples: list[dict] = Field(default_factory=list, max_length=120)
     battery_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    #: Why the Watch is not recording ("start failed: ...", "no heart rate 3 min").
+    note: str | None = Field(default=None, max_length=200)
 
 
 @app.post("/watch/ingest")
@@ -1232,12 +1234,17 @@ def watch_ingest(body: WatchBatchBody, request: Request, token: str | None = Non
             worn_now = smp["worn"]
     changed = services.note_watch_worn(repo, worn_now) if worn_now is not None else False
     now = _time.monotonic()
-    if worn_now is not False and (changed or now - _hds_last_link >= _HDS_LINK_EVERY_S):
+    # A batch without a window is only its battery (or a note): the app is there, but nothing is
+    # being measured. 2026-12-23 to 12-30 those read as "connected" all week.
+    if body.samples and worn_now is not False and (
+            changed or now - _hds_last_link >= _HDS_LINK_EVERY_S):
         services.ingest_hr(repo, {"link": "connected", "source": "apple_watch",
                                   "streams": ["HR + motion (Apple Watch app)"]})
         _hds_last_link = now
     if body.battery_pct is not None:
         services.ingest_hr(repo, {"battery_pct": body.battery_pct, "source": "apple_watch"})
+    if body.note:
+        services.note_watch_problem(repo, body.note)
     ok = bad = 0
     for smp in body.samples:
         if not isinstance(smp, dict):
@@ -1777,6 +1784,27 @@ def set_temp(body: TempBody, repo=Depends(repo_dep), user: str = AuthDep):
     return _enqueue(repo, "set_temp", p)
 
 
+class BedPrepBody(BaseModel):
+    dial: int = Field(ge=-5, le=5)
+
+
+@app.post("/bed/prep")
+def bed_prep(body: BedPrepBody, repo=Depends(repo_dep), user: str = AuthDep):
+    """Preheat (+) or pre-cool (-) the bed before you get in: held 90 min, then Auto
+    (daemon bed_prep.py). /status ``bed_prep`` says when it is on and when it is ready."""
+    if body.dial == 0:
+        raise HTTPException(422, "dial must be warmer (+1 to +5) or colder (-1 to -5)")
+    state = str(bridge.read_runtime_state(repo.conn).get("state") or "idle").lower()
+    if state not in ("idle", "off", "stopped"):
+        raise HTTPException(409, "a night is running: change the temperature instead")
+    return {"ok": True, **_enqueue(repo, "bed_prep", {"dial": body.dial})}
+
+
+@app.post("/bed/prep/stop")
+def bed_prep_stop(repo=Depends(repo_dep), user: str = AuthDep):
+    return {"ok": True, **_enqueue(repo, "bed_prep_stop")}
+
+
 @app.post("/tonight/temp/nudge")
 def nudge_temp(body: NudgeBody, repo=Depends(repo_dep), user: str = AuthDep):
     """Realtime +/- adjustment (the app's fine-tune buttons). The daemon applies
@@ -2183,7 +2211,7 @@ def put_settings(body: SettingsBody, repo=Depends(repo_dep), user: str = AuthDep
             raise HTTPException(422, f"{k} must be true or false")
         if kind is float and (finite_or_none(v) is None or isinstance(v, str)):
             raise HTTPException(422, f"{k} must be a finite number")
-        if k == warm_limit.KEY and not warm_limit.valid(v):
+        if k in (warm_limit.KEY, warm_limit.MORNING_KEY) and not warm_limit.valid(v):
             raise HTTPException(422, f"{k} must be 0 (off) or 65 to 95")
     for k, v in body.values.items():
         old = repo.conn.execute("SELECT value FROM settings_kv WHERE key=?", (k,)).fetchone()
@@ -2208,6 +2236,7 @@ _SETTINGS_KEYS: dict = {
     "bedtime_curve_enabled": bool,
     # Auto is never warmer than this water temperature (0 = off): docs/BED_CONTROL.md.
     warm_limit.KEY: float,
+    warm_limit.MORNING_KEY: float,
     **{k: float for k in ("bedtime_get_in_dial", "bedtime_sleep_dial", "bedtime_cool_hold_min",
                           "bedtime_ramp_min", "bedtime_ready_from_hour")},
     **{k: float for k in ("neutral_temp_f", "deep_bias_temp_f", "wake_ramp_temp_f",
@@ -2237,6 +2266,7 @@ def _config_defaults() -> dict:
         # Simple mode: the bed is your temperature + a bedtime warm start + a rise for the alarm.
         "simple_control": False,
         warm_limit.KEY: warm_limit.DEFAULT_F,
+        warm_limit.MORNING_KEY: warm_limit.MORNING_DEFAULT_F,
         # Your bedtime curve: cool to get in, warming while you fall asleep.
         "bedtime_curve_enabled": True,          # on for the live bed (run_daemon.py)
         "bedtime_get_in_dial": t.bedtime_get_in_dial, "bedtime_sleep_dial": t.bedtime_sleep_dial,

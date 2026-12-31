@@ -21,6 +21,17 @@ final class WatchModel: NSObject, WCSessionDelegate {
     /// The day at a glance (GET /watch/today), cached so it still shows away or offline.
     var today: WatchToday? = WatchModel.cachedToday()
     var place: Place = .unknown
+    var presence: Place {
+        AutoOpen.presence(geofence: fence, place: place, boxAway: status?.away ?? today?.away)
+    }
+    /// For the stream's own start (`AutoOpen.certain`).
+    var autoPresence: Place {
+        AutoOpen.certain(geofence: fence, place: place, boxAway: status?.away ?? today?.away)
+    }
+    private var fence: Bool? {
+        AutoOpen.watchGeofence(ownerHome: status?.ownerHome, place: place)
+    }
+    var away: Bool { presence == .away }
     private var todayAt: Date?
 
     private let api = APIClient.shared
@@ -211,6 +222,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
         if todayAt == nil || Date().timeIntervalSince(todayAt!) > 600 {
             todayAt = Date()
             place = await api.probePlace()
+            Store.shared.defaults.set(place.rawValue, forKey: "watch.place")   // the widget's snapshot
             if let t = try? await api.watchToday() {
                 today = t
                 if let d = try? JSON.encoder.encode(t) {
@@ -226,7 +238,9 @@ final class WatchModel: NSObject, WCSessionDelegate {
             error = nil
             pollFailures = 0
             confirmOptimistic(st)
-            HeartStreamer.shared.startIfNightNeedsIt(st)
+            markNightAtHome()
+            HeartStreamer.shared.note(status: st)
+            HeartStreamer.shared.startIfNightNeedsIt(st, presence: autoPresence)
             WristAlarm.shared.update(ringing: st.wakeAlert?.ringing == true,
                                      snoozed: st.wakeAlert?.snoozedUntil != nil)
         } catch {
@@ -236,6 +250,34 @@ final class WatchModel: NSObject, WCSessionDelegate {
             if pollFailures >= 2 || status == nil {
                 self.error = place == .away ? nil : error.localizedDescription
             }
+        }
+    }
+
+    private func markNightAtHome() {
+        let now = Date()
+        guard presence == .home, NightAtHome.counts(now) else { return }
+        UserDefaults.standard.set(NightAtHome.night(now), forKey: NightAtHome.key)
+    }
+
+    // MARK: preheat / pre-cool (Shared/BedPrep.swift)
+
+    var prepSending = false
+    var prepFailed = false
+
+    /// Success is felt only once the box shows it.
+    func setPrep(_ dial: Int?) async {
+        guard !prepSending else { return }
+        prepSending = true
+        prepFailed = false
+        defer { prepSending = false }
+        WKInterfaceDevice.current().play(.click)
+        do {
+            status = try await api.setBedPrep(dial)
+            lastUpdated = Date()
+            WKInterfaceDevice.current().play(.success)
+        } catch {
+            prepFailed = true
+            WKInterfaceDevice.current().play(.failure)
         }
     }
 
@@ -276,8 +318,20 @@ final class WatchModel: NSObject, WCSessionDelegate {
     }
 
     func snooze() async {
+        dropAlarmRetries()
+        AlarmSwitch.markOn()        // the alarm is wanted again
         WristAlarm.shared.silence(minutes: Double(status?.wakeAlert?.snoozeMin ?? 9))
         await act { try await self.api.snooze(minutes: self.status?.wakeAlert?.snoozeMin) }
+        noteFailure()
+    }
+
+    /// The alarm screen's own line when Snooze or I'm up didn't get through: the wrist is
+    /// already quiet, so say it and tap it.
+    var alarmNote: String?
+
+    private func noteFailure() {
+        alarmNote = error == nil ? nil : AlarmLine.failed
+        if error != nil { WKInterfaceDevice.current().play(.failure) }
     }
 
     /// "I'm awake right now" in the night, and why: the night goes on, the box counts it.
@@ -289,21 +343,151 @@ final class WatchModel: NSObject, WCSessionDelegate {
     }
 
     func wakeUp() async {
+        dropAlarmRetries()
         WristAlarm.shared.silence(minutes: 120)
         await act { try await self.api.wakeUp() }
+        noteFailure()
         if error == nil {           // the morning light comes on
             wokeAt = Date()
             lightsOffAt = nil
             remember()
         }
     }
-    func alarmOff() async {
-        WristAlarm.shared.silence(minutes: 120)
-        await act { try await self.api.alarmOff() }
-        if error == nil {
+
+    // MARK: tonight's alarm off, on again, or stopped (Shared/AlarmDelivery.swift)
+
+    enum AlarmAction: Equatable {
+        case idle
+        case sending(AlarmGoal), done(AlarmGoal), failed(AlarmGoal)
+    }
+
+    var alarmAction: AlarmAction = .idle
+    private var alarmRun = 0
+    private var failedAt = Date.distantPast
+
+    /// What was turned off from here, for "Turn back on".
+    private struct Cleared {
+        var time: String
+        var windowMin: Int?
+        var vibrationPower: Int?
+        var at: Date
+    }
+    private var cleared: Cleared?
+
+    var canTurnBackOn: Bool {
+        guard let c = cleared else { return false }
+        return Date().timeIntervalSince(c.at) < 16 * 3600
+    }
+
+    /// A failure the status has not since made good (it may still have arrived).
+    var alarmFailed: Bool {
+        guard case .failed(let goal) = alarmAction else { return false }
+        // not still on the screen when the next morning's alarm rings
+        guard Date().timeIntervalSince(failedAt) < 900 else { return false }
+        guard let s = status else { return true }
+        return !AlarmLine.isDone(goal, s)
+    }
+
+    var alarmResult: String? {
+        switch alarmAction {
+        case .idle: return nil
+        case .sending(let g): return g == .turnOn ? "Turning it on…" : "Turning it off…"
+        case .done(.turnOff): return "Alarm off tonight ✓"
+        case .done(.stop): return "Stopped ✓"
+        case .done(.turnOn): return "Alarm back on ✓"
+        case .failed: return alarmFailed ? AlarmLine.failed : nil
+        }
+    }
+
+    func alarmSheetOpened() {
+        if case .done = alarmAction { alarmAction = .idle }
+    }
+
+    /// Snooze or I'm up: whatever "off" was still being retried gives way.
+    private func dropAlarmRetries() {
+        alarmRun += 1
+        alarmAction = .idle
+    }
+
+    func turnOffAlarm() async { await end(.turnOff) }
+
+    /// Stop it ringing (the lights too) and keep quiet for the rest of tonight.
+    func stopAlarm() async { await end(.stop) }
+
+    private func end(_ goal: AlarmGoal) async {
+        if alarmAction == .sending(goal) { return }         // already being retried
+        let started = Date()
+        alarmRun += 1
+        let run: Int = alarmRun
+        alarmAction = .sending(goal)
+        alarmNote = nil
+        AlarmSwitch.markOff(started)
+        remember(alarmOf: status, at: started)
+        // the wrist goes quiet at once, whether or not the bed gets it (a failure says so)
+        if goal == .stop || status?.wakeAlert?.ringing == true {
+            WristAlarm.shared.silence(minutes: 120)
+        }
+        WatchPhoneLink.alarm(off: true)
+        let api = self.api
+        let before: String? = AlarmLine.time(status)
+        let outcome = await AlarmRetry.carryOut(goal, send: {
+            if goal == .stop { try await api.alarmOff() } else { try await api.clearWake() }
+        }, status: { try await self.lookAtStatus() },
+           cancelled: { run != self.alarmRun || AlarmSwitch.turnedOn(since: started) },
+           replaced: { (s: BedStatus) -> Bool in AlarmLine.isNewAlarm(s, before: before) })
+        guard run == alarmRun else { return }
+        finish(goal, outcome)
+        if goal == .stop && (outcome == .done || outcome == .notConfirmed) {
             lightsOffAt = Date()
             remember()
         }
+    }
+
+    func turnAlarmBackOn() async {
+        guard let c = cleared, alarmAction != .sending(.turnOn) else { return }
+        let started = Date()
+        alarmRun += 1
+        let run: Int = alarmRun
+        alarmAction = .sending(.turnOn)
+        AlarmSwitch.markOn(started)
+        WristAlarm.shared.unsilence()
+        let api = self.api
+        let outcome = await AlarmRetry.carryOut(.turnOn, send: {
+            try await api.setWake(time: c.time, windowMin: c.windowMin, vibrationPower: c.vibrationPower)
+        }, status: { try await self.lookAtStatus() },
+           cancelled: { run != self.alarmRun || AlarmSwitch.turnedOff(since: started) })
+        // once the bed has it, so the phone reads the new status when it hears
+        if outcome == .done || outcome == .notConfirmed { WatchPhoneLink.alarm(off: false) }
+        guard run == alarmRun else { return }
+        if outcome == .done { cleared = nil }
+        finish(.turnOn, outcome)
+    }
+
+    private func finish(_ goal: AlarmGoal, _ outcome: AlarmOutcome) {
+        switch outcome {
+        case .done:
+            alarmAction = .done(goal)
+            WKInterfaceDevice.current().play(.success)
+        case .cancelled:
+            alarmAction = .idle
+        case .notConfirmed, .notDelivered:
+            failedAt = Date()
+            alarmAction = .failed(goal)
+            WKInterfaceDevice.current().play(.failure)
+        }
+    }
+
+    private func remember(alarmOf s: BedStatus?, at: Date) {
+        guard AlarmLine.canTurnOff(s), let t = s?.wake?.wakeTime ?? s?.wakeAlert?.bed?.time else { return }
+        cleared = Cleared(time: String(t.prefix(5)), windowMin: s?.wake?.windowMin,
+                          vibrationPower: s?.wake?.vibrationPower, at: at)
+    }
+
+    private func lookAtStatus() async throws -> BedStatus {
+        let st = try await api.status()
+        status = st
+        lastUpdated = Date()
+        return st
     }
     /// Wake lights and the light-therapy lamp off, and kept off for this wake-up.
     func lightsOff() async {
@@ -365,6 +549,7 @@ final class WatchModel: NSObject, WCSessionDelegate {
                              activationDidCompleteWith state: WCSessionActivationState,
                              error: Error?) {
         let ctx = session.receivedApplicationContext
+        WatchPhoneLink.flush()      // an "alarm off" said before the session was up
         Task { @MainActor in
             if !ctx.isEmpty { self.apply(ctx) }
             if !self.configured { self.askPhoneForConfig() }

@@ -50,6 +50,31 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
 
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 
+    /// "Alarm off" / "back on" pressed on the Watch (Watch/WatchPhoneLink.swift): sent live,
+    /// which starts this app in the background, or queued until it next runs.
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        alarmChanged(message)
+    }
+
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        alarmChanged(userInfo)
+    }
+
+    private func alarmChanged(_ message: [String: Any]) {
+        guard let relay = AlarmRelay(message), relay.applies() else { return }
+        if relay.off {
+            AlarmSwitch.markOff(relay.at)
+            AlarmNotifications.shared.cancelAll()
+        } else {
+            AlarmSwitch.markOn(relay.at)
+            Task {
+                if let s = try? await APIClient.shared.status() {
+                    AlarmNotifications.shared.sync(with: s)
+                }
+            }
+        }
+    }
+
     /// The Watch asks for the config when it has none.
     func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                  replyHandler: @escaping ([String: Any]) -> Void) {
