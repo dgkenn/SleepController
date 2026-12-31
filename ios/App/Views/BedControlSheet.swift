@@ -59,6 +59,7 @@ struct BedControlSheet: View {
             }
             .nightBackground()
             .navigationTitle("Control")
+            .countsOpen("bed.control")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

@@ -20,6 +20,7 @@ struct InsightsReportView: View {
         }
         .nightBackground()
         .navigationTitle("What moves your sleep")
+        .countsOpen("report.sleep")
         .refreshable { await load() }
         .task { await load() }
     }

@@ -42,6 +42,12 @@ def _dt(value) -> Optional[datetime]:
     return datetime.fromisoformat(value)
 
 
+def _warming(row) -> bool:
+    """Was this steer event meant to warm the bed? (its direction when it has one, else its kind)"""
+    d = row["direction"] if "direction" in row.keys() else None
+    return d == "warm" or (d is None and row["maneuver"] == "rem_warm")
+
+
 class _DecisionTargets:
     """Every non-null ``decisions.target_temp_f``, sorted by ``ts``, for per-event lookups.
 
@@ -118,6 +124,16 @@ def _jload(value) -> dict:
     if not value:
         return {}
     return json.loads(value)
+
+
+def _action(v) -> CorrectionAction:
+    """A word this version does not know reads as "hold": one such row used to take the whole
+    "why it did that" list down with it."""
+    try:
+        return CorrectionAction(v)
+    except ValueError:
+        return {"warm": CorrectionAction.WARMER, "cool": CorrectionAction.COOLER}.get(
+            v, CorrectionAction.HOLD)
 
 
 class Repository:
@@ -661,7 +677,7 @@ class Repository:
             end = t0 + timedelta(minutes=float(r["horizon_min"]))
             if datetime.now() < end:
                 continue  # horizon hasn't fully passed yet
-            target_stage = "rem" if r["maneuver"] == "rem_warm" else "deep"
+            target_stage = "rem" if r["maneuver"] in ("rem_warm", "ahead_rem") else "deep"
             due.append((r["id"], _iso(t0), _iso(end), target_stage))
         # One read per signal for the whole backlog, before any UPDATE takes the write lock (see
         # resolve_precool_events). Each window is (t0, end], as the per-event COUNTs were.
@@ -716,7 +732,7 @@ class Repository:
         deepen, REM for rem_warm). Joins each night's mode from context for per-mode learning."""
         rows = self.conn.execute(
             "SELECT night_date, ts, horizon_min, maneuver, applied, deepened, succeeded, caused_wake, "
-            "ref_deepened, ref_succeeded "
+            "ref_deepened, ref_succeeded, direction, randomised "
             "FROM steer_events WHERE resolved = 1 AND maneuver = ? ORDER BY id DESC LIMIT ?",
             (maneuver, int(nights) * 40),     # several events per night
         ).fetchall()
@@ -739,7 +755,7 @@ class Repository:
             graded_by = "stager"
             if r["ref_succeeded"] is not None:
                 succeeded, deepened, graded_by = r["ref_succeeded"], r["ref_deepened"], "apple"
-            applied = 1 if r["applied"] in (1, None) else 0
+            applied = arm = 1 if r["applied"] in (1, None) else 0
             delivered = self._steer_event_delivered(r, targets) if applied else None
             # An actuated maneuver whose water never moved is a CONTROL condition, whatever the
             # steerer intended. Through 2026-09-07 every "deepen" resolved against a bed pinned
@@ -750,10 +766,13 @@ class Repository:
                 applied = 0
             out.append({
                 "applied": applied,
+                "arm": arm,                 # as decided, whatever the water did
                 "delivered": delivered,
                 "deepened": int(deepened or 0),
                 "succeeded": int(succeeded or 0),
                 "graded_by": graded_by,
+                "ts": r["ts"], "horizon_min": r["horizon_min"],
+                "randomised": 0 if r["randomised"] == 0 else 1,
                 "caused_wake": int(r["caused_wake"] or 0),
                 "night_type": (getattr(ctx, "night_type", None) or "normal") if ctx else "normal",
             })
@@ -780,7 +799,7 @@ class Repository:
                 lo_f, hi_f, n = targets.window(_iso(t0), _iso(end))
                 if start_f is None or not n:
                     return None
-                if row["maneuver"] == "rem_warm":
+                if _warming(row):
                     return (float(hi_f) - float(start_f)) >= self.STEER_DELIVERED_MIN_DROP_F
                 return (float(start_f) - float(lo_f)) >= self.STEER_DELIVERED_MIN_DROP_F
             before = self.conn.execute(
@@ -793,7 +812,7 @@ class Repository:
                 return None
             start_f = float(before["target_temp_f"])
             drop = start_f - float(low["m"])
-            if row["maneuver"] == "rem_warm":
+            if _warming(row):
                 high = self.conn.execute(
                     "SELECT MAX(target_temp_f) m FROM decisions WHERE ts > ? AND ts <= ? "
                     "AND target_temp_f IS NOT NULL", (_iso(t0), _iso(end))).fetchone()
@@ -1118,7 +1137,7 @@ class Repository:
             state=ControllerState(r["controller_state"])
             if r["controller_state"]
             else ControllerState.IDLE,
-            action=CorrectionAction(r["action"]),
+            action=_action(r["action"]),
             magnitude_f=r["magnitude_f"],
             reason=r["reason"],
             held=_i2b(r["held"]),

@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Data tab, Trends (GET /datacenter/trends?days=): each measure's days against your own range
-/// (shaded), with its trend in words; tap one for its detail. Below: this week against last
-/// week, the week's review, the month, fitness, the recent nights' charts (the old Sleep tab)
-/// and, at the bottom, your records (usual ranges, best and hardest nights, streaks).
+/// Data tab, Trends (GET /datacenter/trends?days=): "Your week" (GET /scorecard) on top, then
+/// each measure's days against your own range (shaded), with its trend in words; tap one for
+/// its detail. Below: this week against last week, the week's review, the month, fitness, the
+/// recent nights' charts (the old Sleep tab) and, at the bottom, your records (usual ranges,
+/// best and hardest nights, streaks).
 struct DataTrendsSection: View {
     private var store: DataCenterStore { DataCenterStore.shared }
     private static let spans: [Int] = [30, 90, 365]
@@ -18,6 +19,7 @@ struct DataTrendsSection: View {
         let metrics: [TrendMetric] = store.trends?.metrics ?? []
         VStack(alignment: .leading, spacing: 16) {
             DCFreshnessLine(section: "trends")
+            ScorecardCard()
             DataPatternsSection()
             HStack(spacing: 8) {
                 ForEach(Self.spans, id: \.self) { (d: Int) in
@@ -56,6 +58,7 @@ struct DataTrendsSection: View {
         }
         .task(id: days) {
             await DataCenterStore.shared.loadSummary()
+            await DataCenterStore.shared.loadScorecard()
             await DataCenterStore.shared.loadTrends()
             await DataCenterStore.shared.loadNights()
         }

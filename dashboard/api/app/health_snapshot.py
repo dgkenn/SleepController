@@ -555,10 +555,20 @@ def build_health_snapshot(repo, run_dir: str | None = None, now: datetime | None
         "data_center": _data_center_block(repo),
         "biomarkers": _biomarkers_block(repo),
         "insight": _insight_block(repo),
+        "evening_check": _evening_check_block(repo),
         "dreamt": _dreamt_block(_resolve_run_dir(run_dir)),
         "mesa": _mesa_block(_resolve_run_dir(run_dir)),
     }
     return scrub(snapshot)
+
+
+def _evening_check_block(repo) -> dict:
+    """Tonight's check (app/evening_check.py): each item's key and state, no readings."""
+    try:
+        from app import evening_check
+        return evening_check.public_summary(repo)
+    except Exception as exc:
+        return {"error": type(exc).__name__}
 
 
 def _pod_raw_block(repo) -> dict:
@@ -757,11 +767,10 @@ def _controller_block(repo) -> dict:
     try:
         # Whether in-night steering is allowed to ACT tonight, and why. Through 2026-09-07 the
         # steerer judged 136 ticks a night and actuated none; nothing off-site said which gate.
-        from sleepctl.learning.deepening import deepening_records, learn_deepening, next_steer_mode
-        from datetime import datetime as _dt
+        from sleepctl.learning.deepening import deepening_records, learn_deepening
         recs = deepening_records(repo)
         pol = learn_deepening(recs)
-        out["steering_policy"] = dict(pol.to_dict(), tonight=next_steer_mode(pol, _dt.now().timetuple().tm_yday),
+        out["steering_policy"] = dict(pol.to_dict(), tonight="act" if pol.enabled else "observe",
                                       n_records=len(recs),
                                       n_delivered=sum(1 for r in recs if r.get("delivered")),
                                       n_undelivered=sum(1 for r in recs if r.get("delivered") is False))
@@ -774,6 +783,11 @@ def _controller_block(repo) -> dict:
         out["staging_trust"] = staging_trust(repo.conn)
     except Exception as exc:
         out["staging_trust"] = {"error": repr(exc)}
+    try:    # ...question by question, and what each look-ahead move may do (docs/LOOK_AHEAD.md)
+        from sleepctl.learning.steer_skill import snapshot as _steer_snapshot
+        out["look_ahead"] = _steer_snapshot(repo)
+    except Exception as exc:
+        out["look_ahead"] = {"error": type(exc).__name__}
     try:
         from sleepctl.learning.wake_truth import wake_truth_profile
         from sleepctl.learning.hypnogram_priors import learn_transitions

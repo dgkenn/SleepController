@@ -31,6 +31,11 @@ struct SystemView: View {
                            collecting: "The system summary isn't on the bed's computer yet (it arrives with its next update). The web dashboard below has it in the meantime.")
                 if let s = screen {
                     SystemHealthCard(screen: s)
+                }
+                if let check = store.eveningCheck, check.shows {
+                    EveningCheckCard(check: check)
+                }
+                if let s = screen {
                     SystemRowsCard(title: "The bed", icon: "bed.double.fill", rows: s.device,
                                    empty: "The Pod's status isn't known yet.")
                     SystemRowsCard(title: "Controller and sensors", icon: "cpu", rows: s.control,
@@ -57,7 +62,12 @@ struct SystemView: View {
         .navigationTitle("System")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showDashboard) { DashboardView() }
-        .refreshable { await DataCenterStore.shared.loadSystem(force: true) }
+        .refreshable {
+            await DataCenterStore.shared.loadSystem(force: true)
+            await DataCenterStore.shared.loadEveningCheck(force: true)
+        }
+        .task { await DataCenterStore.shared.loadEveningCheck(force: true) }
+        .countsOpen("system")
         // opened on purpose and read as "now": always fresh (what is shown stays while it loads)
         .task { await DataCenterStore.shared.loadSystem(force: true) }
     }
@@ -173,6 +183,7 @@ struct SystemChecksView: View {
         .accessibilityIdentifier("screen.systemChecks")
         .navigationTitle("Health checks")
         .navigationBarTitleDisplayMode(.inline)
+        .countsOpen("system.checks")
     }
 }
 
@@ -343,5 +354,6 @@ struct NightsHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await DataCenterStore.shared.loadHistory(force: true) }
         .task { await DataCenterStore.shared.loadHistory() }
+        .countsOpen("system.nights")
     }
 }

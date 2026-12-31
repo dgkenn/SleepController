@@ -7,7 +7,8 @@ randomised, and are recorded as held. Priority (docs/SELF_LEARNING.md):
 
 1. an experiment you started yourself;
 2. your temperature: bedtime, then overnight (taking turns when both can vary);
-3. everything else, taking turns.
+3. everything else, taking turns. Every third night is theirs even while your temperature can
+   still vary (it always can): otherwise none of them would ever be proven or dropped.
 
 The choice is made once per night and kept in ``settings_kv`` (``night_experiment``), so a
 restart keeps it. Data already collected is untouched.
@@ -21,9 +22,11 @@ from typing import Callable, Iterable
 
 KV_KEY = "night_experiment"
 USER = "user_experiment"
+#: which of every three nights goes to OTHERS (the day number modulo 3)
+RESERVED = 2
 TEMPERATURE = ("bedtime", "overnight")
 OTHERS = ("efficacy", "controller_trial", "efficacy_standing", "auto_program",
-          "preempt_withhold", "preempt_dose", "deepening", "wake_ramp")
+          "preempt_withhold", "preempt_dose", "deepening", "look_ahead", "wake_ramp")
 ALL = TEMPERATURE + OTHERS
 
 
@@ -31,11 +34,12 @@ def choose(night: str, eligible: Iterable[str]):
     eligible = set(eligible)
     if USER in eligible:
         return USER
-    for tier in (TEMPERATURE, OTHERS):
-        ready = [x for x in tier if x in eligible]
-        if ready:
-            return ready[date.fromisoformat(night).toordinal() % len(ready)]
-    return None
+    n = date.fromisoformat(night).toordinal()
+    warm, rest = ([x for x in tier if x in eligible] for tier in (TEMPERATURE, OTHERS))
+    if warm and rest:
+        return rest[n // 3 % len(rest)] if n % 3 == RESERVED else warm[n % len(warm)]
+    ready = warm or rest
+    return ready[n % len(ready)] if ready else None
 
 
 def decide(conn, night: str, user_active: bool, eligible: Callable[[], Iterable[str]]) -> dict:

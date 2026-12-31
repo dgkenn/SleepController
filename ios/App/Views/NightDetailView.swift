@@ -27,12 +27,14 @@ struct NightDetailView: View {
                     }
                 }
                 if let why = load.failure { ErrorBanner(text: why) }
+                if date.count >= 10 { SharedNightCard(date: date) }
             }
             .padding()
         }
         .nightBackground()
         .accessibilityIdentifier("screen.nightDetail")
         .navigationTitle(title)
+        .countsOpen("night.detail")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await DataCenterStore.shared.loadNight(date: date, force: true) }
         .task {
@@ -121,6 +123,47 @@ struct SleepWindowCard: View {
         case "compress": return "Spend a little less time in bed: it deepens and consolidates sleep."
         case "expand": return "You're sleeping efficiently: you can give yourself a bit more time in bed."
         default: return "Keep your current window this week."
+        }
+    }
+}
+
+/// "Someone else slept in the bed", for any night. Hidden until the box has answered (an older
+/// one does not know the question).
+struct SharedNightCard: View {
+    let date: String
+    @State private var shown: SharedNight?
+    @State private var saving = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let s = shown {
+                Toggle("Someone else slept in the bed", isOn: Binding<Bool>(
+                    get: { s.shared },
+                    set: { (v: Bool) in save(v, was: s) }))
+                    .disabled(saving)
+                    .accessibilityIdentifier("night.shared")
+                Text(failed ? "Not saved. The bed's computer didn't answer. Try again." : s.note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: date) { shown = try? await APIClient.shared.sharedNight(date) }
+    }
+
+    private func save(_ v: Bool, was: SharedNight) {
+        shown = SharedNight(shared: v, why: v ? "you" : nil)
+        saving = true
+        failed = false
+        Task {
+            do {
+                shown = try await APIClient.shared.markSharedNight(date, v)
+            } catch {
+                shown = was
+                failed = true
+            }
+            saving = false
         }
     }
 }

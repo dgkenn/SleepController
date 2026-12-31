@@ -27,6 +27,7 @@ import sqlite3
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 SCHEMA = "sleepctl.night_data/v1"
 
@@ -934,6 +935,63 @@ def _write_error_file(out_path: str, exc: BaseException) -> None:
         fh.write(export_bytes(payload))
 
 
+# ------------------------------------------------------------------ the side files
+EVENTS_HOURS = 72
+EVENTS_MAX = 2000
+#: What the box did, not how the sleeper is: wellness, check-ins, sleep, presence and
+#: experiment events are never published.
+EVENT_CATEGORIES = ("alert", "backup", "device", "lifecycle", "lights", "remote_action",
+                    "repair", "self_test", "sensor", "state", "thermal", "wake")
+_PRIVATE_EVENT = re.compile(
+    r"report|illness|health|marker|check.?in|meal|comfort|wellness|onset|awaken|shared|"
+    r"second person|two people|other side|both sides|partner|pod_side_moved", re.I)
+_ADDRESS = re.compile(r"https?://\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:ts\.net|local|com|net|org|io|sh)\b\S*"
+                      r"|\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def public_events(conn, now: Optional[datetime] = None) -> list:
+    """The last three days of operational events, scrubbed. No ``data``: it holds readings."""
+    from app import health_snapshot
+    since = ((now or datetime.now()) - timedelta(hours=EVENTS_HOURS)).isoformat()
+    marks = ",".join("?" * len(EVENT_CATEGORIES))
+    rows = conn.execute(
+        f"SELECT ts, category, severity, code, message FROM events WHERE ts >= ? AND category "
+        f"IN ({marks}) ORDER BY ts DESC, id DESC LIMIT ?",
+        (since, *EVENT_CATEGORIES, EVENTS_MAX)).fetchall()
+
+    def clean(v):
+        if v is None:
+            return None
+        text = health_snapshot._scrub(health_snapshot.scrub(str(v)))
+        return _ADDRESS.sub("[address]", text)[:300]
+
+    keys = ("ts", "category", "severity", "code", "message")
+    return [{k: clean(v) for k, v in zip(keys, tuple(r))} for r in reversed(rows)
+            if not _PRIVATE_EVENT.search(f"{r[3]} {r[4]}")]
+
+
+def _scorecard_file(conn) -> dict:
+    from sleepctl.insight import scorecard
+    return scorecard.build(conn)
+
+
+def _usage_file(conn) -> dict:
+    from app import usage
+    return {"days": 30, "screens": {s["screen"]: s["n"] for s in usage.totals(conn)["screens"]}}
+
+
+def _write_side_files(conn, out_dir: str) -> None:
+    """scorecard.json, usage.json, events.json. One that fails is left out, never fatal."""
+    for name, build in (("scorecard.json", _scorecard_file), ("usage.json", _usage_file),
+                        ("events.json", lambda c: {"events": public_events(c)})):
+        try:
+            data = export_bytes(build(conn))
+            with open(os.path.join(out_dir, name), "wb") as fh:
+                fh.write(data)
+        except Exception as exc:
+            sys.stderr.write(f"night_export: {name} skipped: {type(exc).__name__}\n")
+
+
 def write_exports(db_path: str, out_dir: str, nights: int = 14) -> list:
     """Write one JSON file per recent night_date into ``out_dir``; return the paths written.
 
@@ -952,6 +1010,7 @@ def write_exports(db_path: str, out_dir: str, nights: int = 14) -> list:
             with open(path, "wb") as fh:
                 fh.write(export_bytes(export))
             paths.append(path)
+        _write_side_files(repo.conn, out_dir)
         return paths
     except Exception as exc:
         try:

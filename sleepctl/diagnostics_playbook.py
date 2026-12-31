@@ -28,6 +28,7 @@ matches, each as a plain (JSON-serializable) dict.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -84,6 +85,18 @@ def _blob(ctx: dict) -> str:
 def _keyword_match(ctx: dict, keywords: tuple[str, ...]) -> bool:
     blob = _blob(ctx)
     return any(k.lower() in blob for k in keywords)
+
+
+def _same_item_match(ctx: dict, subject: str, keywords: tuple[str, ...]) -> bool:
+    """Do one check's (or one event's) own words name the subject AND say it failed? Matching the
+    two anywhere in the whole report blamed the calendar for any timeout at all ("ics" is in
+    "diagnostics" too)."""
+    items = [f"{k} {c.get('detail') or ''}" for k, c in (ctx.get("checks") or {}).items()
+             if isinstance(c, dict)]
+    items += [f"{e.get('code') or ''} {e.get('message') or ''}" for e in ctx.get("events") or []
+              if isinstance(e, dict)]
+    return any(re.search(subject, i, re.I) and any(k in i.lower() for k in keywords)
+               for i in items)
 
 
 def _env_flag(ctx: dict, key: str) -> bool:
@@ -200,9 +213,10 @@ PLAYBOOK: list[PlaybookEntry] = [
     PlaybookEntry(
         id="calendar_ics_unreachable",
         symptom="The work-shift calendar isn't updating",
-        detect=lambda ctx: _keyword_match(ctx, ("ics", "calendar"))
-        and _keyword_match(ctx, ("unreachable", "timeout", "fetch failed",
-                                 "connection error", "fetch error", "404")),
+        detect=lambda ctx: _same_item_match(
+            ctx, r"\bics\b|calendar_ics|calendar",
+            ("unreachable", "timeout", "timed out", "fetch failed", "connection error",
+             "fetch error", "404")),
         likely_cause="The configured CALENDAR_ICS_URL couldn't be fetched — a network issue, "
                      "or the calendar provider's secret URL was revoked/rotated.",
         fix="Re-copy the ICS 'secret address' from your calendar provider into deploy/.env "

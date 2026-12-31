@@ -19,6 +19,7 @@ struct SleepCtlApp: App {
                 Task { await HealthSync.shared.sync() }
                 Task { await MovementCoach.shared.refresh() }   // re-plan movement breaks
                 Task { await RemotePush.upload() }
+                Task { await UsageTracker.shared.flushIfDue(model: model) }
                 // A Control Center "Going to sleep" opened the app: run the full routine.
                 if BedtimeRequest.take() { Task { await model.bedtime() } }
             case .background:
@@ -39,6 +40,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // UI tests (a simulated box): no animations to wait out between presses
         if Store.testBox != nil { UIView.setAnimationsEnabled(false) }
         #endif
+        _ = UsageTracker.shared              // notes the launch time (no sends in the first minute)
         CrashReporter.shared.start()        // last run's crash, if any, with its cause
         PerfProbe.start()                   // UI tests only (debug + a simulated box)
         AlarmNotifications.shared.configure()

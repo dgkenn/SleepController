@@ -20,6 +20,7 @@ struct BedReportView: View {
             }
         }
         .accessibilityIdentifier("screen.bedReport")
+        .countsOpen("bed.report")
         .task { await model.refreshBedReport(force: true) }
     }
 

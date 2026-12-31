@@ -210,6 +210,8 @@ enum Catalog {
         "sleep.dashboard": Intent(does: "Opens the web dashboard (Advanced: what is still web-only)", opens: "Dashboard"),
         "night.row.*": Intent(does: "Opens that night: summary, aligned timeline, awakenings, body, bed",
                               opens: "screen.nightDetail"),
+        "night.shared": Intent(does: "Marks the night as shared: the stager doesn't learn from it",
+                               calls: [Call(method: "POST", path: "/nights/*", body: ["shared": "*"])]),
         // Data: the aligned night timeline (App/Views/NightTimelineView.swift)
         "timeline.marker.*": Intent(does: "Moves the timeline's readout to that awakening / bed action / logged event"),
         "timeline.markers.more": Intent(does: "Shows every marker of the night (or the first eight again)"),

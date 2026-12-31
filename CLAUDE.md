@@ -6,6 +6,16 @@ pushed to the deploy branch reaches the bed within minutes, so treat every push 
 **This repository is PUBLIC.** Never commit or push secrets, tokens, `deploy\.env` contents,
 login URLs, or personal/biometric data. The `health` branch is public too (scrubbed on purpose).
 
+## Start here when something is wrong
+
+```bash
+python3 scripts/claude/triage.py      # what is wrong, worst first: evidence, files, test, command
+```
+
+Then: `.claude/skills/troubleshoot/SKILL.md` (symptom to files, tests and evidence; how to deploy
+and ship), `docs/KNOWN_ISSUES.md` (what broke before and what is still open), and
+`scripts/claude/` (watch CI, deploy, TestFlight, simulator runs; each refuses when unsafe).
+
 ## The box
 
 - Live checkout: `$HOME\SleepController` on the box. Deploy branch = the repo's default branch

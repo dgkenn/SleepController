@@ -51,6 +51,7 @@ struct ExperimentsView: View {
             if let e = error { Section { ErrorBanner(text: e) } }
         }
         .navigationTitle("Experiments")
+        .countsOpen("experiments")
         .task { await load() }
         .refreshable { await load() }
     }

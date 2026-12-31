@@ -167,7 +167,8 @@ class ThermalController:
         # The phase schedule (late-night warmth before the wake time) moves the neutral every
         # maintenance intent is measured from; the controller sets it each tick.
         phase = float(getattr(self, "phase_offset_f", 0.0) or 0.0)
-        neutral = p.neutral_f + bias + phase
+        # ...and what is expected by the time the bed gets there (controller.look_ahead).
+        neutral = p.neutral_f + bias + phase + float(getattr(self, "look_ahead_f", 0.0) or 0.0)
 
         if intent is ThermalIntent.WIND_DOWN:
             target = neutral - 1.0  # gentle, not aggressive

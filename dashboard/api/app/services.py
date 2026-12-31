@@ -5662,8 +5662,13 @@ def due_nudges(repo, now: datetime | None = None) -> list[dict]:
         rv = weekly_review(repo, now)
         if rv.get("nights", 0) >= 3:
             sug = (rv.get("suggestion") or {}).get("text") or ""
+            body = (rv.get("headline") or "") + (" " + sug if sug else "")
+            from app import scorecard_api
+            card = scorecard_api.weekly_line(repo, now)
+            if card:          # the push is cut at 400: keep room for the scorecard's line
+                body = f"{body[:399 - len(card)]} {card}"
             out.append({"kind": "weekly", "key": wk, "title": "Your week of sleep",
-                        "body": (rv.get("headline") or "") + (" " + sug if sug else ""),
+                        "body": body,
                         "why": (rv.get("suggestion") or {}).get("why")
                         or "The last 7 nights against the 4 weeks before."})
     # at most WELLNESS_DAILY_CAP wellness pushes a day across all kinds, best-ranked first

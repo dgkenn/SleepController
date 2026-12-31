@@ -50,6 +50,12 @@ let bm = await check("Data · Biomarkers") { try await api.biomarkers() }
 if let key = bm?.markers?.first?.key {
     _ = await check("Data · Biomarker detail (\(key))") { try await api.biomarker(key: key) }
 }
+if let n = night {
+    let marked = await check("POST /nights/{date}/shared") { try await api.markSharedNight(n, true) }
+    let read = await check("GET /nights/{date}/shared") { try await api.sharedNight(n) }
+    if marked?.shared != true || read?.why != "you" { fatalError("a shared night did not stick") }
+    _ = await check("POST /nights/{date}/shared (off)") { try await api.markSharedNight(n, false) }
+}
 _ = await check("Data · Last night") { try await api.lastNightReport() }
 if let n = night {
     _ = await check("Data · A past night (\(n))") { try await api.lastNightReport(date: n) }
@@ -90,6 +96,9 @@ for key in DataCacheKey.allCases where key != .trends {
         case .lastNight: _ = try await api.savedRead(LastNightReport.self, path: key.path)
         case .biomarkers: _ = try await api.savedRead(BiomarkersReport.self, path: key.path)
         case .drivers: _ = try await api.savedRead(DriversReport.self, path: key.path)
+        case .scorecard:
+            do { _ = try await api.savedRead(Scorecard.self, path: key.path) }
+            catch let e as APIError where e.endpointMissing {}
         case .trends: break
         }
         return true
@@ -152,6 +161,21 @@ if let id = exps?.first?.id {
 _ = await check("Bed · last night's report") { () -> BedReport? in
     do { return try await api.bedReport() }
     catch let e as APIError where e.endpointMissing { return nil }
+}
+// an older box has no scorecard, evening check or usage counts (404: the app hides the cards)
+_ = await check("Data · Scorecard") { () -> Scorecard? in
+    do { return try await api.scorecard() }
+    catch let e as APIError where e.endpointMissing { return nil }
+}
+_ = await check("System · Evening check") { () -> EveningCheck? in
+    do { return try await api.eveningCheck() }
+    catch let e as APIError where e.endpointMissing { return nil }
+}
+_ = await check("POST /usage") { () -> String in
+    let batch = UsageBatch(day: UsageCounter.day(Date()), counts: ["tab.data": 3, "night.detail": 1])
+    do { try await api.sendUsage(batch) }
+    catch let e as APIError where e.endpointMissing { return "no endpoint" }
+    return "sent"
 }
 _ = await check("Bed · insight now") { try await api.insightNow().raw }
 _ = await check("Bed · insight feed") { try await api.insightFeed(limit: 20).feed }

@@ -151,8 +151,8 @@ above it at all, and tonight's ceiling also holds while you are still falling as
 change by your hand wins.
 
 **One experiment a night** (`learning/night_arbiter.py`): one you started yourself; else your
-temperature (bedtime, then the overnight curve); else one of the others in turn (sham control,
-pre-empt withholding, pre-empt dose, deepening, wake ramp, the standing programme). The rest run
-at their default and the choice is logged and kept in `settings_kv` (`night_experiment`).
-While the bedtime curve is on there is no bedtime experiment, and while Autopilot still has
-something to try, the others seldom get a night.
+temperature (bedtime, then the overnight curve) on two nights of three; on the third, and
+whenever your temperature has nothing to try, one of the others in turn (sham control, pre-empt
+withholding, pre-empt dose, deepening, look-ahead moves, wake ramp, the standing programme). The
+rest run at their default and the choice is logged and kept in `settings_kv`
+(`night_experiment`). While the bedtime curve is on there is no bedtime experiment.

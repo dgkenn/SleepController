@@ -99,7 +99,8 @@ try {
     # --- 3. build the per-night JSON exports via app/night_export.py --------------------------
     $stagingDir = Join-Path $run "night-data-staging"
     New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
-    Get-ChildItem -Path $stagingDir -Filter "night-*.json" -ErrorAction SilentlyContinue |
+    # every *.json: night files and scorecard/usage/events (a file not rebuilt must not linger)
+    Get-ChildItem -Path $stagingDir -Filter "*.json" -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
 
     Log "building night-data exports from $dbPath -> $stagingDir"
@@ -197,7 +198,9 @@ try {
     # already; wipe anything from a previous run's older window and copy this run's files in.
     Get-ChildItem -Path $ndRepo -Filter "night-*.json" -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path (Join-Path $ndRepo "error.json") -Force -ErrorAction SilentlyContinue
+    foreach ($name in "error.json", "scorecard.json", "usage.json", "events.json") {
+        Remove-Item -Path (Join-Path $ndRepo $name) -Force -ErrorAction SilentlyContinue
+    }
     foreach ($f in $builtFiles) {
         Copy-Item -Path $f.FullName -Destination $ndRepo -Force
     }

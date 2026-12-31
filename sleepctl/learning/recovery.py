@@ -489,7 +489,7 @@ def regrade_steer_events(conn) -> int:
                 segs[0][0] <= t0 <= segs[-1][1]):
             continue                      # Apple did not cover this moment: leave it ungraded
         inside = [s for a, b, s in segs if b > t0 and a < t1]
-        target = "rem" if maneuver == "rem_warm" else "deep"
+        target = "rem" if maneuver in ("rem_warm", "ahead_rem") else "deep"
         conn.execute("UPDATE steer_events SET ref_deepened = ?, ref_succeeded = ? WHERE id = ?",
                      (int("deep" in inside), int(target in inside), rid))
         n += 1

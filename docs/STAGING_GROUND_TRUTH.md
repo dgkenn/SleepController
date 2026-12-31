@@ -43,7 +43,7 @@ share an input are never counted as independent votes.
 
 - Wear a validated EEG headband for 7-10 nights alongside everything else, and drop the first
   night.
-  - Muse S Athena: kappa 0.76 vs PSG, n=56. Check hypnogram export before buying.
+  - Muse S (the study used it, not the newer Athena): kappa 0.76 vs PSG, n=56. Check hypnogram export before buying.
   - ZMax: raw EEG plus an open-source scorer, 0.72.
 - From those nights, estimate each source's personal confusion matrix. Fix the consensus model's
   matrices to them, and evaluate every stager against the EEG nights (never against a blend of

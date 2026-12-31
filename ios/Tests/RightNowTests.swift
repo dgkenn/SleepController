@@ -123,3 +123,64 @@ final class RightNowTests: XCTestCase {
         XCTAssertNil(HeadingHome.dial(for: "sleepctl.snooze"))
     }
 }
+
+/// Every quarter hour of a day, with random, missing and broken fields from the box: the card
+/// never crashes, never offers the bed when it can't be used, and always has something to say.
+final class RightNowRandomDayTests: XCTestCase {
+    private struct Dice: RandomNumberGenerator {
+        var s: UInt64
+        mutating func next() -> UInt64 {
+            s = s &* 6364136223846793005 &+ 1442695040888963407
+            return s ^ (s >> 29)
+        }
+    }
+
+    func testRandomDays() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/New_York")!
+        var d = Dice(s: 20261231)
+        let clocks: [String] = ["null", "\"23:00\"", "\"00:30\"", "\"21:15\"", "\"junk\"", "\"\"", "\"25:99\""]
+        let numbers: [String] = ["null", "0", "35", "-4", "1e12"]
+        let flags: [String] = ["null", "true", "false"]
+        let levels: [String] = ["null", "\"high\"", "\"steady\"", "\"new_word\""]
+        var seen = Set<String>()
+        for _ in 0..<400 {
+            let bed: String = clocks.randomElement(using: &d)!
+            let best: String = clocks.randomElement(using: &d)!
+            let light: String = numbers.randomElement(using: &d)!
+            let goal: String = numbers.randomElement(using: &d)!
+            let nap: String = flags.randomElement(using: &d)!
+            let ill: String = flags.randomElement(using: &d)!
+            let load: String = levels.randomElement(using: &d)!
+            let recap: String = Bool.random(using: &d) ? "null" : "{\"text\": \"Late caffeine today.\", \"bed\": \(clocks.randomElement(using: &d)!), \"quiet\": false}"
+            let json = """
+            {"tonight": {"in_bed_by": \(bed), "wake": "07:00"}, "caffeine_cutoff": \(best),
+             "daylight_min": \(light), "daylight_goal_min": \(goal), "recap": \(recap),
+             "nap": {"suggest": \(nap)}, "energy": {"best_start": \(best), "best_end": "11:00"},
+             "day_plan": {"headline": "Maintain", "illness": \(ill), "load": {"level": \(load)}}}
+            """
+            let t = try JSON.decoder.decode(WatchToday.self, from: Data(json.utf8))
+            let prep: String = flags.randomElement(using: &d)!
+            let b = try JSON.decoder.decode(BedStatus.self, from: Data(
+                #"{"state": "idle", "bed_prep": {"available": \#(prep), "active": false}}"#.utf8))
+            let away: Bool = Bool.random(using: &d)
+            let start = cal.date(from: DateComponents(year: 2026, month: 3, day: Int.random(in: 6...9, using: &d)))!
+            for q in 0..<96 {
+                let now: Date = start.addingTimeInterval(Double(q) * 900)
+                guard let c = RightNow.card(now: now, today: t, status: b, away: away, calendar: cal) else {
+                    XCTFail("nothing to say at \(now): \(json)")
+                    return
+                }
+                seen.insert(c.id)
+                XCTAssertFalse(c.title.isEmpty)
+                XCTAssertFalse(c.title.contains("Optional") || c.title.contains("nil"), c.title)
+                if away { XCTAssertEqual(c.action, RightNowCard.Action.none, c.id) }
+                if c.action == .prep { XCTAssertEqual(prep, "true", "only a bed that can") }
+                if c.action == .nap { XCTAssertEqual(nap, "true") }
+                _ = HeadingHome.shouldOffer(now: now, leftAt: start, lastOffered: nil, bed: t.recap?.bed,
+                                            status: b, calendar: cal)
+            }
+        }
+        XCTAssertEqual(seen, ["ill", "nap", "coffee", "light", "focus", "load", "plan", "prep", "recap", "sleep"])
+    }
+}

@@ -113,6 +113,10 @@ final class DataCenterStore {
     var biomarkers: BiomarkersReport?
     var drivers: DriversReport?
     var records: RecordsReport?
+    /// GET /scorecard ("Your week"); nil on a box without it
+    var scorecard: Scorecard?
+    /// GET /evening-check ("Tonight's check"); nil on a box without it
+    var eveningCheck: EveningCheck?
     /// /biomarkers/{key}?days=90, by key
     var series: [String: [DayPoint]] = [:]
     var seriesBaseline: [String: DCBaseline] = [:]
@@ -219,6 +223,10 @@ final class DataCenterStore {
             drivers = r
             driverLayouts = part.dots
             savedFrom["drivers"] = part.at["drivers"]
+        }
+        if scorecard == nil, let r = part.scorecard {
+            scorecard = r
+            savedFrom["scorecard"] = part.at["scorecard"]
         }
     }
 
@@ -555,6 +563,39 @@ final class DataCenterStore {
         }
     }
 
+    func loadScorecard(force: Bool = false) async {
+        guard begin("scorecard", force: force) else { return }
+        do {
+            let got = try await APIClient.shared.savedRead(Scorecard.self,
+                                                           path: DataCacheKey.scorecard.path)
+            if keepsOnScreen(got.raw, have: scorecard != nil, key: "scorecard",
+                             again: { await self.loadScorecard(force: true) }) { return }
+            scorecard = got.value
+            savedFrom["scorecard"] = nil
+            retries["scorecard"] = nil
+            keep(.scorecard, raw: got.raw)
+            finish("scorecard", nil)
+        } catch {
+            // a box without it: no card, not a saved copy from before
+            if let api = error as? APIError, api.endpointMissing {
+                scorecard = nil
+                savedFrom["scorecard"] = nil
+            }
+            finish("scorecard", error)
+        }
+    }
+
+    func loadEveningCheck(force: Bool = false) async {
+        guard begin("evening", force: force) else { return }
+        do {
+            eveningCheck = try await APIClient.shared.eveningCheck()
+            finish("evening", nil)
+        } catch {
+            if let api = error as? APIError, api.endpointMissing { eveningCheck = nil }
+            finish("evening", error)
+        }
+    }
+
     /// The old Sleep tab's data: 21 nights, the disruptor analysis, the week's review.
     func loadNights(force: Bool = false) async {
         guard begin("nights", force: force) else { return }
@@ -589,6 +630,7 @@ final class DataCenterStore {
             await loadDeviations(force: true)
             await loadStacked(force: true)
             await loadWeeks(force: true)
+            await loadScorecard(force: true)
         case .biomarkers:
             await loadBiomarkers(force: true)
         case .drivers:
@@ -612,6 +654,7 @@ final class DataCenterStore {
         var split: (outside: [Biomarker], inRange: [Biomarker], waiting: [Biomarker]) = ([], [], [])
         var drivers: DriversReport?
         var dots: [Int: DriverDotsLayout] = [:]
+        var scorecard: Scorecard?
         var at: [String: Date] = [:]
     }
 
@@ -649,6 +692,11 @@ final class DataCenterStore {
             out.drivers = v
             out.dots = await Self.dotLayouts(of: v)
             out.at["drivers"] = r.savedAt
+        }
+        if let r = DataCache.usable(file, key: .scorecard, now: now),
+           let v = try? api.decode(Scorecard.self, r.body) {
+            out.scorecard = v
+            out.at["scorecard"] = r.savedAt
         }
         return out
     }

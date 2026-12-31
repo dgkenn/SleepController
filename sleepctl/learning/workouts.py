@@ -3,7 +3,7 @@ reads it here, so one bad recording cannot make a night look like an evening wor
 
 * A workout two apps recorded counts ONCE: overlapping for at least half of the shorter one.
 * A workout left running (it reaches into your sleep, or lasts 4 h+) ends at the last minute
-  your heart rate was up. No such minute: it was not exercise. Without any heart rate a long one
+  your heart rate was up before an hour of calm. No such minute: it was not exercise. Without any heart rate a long one
   is believed, one that reaches into sleep is not.
 * Exercise minutes while you were asleep are ignored. On a day with an implausible number
   (90+), so are minutes with a resting heart rate: a workout left running on the Watch earns one
@@ -28,6 +28,7 @@ DAY_MIN = 1440.0               # no single recording is longer than a day (or sh
 FLAG_DAY_MIN = 90.0            # exercise minutes in a day from which heart rate must agree
 UP_BPM = 25.0                  # above resting: your heart rate is up (a workout)
 WALK_BPM = 15.0                # above resting: at least a walk (an exercise minute)
+REST_ENDS_MIN = 60.0           # calm for this long: a workout left running was over by then
 NEAR_MIN = 10                  # the Watch reads about every 5 min outside a workout
 RESTING_DEFAULT = 60.0
 ASLEEP = ("core", "deep", "rem", "asleep")
@@ -134,9 +135,17 @@ def _sessions(conn, lo: datetime, hi: datetime) -> List[dict]:
             if hr:
                 rest = resting(conn, b) if rest is None else rest
                 up = [t for t, v in hr if t < end and v >= rest + UP_BPM]
-                if not up:
+                # an hour of calm ends it: a heart rate that is up again after that is the next
+                # thing you did (a workout left running overnight swallowed the morning's)
+                last = a
+                for t in up:
+                    if (t - last).total_seconds() > REST_ENDS_MIN * 60 and any(
+                            last < u < t for u, v in hr if v < rest + UP_BPM):
+                        break
+                    last = t
+                if not up or last == a and up[0] > a:
                     continue
-                b = min(end, up[-1] + timedelta(minutes=1))
+                b = min(end, last + timedelta(minutes=1))
             elif asleep_min >= ASLEEP_OVERLAP_MIN:
                 continue
         if b > a:

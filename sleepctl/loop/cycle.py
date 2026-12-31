@@ -190,6 +190,18 @@ class ControlCycle:
             except Exception:
                 pass
             self.controller.pending_preempt_event = None
+        # Look-ahead episodes: acted on, held back by the coin, or only watched.
+        ahead = getattr(self.controller, "look_ahead", None)
+        for ev in (ahead.pending if ahead is not None else ()):
+            try:
+                self.repo.log_steer_event(
+                    night_date, ev["ts"], ev["maneuver"], ev["stage_before"], 0.0, 0.0,
+                    ev["horizon_min"], applied=ev["applied"], dose_f=ev["dose_f"],
+                    direction=ev["direction"], randomised=ev["randomised"])
+            except Exception:
+                pass
+        if ahead is not None:
+            ahead.pending = []
         self.recent.append(frame)
         if len(self.recent) > 60:
             self.recent = self.recent[-60:]

@@ -129,6 +129,7 @@ class SleepController:
         self.session_floor_f = None
         self.session_ceiling_f = None
         self.user_overrides: list = []
+        self.last_hand: Optional[dict] = None
         self._bounds_clamped = False
         # No-live-signal curve (_curve_tick): set by the daemon from the mornings' data.
         self.assumed_onset_latency_min: Optional[float] = None
@@ -149,6 +150,16 @@ class SleepController:
         #: Trust gate for acting on stage labels (set nightly by the daemon from the morning
         #: Apple / Eight Sleep comparison; see wearable_consensus.staging_trust).
         self.labels_trusted = False
+        #: ...and decision by decision (learning.steer_skill.trust): {"awake"|"deep"|"rem":
+        #: True | False | None}. None or missing: ``labels_trusted`` decides.
+        self.decision_trust: dict = {}
+        #: how often a stated stage probability has been right (learning.steer_skill)
+        self.stage_calibration: dict = {}
+        #: tonight's experiment is the deepen maneuver, tossed per episode, not per night
+        self.steer_per_moment = False
+        self._deepen_act = True
+        from sleepctl.controller.look_ahead import LookAhead
+        self.look_ahead = LookAhead()
         #: The Pod's lagged stage no longer overrides the live estimator (set nightly by the
         #: daemon from the measured head-to-head; learning.live_sources.pod_policy).
         self.pod_label_demoted = False
@@ -723,11 +734,90 @@ class SleepController:
         g.stage, g.stage_confidence = SleepStage.UNKNOWN, None
         return g
 
+    def _steer_probs(self, frame) -> Optional[dict]:
+        """The stage probabilities a move is gated and sized by: what the stager said, read as
+        how often it has been right (unchanged until that is known)."""
+        p = getattr(frame, "stage_probs", None)
+        if not p or not self.stage_calibration:
+            return p
+        from sleepctl.learning.steer_skill import calibrate
+        return calibrate(p, self.stage_calibration) or p
+
+    def _trusted(self, question: str) -> bool:
+        """Is the stager good enough for THIS question (awake / deep / rem)?"""
+        t = (self.decision_trust or {}).get(question)
+        return bool(getattr(self, "labels_trusted", False)) if t is None else bool(t)
+
+    def _look_ahead_tick(self, now, frame, cfg, required_wake, *, disturbed: bool,
+                         deepening: bool = False) -> float:
+        """What the bed should add now for where the night is heading (controller.look_ahead).
+        0 on a nap, and whenever anything here fails."""
+        try:
+            if (self._sleep_onset_time is None or self.session_keep_light
+                    or getattr(self, "session_mode", "night") in ("nap_power", "nap_cycle")):
+                return 0.0
+            t, prof = cfg.tunables, self._staging_profile()
+            mso = max(0.0, (now - self._sleep_onset_time).total_seconds() / 60.0)
+            anchor, k = self.pod_stages.cycle_anchor(self._sleep_onset_time)
+            since = max(0.0, (now - (anchor or self._sleep_onset_time)).total_seconds() / 60.0)
+            cyc = float(prof.get("cycle_min") or 90.0)
+            wake = self._phase_wake(now, required_wake)
+            hand = self._latest_hand() or {}
+            weak = bool(getattr(frame, "stage_weak", False))
+            return self.look_ahead.step(
+                now, probs=None if weak else self._steer_probs(frame),
+                stage=frame.stage.value if frame.stage is not None and not weak else None,
+                anchor_min=since, cycle_index=k, cycle_min=cyc,
+                shares=self._target_shares(now, mso, cfg), trans=prof.get("trans"),
+                lead_min=self._prevention_lead_min(cfg),
+                min_to_wake=(wake - now).total_seconds() / 60.0 if wake is not None else None,
+                standoff_min=self.steering.prewake_standoff_min(self.effective_wake_window_min()),
+                hand_at=datetime.fromisoformat(hand["at"]) if hand.get("at") else None,
+                hand_warmer=hand.get("warmer"), running_hot=self._hot_now(),
+                disturbed=disturbed, deepening=deepening, suspended=self._not_ours(cfg))
+        except Exception as exc:
+            self.look_ahead_error = repr(exc)[:160]
+            return 0.0
+
+    def _latest_hand(self) -> Optional[dict]:
+        """Tonight's latest change by hand. ``user_overrides`` cannot say: the morning drops the
+        cooler ones from it, and the look-ahead must still never go against them."""
+        return (getattr(self, "last_hand", None)
+                or (getattr(self, "user_overrides", None) or [None])[-1])
+
+    def _not_ours(self, cfg) -> bool:
+        """Manual / View, or simple mode: the bed is not this layer's to move."""
+        return bool(getattr(self, "actuation_suspended", False)
+                    or getattr(cfg.tunables, "simple_control", False))
+
+    def _shield_deep(self, now, frame, target_f: float, cfg) -> bool:
+        """Should this tick's planned change wait until deep sleep is over?"""
+        try:
+            p = (self._steer_probs(frame) or {}).get("deep", 0.0)
+            weak = bool(getattr(frame, "stage_weak", False))
+            hand = self._latest_hand() or {}
+            last = self._last_target_f
+            if last is None:
+                return False
+            # what is held must itself be inside tonight's bounds
+            inside = abs(self._apply_session_bounds(
+                self.sm.state, last, self.thermal.to_level(last))[0] - last) < 1e-6
+            return self.look_ahead.hold(
+                now, p_deep=p, move_f=target_f - last,
+                stage=None if weak or not inside or frame.stage is None else frame.stage.value,
+                disturbed=bool(getattr(self, "_preempt_cool", False))
+                or self.sm.state is not ControllerState.MAINTENANCE,
+                hand_at=datetime.fromisoformat(hand["at"]) if hand.get("at") else None,
+                suspended=self._not_ours(cfg))
+        except Exception as exc:
+            self.look_ahead_error = repr(exc)[:160]
+            return False
+
     def _gate_steer_by_probs(self, steer, frame, cfg):
         """Stage-driven maneuvers need the stage they rely on to be probable. Only ever turns a
         maneuver into ``hold``; without probabilities (or on a weak stage, which already reads
         UNKNOWN as before) the verdict is returned unchanged."""
-        p = getattr(frame, "stage_probs", None)
+        p = self._steer_probs(frame)
         if not p or getattr(frame, "stage_weak", False) or steer is None:
             return steer
         t = cfg.tunables
@@ -742,6 +832,12 @@ class SleepController:
                                and awake >= float(getattr(t, "steer_max_awake_prob", 0.3)))
         self.last_steer_gate = {"maneuver": steer.maneuver, "p": round(pv, 3),
                                 "p_awake": round(awake, 3), "passed": not blocked}
+        # A cool that lands after the deep-sleep window has closed only disturbs REM.
+        ahead = self.look_ahead.forecast_p if steer.maneuver == "deepen" else None
+        if not blocked and ahead and ahead["rem"] + ahead["awake"] > 0.5:
+            from dataclasses import replace
+            return replace(steer, maneuver="hold",
+                           reason="deepen withheld: REM or awake expected when the cool arrives")
         if not blocked:
             return steer
         from dataclasses import replace
@@ -752,8 +848,10 @@ class SleepController:
     def _deepen_scale(self, frame, deepen, cfg) -> float:
         """Magnitude of the deep-bias cool by confidence: min(1, p / steer_prob_full) of the
         stage it acts on (light for an actuated deepen, deep for label-mode deep). 1.0 without
-        probabilities -- exactly as before -- and never above 1."""
-        p = getattr(frame, "stage_probs", None)
+        probabilities -- exactly as before -- and never above 1. Once the percentages are known
+        to be honest (``stage_calibration``) the step follows them more closely: half at 60%,
+        all of it at 90% (look_ahead.step_share)."""
+        p = self._steer_probs(frame)
         if not p or getattr(frame, "stage_weak", False):
             return 1.0
         full = max(1e-3, float(getattr(cfg.tunables, "steer_prob_full", 0.7)))
@@ -763,6 +861,9 @@ class SleepController:
             v = p.get("deep", 0.0)
         else:
             return 1.0
+        if self.stage_calibration:
+            from sleepctl.controller.look_ahead import step_share
+            return step_share(v)
         return max(0.0, min(1.0, float(v) / full))
 
     def _safe_staging_summary(self):
@@ -945,10 +1046,12 @@ class SleepController:
             return False
 
     def _off_schedule(self) -> bool:
-        """Is the bed's last target away from the scheduled neutral (neutral + bias + phase)?"""
+        """Is the bed's last target away from the scheduled neutral (neutral + bias + phase +
+        look-ahead)?"""
         try:
             sched = (self.thermal.profile.neutral_f
                      + getattr(self.thermal, "ambient_bias_f", 0.0)
+                     + float(getattr(self.thermal, "look_ahead_f", 0.0) or 0.0)
                      + float(getattr(self.thermal, "phase_offset_f", 0.0) or 0.0))
             return self._last_target_f is None or abs(float(self._last_target_f) - sched) > 0.05
         except Exception:
@@ -1925,6 +2028,7 @@ class SleepController:
         self.last_cycle_state = self.wake_orch.cycle_state(now, self._weak_masked(frame).stage)
 
         # --- pick thermal intent per state -------------------------------------
+        self.thermal.look_ahead_f = 0.0       # only asleep (set again below)
         self.should_wake = False
         self.last_wake_action = None      # only set inside WAKE_WINDOW (drives lights/therapy)
         if state in (ControllerState.IDLE, ControllerState.CALIBRATION):
@@ -1972,6 +2076,9 @@ class SleepController:
             if preempting or wake_detected:
                 self._last_settle_at = now
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
+            self.thermal.look_ahead_f = self._look_ahead_tick(
+                now, frame, cfg, required_wake, disturbed=preempting or wake_detected,
+                deepening=deepen)
             self._settle_release = self._should_release_settle(now, cfg)
             try:
                 self.thermal.deepen_scale = self._deepen_scale(frame, deepen, cfg)
@@ -1983,6 +2090,8 @@ class SleepController:
                                            release=self._settle_release)
         elif state is ControllerState.WAKE_RECOVERY:
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
+            self.thermal.look_ahead_f = self._look_ahead_tick(now, frame, cfg, required_wake,
+                                                              disturbed=True)
             self._deepen_active = False     # an awakening breaks any active deepen maneuver
             self._deficit_since = None
             # Recovery IS a settle, so the quiet clock restarts here too -- otherwise the bed
@@ -2214,6 +2323,7 @@ class SleepController:
         # holding states for the same reason the comfort clamp is: INDUCTION owns a deliberately
         # cold opener and WAKE_WINDOW a warm ramp, and damping those would break designed
         # behaviour rather than protect sleep.
+        moved_before = None
         if (getattr(cfg.tunables, "target_stabilizer", False)
                 and state in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY)
                 and not (guardrail is not None and guardrail.critical)
@@ -2227,7 +2337,21 @@ class SleepController:
                 reason = f"{reason}; {why}"
                 self.thermal.note_override(target_f, now=now)
             else:
+                moved_before = (getattr(self, "_stab_last_dir", 0),
+                                getattr(self, "_stab_last_move_at", None))
                 self._note_target_move(target_f, now)
+
+        # --- a planned change waits for lighter sleep (controller.look_ahead) ------------------
+        if (state in (ControllerState.MAINTENANCE, ControllerState.WAKE_RECOVERY)
+                and not (guardrail is not None and guardrail.critical) and clamped_from is None
+                and self._shield_deep(now, frame, target_f, cfg)):
+            target_f = self._last_target_f
+            level = self.thermal.to_level(target_f)
+            action = self._action_for(target_f, target_f)
+            reason = f"{reason}; waiting until deep sleep is over"
+            if moved_before is not None:       # a change that waited did not happen
+                self._stab_last_dir, self._stab_last_move_at = moved_before
+            self.thermal.note_override(target_f, now=now)
 
         # --- sustained-cold relief (safety property, applies to EVERY arm) ---------------------
         # Runs last, after the stabilizer, and deliberately outranks it: a damping policy must not
@@ -2422,6 +2546,8 @@ class SleepController:
         baseline (52 bpm) then judged the next evening's settling-in (72 bpm) as an orthostatic
         rise and ended that session before it began.
         """
+        self.look_ahead.reset()
+        self.thermal.look_ahead_f = 0.0
         self._bed_entry_time = None
         self._bed_entry_recovered = False
         self._recovered_bed_entry = None     # the session it described is over
@@ -2773,11 +2899,15 @@ class SleepController:
             return decision
         if state is ControllerState.INDUCTION:
             intent = ThermalIntent.ONSET_WARM
-            self.thermal.phase_offset_f = 0.0
+            self.thermal.phase_offset_f = self.thermal.look_ahead_f = 0.0
             why = f"warm start until your usual sleep time ({onset_at:%H:%M})"
         else:
             intent = ThermalIntent.NEUTRAL
             self.thermal.phase_offset_f = self._phase_offset_f(now, required_wake, cfg)
+            # what you usually ask for around now needs no heart rate
+            self.thermal.look_ahead_f = self._look_ahead_tick(
+                now, frame, cfg, required_wake,
+                disturbed=bool(self._night_event_within(now, ("pickup",), self.PICKUP_AWAKE_S)))
             # The phone picked up with no heart rate to see it: an awakening all the same. Same
             # answer as a detected one (COLD RESCUE warmth for WAKE_RECOVERY's 20 min), and the
             # same cause bookkeeping.
@@ -3133,6 +3263,7 @@ class SleepController:
             self.session_ceiling_f = None
             self._cool_chain = None
             self.user_overrides = []
+            self.last_hand = None
             # Restart the onset cascade clock so cold-settle begins NOW on every press, even if
             # already in INDUCTION or lying awake in bed for a while.
             self._induction_restart = True
@@ -3333,10 +3464,15 @@ class SleepController:
         # consensus over enough recent nights; set by the daemon from the morning comparison).
         # Otherwise every deepen verdict is a shadow event (applied=0), and the ledger says so.
         labels_ok = (bool(getattr(cfg.tunables, "stage_label_actuation", True))
-                     or bool(getattr(self, "labels_trusted", False)))
+                     or self._trusted("deep"))
         # ...and only when the daemon is actually writing the bed (not in manual mode): on
         # 2026-12-01 a manual night logged 25 pre-empts as applied while the bed never moved.
-        actuate = (deepen and self.steer_actuate and labels_ok
+        # On the deepen experiment's own night each episode is tossed, so the nudged and the
+        # left-alone moments come from the same nights (steer_per_moment).
+        if deepen and not self._deepen_active:
+            from sleepctl.controller.look_ahead import _draw
+            self._deepen_act = not self.steer_per_moment or _draw(now, "deepen") >= 0.5
+        actuate = (deepen and self.steer_actuate and self._deepen_act and labels_ok
                    and not bool(getattr(self, "actuation_suspended", False)))
         # Edge-trigger the steer-event ledger when the deepen VERDICT first starts (either arm), so
         # the learner scores stage response + any awakening for both actuated and control nights.
@@ -3460,10 +3596,23 @@ class SleepController:
         except Exception:
             return None
 
-    def set_steer_policy(self, actuate: bool) -> None:
+    def set_steer_policy(self, actuate: bool, per_moment: bool = False) -> None:
         """Set whether tonight ACTUATES the deepen nudge (learned do-no-harm gate + the n-of-1
-        control schedule). False = a control/observe night: judge + shadow-log, but don't cool."""
+        control schedule). False = a control/observe night: judge + shadow-log, but don't cool.
+        ``per_moment``: a coin per episode decides instead, half of them left alone."""
         self.steer_actuate = bool(actuate)
+        self.steer_per_moment = bool(per_moment)
+
+    def set_look_ahead(self, policy: Optional[dict], randomise: bool = False) -> None:
+        """What the bed may steer by tonight (``learning.steer_skill.policy``): a status per
+        look-ahead move, trust per question, and how honest the percentages are. None: watch
+        only, trust as the older gate has it."""
+        policy = policy or {}
+        self.look_ahead.policy = policy.get("moves") or {}
+        self.look_ahead.randomise = bool(randomise)
+        self.decision_trust = {q: v.get("trusted") for q, v in (policy.get("trust") or {}).items()}
+        self.stage_calibration = policy.get("calibration") or {}
+        self.wake_detector.trust_awake = bool(self.decision_trust.get("awake"))
 
     #: Cooler changes this close together, each from the last one's temperature, are one chain.
     COOL_CHAIN_GAP_MIN = 120.0
@@ -3495,6 +3644,11 @@ class SleepController:
             prior = float(prior_target_f)
         except Exception:
             return
+        # A look-ahead move you turned back must not count against you: bounds are drawn from the
+        # temperature the bed would have had without it, never less in your direction.
+        ahead = float(getattr(self.thermal, "look_ahead_f", 0.0) or 0.0)
+        if (ahead < 0) if warmer else (ahead > 0):
+            prior -= ahead
         now = now or datetime.now()
         chosen = None
         if level is not None:
@@ -3550,6 +3704,7 @@ class SleepController:
             "at": now.isoformat(),
             "floor_f": getattr(self, "session_floor_f", None),
             "ceiling_f": getattr(self, "session_ceiling_f", None)}])[-50:]
+        self.last_hand = {"at": now.isoformat(), "warmer": bool(warmer)}
 
     def _hand_cooled(self) -> bool:
         """Was the latest change by hand tonight a cooler one?"""
@@ -3614,7 +3769,8 @@ class SleepController:
         return {"floor_f": floor, "ceiling_f": ceiling,
                 "morning_begun_at": begun.isoformat() if begun else None,
                 "morning_from_f": self.morning_from_f,
-                "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides)}
+                "chain": getattr(self, "_cool_chain", None), "overrides": list(overrides),
+                "last_hand": self._latest_hand()}
 
     def restore_bounds(self, saved: dict) -> None:
         self.session_floor_f = saved.get("floor_f")
@@ -3624,6 +3780,7 @@ class SleepController:
         self.morning_from_f = saved.get("morning_from_f")
         self._cool_chain = saved.get("chain")
         self.user_overrides = list(saved.get("overrides") or [])
+        self.last_hand = saved.get("last_hand")
 
     def _note_cold_awakening(self) -> None:
         """An awakening on a bed at or below neutral counts as a cold one: tonight's floor rises
@@ -3735,6 +3892,7 @@ class SleepController:
         self.morning_begun_at = self.morning_from_f = None
         self._cool_chain = None
         self.user_overrides = []
+        self.last_hand = None
 
     def _reset_architecture(self) -> None:
         self._arch_deep_min = self._arch_rem_min = self._arch_light_min = 0.0
@@ -3800,6 +3958,7 @@ class SleepController:
             "reason": s.reason if s else None,
             "ideal_night": self.ideal_night(getattr(self, "_last_required_wake", None)),
             "labels_trusted": bool(getattr(self, "labels_trusted", False)),
+            "trust": dict(self.decision_trust),
             "labels_trust_reason": getattr(self, "labels_trust_reason", None),
         }
 
@@ -4185,6 +4344,7 @@ class SleepController:
             "hypnogram": (self.hypnogram.summary()
                           if getattr(self, "hypnogram", None) is not None else None),
             "stage_chain": self._safe_staging_summary(),
+            "look_ahead": self.look_ahead.summary(),
         }
         return Decision(
             timestamp=now,

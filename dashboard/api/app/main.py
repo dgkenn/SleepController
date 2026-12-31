@@ -1463,7 +1463,7 @@ async def apple_export_upload(request: Request, token: str | None = None):
     root = _os.path.dirname(_os.path.abspath(settings.db_path))
     folder = _os.path.join(root, ".run", "imports")
     _os.makedirs(folder, exist_ok=True)
-    path = _os.path.join(folder, f"apple-export-{_dt.now():%Y%m%d-%H%M%S}.zip")
+    path = _os.path.join(folder, f"apple-export-{_dt.now():%Y%m%d-%H%M%S-%f}.zip")
     n, limit = 0, 4 * 1024 ** 3
     with open(path, "wb") as fh:
         async for chunk in request.stream():
@@ -2536,6 +2536,11 @@ def _health_watchdog_loop() -> None:
                     day_features.illness_tick(repo)
                 except Exception:
                     pass
+                try:    # tonight's check: watch, heart rate, bed, alarm, phone link
+                    from app import evening_check
+                    evening_check.tick(repo)
+                except Exception:
+                    pass
                 try:    # what quiet hours held, and the morning / evening summary
                     from app import notification_prefs
                     notification_prefs.flush(repo)
@@ -2551,6 +2556,11 @@ def _health_watchdog_loop() -> None:
                     if tick % 10 == 0:
                         from sleepctl.insight import loop as _insight_loop
                         _insight_loop.tick(repo)
+                except Exception:
+                    pass
+                try:    # keep each night's facts before the detailed records are pruned
+                    if tick % scorecard_api.EVERY_N_TICKS == 0:
+                        scorecard_api.tick(repo)
                 except Exception:
                     pass
                 tick += 1
@@ -4400,3 +4410,11 @@ app.include_router(bed_report.router)
 from app import bed_sides  # noqa: E402
 
 app.include_router(bed_sides.router)
+
+# "Your week" (app/scorecard_api.py), tonight's check (app/evening_check.py) and which screens
+# get used (app/usage.py)
+from app import evening_check, scorecard_api, usage  # noqa: E402
+
+app.include_router(scorecard_api.router)
+app.include_router(evening_check.router)
+app.include_router(usage.router)

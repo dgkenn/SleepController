@@ -190,3 +190,11 @@ def test_clean_thermal_checks_produce_no_new_matches():
     new_ids = {"stuck_prime", "air_bound_loop", "low_water_reservoir",
               "external_schedule_conflict", "frozen_telemetry"}
     assert not (new_ids & {m["id"] for m in matches})
+
+
+def test_a_timeout_elsewhere_is_not_the_calendar():
+    from sleepctl.diagnostics_playbook import PLAYBOOK
+    entry = next(e for e in PLAYBOOK if e.id == "calendar_ics_unreachable")
+    assert not entry.detect({"checks": {"a": {"detail": "see diagnostics; cloud timeout"},
+                                        "calendar": {"detail": "none configured"}}})
+    assert entry.detect({"checks": {"calendar": {"detail": "feed unreachable (404)"}}})

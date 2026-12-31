@@ -18,6 +18,7 @@ struct DashboardView: View {
             WebDashboard(url: Self.dashboardURL(path: path), reloadToken: reloadToken)
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle("Dashboard")
+                .countsOpen("dashboard")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {

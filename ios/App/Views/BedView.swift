@@ -47,6 +47,7 @@ struct BedView: View {
                 BedDetail(screen: s)
             }
         }
+        .countsOpen("tab.bed")
         .sheet(item: $sheet) { (s: BedSheet) in
             sheetView(s)
         }
@@ -117,6 +118,9 @@ struct BedContent: View {
                 BedTopSlot(phase: phase, now: now, go: go)
                 TempControlCard()
                 NightSourceLine()
+                if let check = DataCenterStore.shared.eveningCheck, check.showsOnBed(now: now) {
+                    EveningCheckCard(check: check)
+                }
                 if BedPrep.shows(info: model.status?.bedPrep,
                                  sessionRunning: model.status?.isSessionRunning ?? false,
                                  away: model.presence == .away) {
@@ -137,6 +141,7 @@ struct BedContent: View {
             .padding(16)
         }
         .nightBackground()
+        .task(id: now) { await DataCenterStore.shared.loadEveningCheck() }
         .navigationTitle("Bed")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -415,9 +420,9 @@ struct BedDetail: View {
         let _ = PerfProbe.render("BedDetail")
         switch screen {
         case .checkin:
-            DetailScreen(title: "Check-in") { CheckinCard(standalone: true) }
+            DetailScreen(title: "Check-in") { CheckinCard(standalone: true) }.countsOpen("bed.checkin")
         case .setup:
-            DetailScreen(title: "Set up") { SetupChecklist() }
+            DetailScreen(title: "Set up") { SetupChecklist() }.countsOpen("bed.setup")
         case .lastNight:
             if let n = BedMore.lastNight(model.recentNights) {
                 NightDetailView(night: n)
@@ -427,13 +432,13 @@ struct BedDetail: View {
                 }
             }
         case .windDown:
-            DetailScreen(title: "Wind down") { WindDownCard() }
+            DetailScreen(title: "Wind down") { WindDownCard() }.countsOpen("bed.winddown")
         case .breathe:
             BreatheView()
         case .plan:
-            PlanScreen()
+            PlanScreen().countsOpen("bed.plan")
         case .session:
-            DetailScreen(title: "Tonight") { SessionCard() }
+            DetailScreen(title: "Tonight") { SessionCard() }.countsOpen("bed.session")
         case .cantSleep:
             CantSleepView()
         case .experiments:

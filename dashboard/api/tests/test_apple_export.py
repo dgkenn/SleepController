@@ -67,8 +67,13 @@ def test_the_upload_endpoint_takes_the_zip_and_refuses_anything_else(auth_client
     r = auth_client.post("/apple/export", content=data, headers={"Content-Type": "application/zip"})
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "importing" and len(started) == 1
+    # a second upload in the same second has its own file (they shared one, and one lost it)
+    for _ in range(3):
+        auth_client.post("/apple/export", content=data, headers={"Content-Type": "application/zip"})
+    assert len(set(started)) == 4
     import os
-    os.remove(started[0])
+    for p in started:
+        os.remove(p)
     bad = auth_client.post("/apple/export", content=b"hello", headers={"Content-Type": "application/zip"})
     assert bad.status_code == 400
 

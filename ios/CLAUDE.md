@@ -162,6 +162,7 @@ ios/
   scripts/ci_build.sh         CI: xcodegen, unsigned device build -> dist/SleepCtl.ipa, simulator tests, error annotations
   scripts/testflight.sh       CI: cloud-signed archive + upload to TestFlight (results as annotations)
   Shared/                     compiled into the app, the widget and the Watch app (Foundation only)
+    Scorecard.swift, EveningCheck.swift, UsageCounts.swift   "Your week", tonight's check, screen-open counts (GET /scorecard, GET /evening-check, POST /usage)
     Dial.swift                Eight Sleep dial (-10..+10) <-> device level <-> water °F; mirrors sleepctl/controller/calibration.py
     Models.swift              Codable mirrors of the box's JSON (/status), all fields optional; JSON coders (snake_case); HoldInfo (/status `hold`: your level held steady on the measured surface, never fails the status)
     InsightFeed.swift         the Bed tab's box contract: GET /insights/now, GET /insights/feed, POST /insights/feed/{id}/dismiss; read field by field through JSONValue; APIError.endpointMissing (404 = hide)
@@ -196,6 +197,8 @@ ios/
     NightTimeline.swift       a night on one time axis (pure, tested): GET /datacenter/night-timeline, each 1-minute series thinned to <= 600 chart points (runs break at gaps), stage segments, markers, "every value at this minute" readout, hour ticks; the same from /nights/{date}/samples for an older box
     SystemModels.swift        the System screen's read (pure, tested): GET /datacenter/system; SystemMath turns health / Pod / controller / learning / alerts into rows of words
   App/                        the iPhone app
+    UsageTracker.swift        counts which screens are opened (names and totals only)
+    Views/ScorecardCard.swift, Views/EveningCheckCard.swift
     SleepCtlApp.swift         @main, app delegate: notifications, background refresh, Watch link, Health background delivery
     AppModel.swift            observable app state; 5 s polling while open; all user actions (`run(name, confirm:)` marks each one sending / sent / applied / failed); the dial's batch and its state line; the selected tab; the hero + insight feed (cached for the next launch, 404 = hidden); night-mode return
     SidesModel.swift          the Bed tab's Split sides card state: shown at once, sent 0.7 s after the last tap (latest wins), retried with the same values, put back on failure (`AppModel.sides`); Views/SplitSidesCard.swift is the row + card under Alarm / Control
