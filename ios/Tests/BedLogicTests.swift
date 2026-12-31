@@ -543,20 +543,18 @@ final class BedLogicTests: XCTestCase {
         XCTAssertTrue(HeroTap.accepts(.screen(.windDown), shownFor: 0))
     }
 
-    /// A session started and stopped by day is a newer night without sleep: the row for the real
-    /// one vanished (the iPhone lane, 2026-12-31).
-    func testAnEmptyNewerNightDoesNotHideLastNight() throws {
-        func nights(_ json: String) throws -> [NightBrief] {
-            try JSON.decoder.decode([NightBrief].self, from: Data(json.utf8))
-        }
-        let real = #"{"date": "2026-12-30", "total_sleep_min": 450}"#
-        for empty in [#"{"date": "2026-12-31"}"#, #"{"date": "2026-12-31", "total_sleep_min": 0}"#] {
-            let n = try nights("[\(empty), \(real)]")
-            XCTAssertEqual(BedMore.lastSlept(n)?.date, "2026-12-30")
-            XCTAssertEqual(BedMore.lastNightHours(n), 7.5)
-        }
-        // across the new year, and never a night from days ago
-        XCTAssertEqual(BedMore.lastNightHours(try nights(#"[{"date": "2027-01-01"}, {"date": "2026-12-31", "total_sleep_min": 420}]"#)), 7)
-        XCTAssertNil(BedMore.lastNightHours(try nights(#"[{"date": "2027-01-03"}, {"date": "2026-12-31", "total_sleep_min": 420}]"#)))
+    /// A night with too few readings has no total: its row stays, so its report can be opened
+    /// (two real nights had none, 2026-12-31), and an older night's hours are never shown for it.
+    func testANightWithoutATotalKeepsItsRow() throws {
+        let nights = try JSON.decoder.decode([NightBrief].self, from: Data("""
+        [{"date": "2026-12-30", "total_sleep_min": 450}, {"date": "2026-12-31", "total_sleep_min": null}]
+        """.utf8))
+        XCTAssertEqual(BedMore.lastNight(nights)?.date, "2026-12-31")
+        XCTAssertNil(BedMore.lastNightHours(nights))
+        let rows = BedMore.rows(phase: .morning, sessionRunning: false, checkinDue: false, lastNightH: nil,
+                                hasLastNight: true, planLabel: nil, setupDone: 0, setupTotal: 0,
+                                setupHidden: false)
+        XCTAssertEqual(rows.first?.id, "home.lastNight")
+        XCTAssertEqual(rows.first?.value, "no total")
     }
 }

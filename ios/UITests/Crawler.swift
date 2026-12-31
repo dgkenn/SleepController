@@ -489,7 +489,9 @@ class CrawlTestCase: XCTestCase {
         for _ in 0..<6 {
             Thread.sleep(forTimeInterval: 0.25)
             guard let now = found().first(where: { $0.key == f.key && $0.type == f.type }) else { return last }
-            if abs(now.frame.midY - last.frame.midY) < 2 && abs(now.frame.midX - last.frame.midX) < 2 {
+            // under half a point: a list still gliding takes the tap as "stop" (a notification
+            // switch pressed right after a scroll sent nothing, 2026-12-31)
+            if abs(now.frame.midY - last.frame.midY) < 0.5 && abs(now.frame.midX - last.frame.midX) < 0.5 {
                 return now
             }
             last = now

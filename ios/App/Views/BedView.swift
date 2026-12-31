@@ -414,6 +414,7 @@ struct MoreList: View {
         return BedMore.rows(phase: phase, sessionRunning: model.status?.isSessionRunning ?? false,
                             checkinDue: model.checkinDue,
                             lastNightH: BedMore.lastNightHours(model.recentNights),
+                            hasLastNight: BedMore.lastNight(model.recentNights) != nil,
                             planLabel: model.today?.dayPlan?.label, setupDone: done,
                             setupTotal: items.count, setupHidden: setupHidden,
                             bedReport: model.bedReport)
@@ -433,7 +434,7 @@ struct BedDetail: View {
         case .setup:
             DetailScreen(title: "Set up") { SetupChecklist() }.countsOpen("bed.setup")
         case .lastNight:
-            if let n = BedMore.lastSlept(model.recentNights) {
+            if let n = BedMore.lastNight(model.recentNights) {
                 NightDetailView(night: n)
             } else {
                 DetailScreen(title: "Last night") {

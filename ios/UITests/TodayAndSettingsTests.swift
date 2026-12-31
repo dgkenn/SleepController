@@ -99,9 +99,15 @@ final class QuickLogFlowTests: CrawlTestCase {
                 Thread.sleep(forTimeInterval: 1)
             }
             XCUIDevice.shared.press(.home)
-            let banner = sb.otherElements["NotificationShortLookView"].firstMatch
+            // its element type and name differ between iOS versions: by name or by its words
+            let banner = sb.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ OR label CONTAINS %@", "NotificationShortLookView",
+                "How did you sleep")).firstMatch
             guard banner.waitForExistence(timeout: 30) else {
-                step(flow, "\(how): the notification shows", false, describeScreen())
+                let tree = sb.debugDescription.split(separator: "\n")
+                    .filter { $0.contains("otif") || $0.contains("label:") }.prefix(25)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " / ")
+                step(flow, "\(how): the notification shows", false, "home screen: " + tree)
                 continue
             }
             step(flow, "\(how): the notification shows", true)

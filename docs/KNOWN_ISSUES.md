@@ -23,8 +23,8 @@ Commits: `git show <sha>`.
 - Recognise: a session that starts early in the evening and ends within minutes.
 
 ### 2026-12-31 · "Last night" missing from the Bed tab
-- Cause: a session started and stopped by day is a newer night without sleep and hid the real one.
-- Fix: `BedMore.lastSlept`. Guard: `BedLogicTests.testAnEmptyNewerNightDoesNotHideLastNight`.
+- Cause: the row needed a sleep total; a night with too few readings has none (12-30 and 12-31).
+- Fix: the row stays and says "no total" (`BedMore.rows`). Guard: `BedLogicTests.testANightWithoutATotalKeepsItsRow`.
 
 ### 2026-12-31 · iPhone app stopped by iOS after a notification was answered (builds 680, 690, 800)
 - Cause (from the frames, not symbolicated): UIKit's "Call must be made on main thread"; the `async` notification delegate finished on a background thread.
