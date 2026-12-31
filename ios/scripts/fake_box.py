@@ -539,6 +539,12 @@ def build_app(dirpath: str):
                 prep_stop()
                 insight_dismissed.clear()
                 limit["f"] = 78.0
+                # the real setting too: "switched off" was left on the box for the tests after it
+                try:
+                    c.execute("DELETE FROM settings_kv WHERE key IN "
+                              "('auto_max_f', 'auto_morning_max_f')")
+                except Exception:
+                    pass
                 try:                          # "How was the bed?" unanswered again
                     c.execute("UPDATE wake_review SET temperature = NULL")
                 except Exception:

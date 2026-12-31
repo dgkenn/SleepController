@@ -531,4 +531,21 @@ final class BedLogicTests: XCTestCase {
         XCTAssertNil(BedMore.lastNight([]))
         XCTAssertNil(BedMore.lastNightHours([]))
     }
+
+    /// A session started and stopped by day is a newer night without sleep: the row for the real
+    /// one vanished (the iPhone lane, 2026-12-31).
+    func testAnEmptyNewerNightDoesNotHideLastNight() throws {
+        func nights(_ json: String) throws -> [NightBrief] {
+            try JSON.decoder.decode([NightBrief].self, from: Data(json.utf8))
+        }
+        let real = #"{"date": "2026-12-30", "total_sleep_min": 450}"#
+        for empty in [#"{"date": "2026-12-31"}"#, #"{"date": "2026-12-31", "total_sleep_min": 0}"#] {
+            let n = try nights("[\(empty), \(real)]")
+            XCTAssertEqual(BedMore.lastSlept(n)?.date, "2026-12-30")
+            XCTAssertEqual(BedMore.lastNightHours(n), 7.5)
+        }
+        // across the new year, and never a night from days ago
+        XCTAssertEqual(BedMore.lastNightHours(try nights(#"[{"date": "2027-01-01"}, {"date": "2026-12-31", "total_sleep_min": 420}]"#)), 7)
+        XCTAssertNil(BedMore.lastNightHours(try nights(#"[{"date": "2027-01-03"}, {"date": "2026-12-31", "total_sleep_min": 420}]"#)))
+    }
 }

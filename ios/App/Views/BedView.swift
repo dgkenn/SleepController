@@ -424,7 +424,7 @@ struct BedDetail: View {
         case .setup:
             DetailScreen(title: "Set up") { SetupChecklist() }.countsOpen("bed.setup")
         case .lastNight:
-            if let n = BedMore.lastNight(model.recentNights) {
+            if let n = BedMore.lastSlept(model.recentNights) {
                 NightDetailView(night: n)
             } else {
                 DetailScreen(title: "Last night") {

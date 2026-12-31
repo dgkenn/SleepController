@@ -686,9 +686,30 @@ public enum BedMore {
         return best
     }
 
+    /// The newest night with sleep in it. A session started and stopped (or tonight's, just
+    /// begun) is a newer "night" with none and must not hide the real one, which is at most a day
+    /// older; anything older is not "last night".
+    public static func lastSlept(_ nights: [NightBrief]) -> NightBrief? {
+        let slept: [NightBrief] = nights.filter { (n: NightBrief) -> Bool in
+            guard let m = n.totalSleepMin else { return false }
+            return m.isFinite && m > 0
+        }
+        guard let best = lastNight(slept) else { return nil }
+        guard let newest = lastNight(nights)?.date, let date = best.date else { return nil }
+        if newest != date {
+            let day = DateFormatter()
+            day.locale = Locale(identifier: "en_US_POSIX")
+            day.timeZone = TimeZone(identifier: "UTC")
+            day.dateFormat = "yyyy-MM-dd"
+            guard let a = day.date(from: date), let b = day.date(from: newest),
+                  b.timeIntervalSince(a) <= 86_400 else { return nil }
+        }
+        return best
+    }
+
     /// Its hours of sleep.
     public static func lastNightHours(_ nights: [NightBrief]) -> Double? {
-        guard let m = lastNight(nights)?.totalSleepMin, m.isFinite else { return nil }
+        guard let m = lastSlept(nights)?.totalSleepMin else { return nil }
         return m / 60
     }
 
