@@ -181,7 +181,7 @@ public final class APIClient: @unchecked Sendable {
         guard method == "GET" else { return nil }
         let slow: [String] = ["/datacenter/", "/biomarkers", "/reports/", "/review/", "/fitness/",
                               "/outcomes/", "/bed/report", "/insights/feed", "/insights/alcohol", "/insights/mood",
-                              "/nights"]
+                              "/nights", "/scorecard"]
         for prefix in slow where path.hasPrefix(prefix) {
             return 20
         }

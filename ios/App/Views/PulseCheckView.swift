@@ -31,6 +31,7 @@ struct PulseCheckView: View {
             if let e = error { Section { ErrorBanner(text: e) } }
         }
         .navigationTitle("Pulse check")
+        .countsOpen("pulsecheck")
         .onDisappear { cam.stop() }
     }
 

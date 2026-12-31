@@ -26,6 +26,7 @@ struct CaffeineView: View {
         }
         .nightBackground()
         .navigationTitle("Caffeine")
+        .countsOpen("caffeine")
         .refreshable { await load() }
         .task { await load() }
     }

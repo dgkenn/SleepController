@@ -36,6 +36,7 @@ struct TodayView: View {
             .nightBackground()
             .navigationTitle("Today")
         }
+        .countsOpen("tab.today")
     }
 }
 
@@ -121,6 +122,7 @@ struct TravelView: View {
         }
         .nightBackground()
         .navigationTitle("Travel")
+        .countsOpen("travel")
         .task { plan = try? await APIClient.shared.activeShiftPlan() }
     }
 

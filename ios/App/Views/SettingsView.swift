@@ -93,6 +93,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .onAppear { if model.boxUnreachable { showAddresses = true } }
         }
+        .countsOpen("tab.settings")
     }
 
     private var connectionLine: String {

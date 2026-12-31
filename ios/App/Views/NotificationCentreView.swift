@@ -47,6 +47,7 @@ struct NotificationCentreView: View {
         }
         .nightBackground()
         .navigationTitle("Notifications")
+        .countsOpen("settings.notifications")
         .task { await load() }
     }
 

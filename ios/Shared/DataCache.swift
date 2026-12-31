@@ -8,7 +8,7 @@ import Foundation
 /// does not decode, has another version, or holds something too old is ignored: the tab then
 /// loads as before. Pure logic and file work only (Foundation), so it is unit tested on Linux.
 public enum DataCacheKey: String, CaseIterable, Sendable {
-    case summary, lastNight, trends, biomarkers, drivers
+    case summary, lastNight, trends, biomarkers, drivers, scorecard
 
     public var path: String {
         switch self {
@@ -17,6 +17,7 @@ public enum DataCacheKey: String, CaseIterable, Sendable {
         case .trends: return "/datacenter/trends"
         case .biomarkers: return "/biomarkers"
         case .drivers: return "/datacenter/drivers"
+        case .scorecard: return "/scorecard"
         }
     }
 }

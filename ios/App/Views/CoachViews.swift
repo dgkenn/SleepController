@@ -455,6 +455,7 @@ struct AlarmEditor: View {
             }
             .nightBackground()
             .navigationTitle("Alarm")
+            .countsOpen("bed.alarm")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
