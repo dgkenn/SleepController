@@ -161,6 +161,21 @@ public enum InsightRouter {
 
 // MARK: - the hero card
 
+/// The hero's buttons change place as the box's "now" arrives. A finger on its way to "Wind
+/// down" landed on "Going to sleep" and started the night (iPhone lane, 2026-12-31): a button
+/// that acts at once takes a tap only after it has been there for a moment. One that opens a
+/// screen always does.
+public enum HeroTap {
+    public static let settleS: TimeInterval = 1.2
+
+    public static func accepts(_ route: InsightRoute, shownFor: TimeInterval) -> Bool {
+        switch route {
+        case .goingToSleep, .startExperiment: return shownFor >= settleS || shownFor < 0
+        default: return true
+        }
+    }
+}
+
 public struct HeroAction: Equatable, Sendable, Identifiable {
     /// The button's accessibility identifier.
     public var id: String

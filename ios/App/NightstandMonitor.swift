@@ -65,7 +65,8 @@ final class NightstandMonitor {
     private let observer = SoundObserver()
     private let meter = LevelMeter()
     private let analysisQueue = DispatchQueue(label: "sleepctl.nightstand.sound")
-    private let motion = CMMotionManager()
+    /// Made when a night starts: at launch it held the main thread (glitch lane, 2026-12-31).
+    @ObservationIgnored private lazy var motion = CMMotionManager()
     private let motionQueue = OperationQueue()
     private let tilt = TiltDetector()
     private let sink = EventSink()

@@ -16,6 +16,16 @@ Commits: `git show <sha>`.
 
 ## Fixed
 
+### 2026-12-31 · "Wind down" started the night
+- Cause: the Bed tab's top card changed its button ("Wind down" to "Going to sleep") as the tap landed.
+- Fix: `HeroTap` in `ios/Shared/BedLogic.swift`: a button that acts at once takes no tap for its first 1.2 s.
+  Guard: `BedLogicTests.testAButtonThatJustChangedDoesNotStartTheNight`.
+- Recognise: a session that starts early in the evening and ends within minutes.
+
+### 2026-12-31 · "Last night" missing from the Bed tab
+- Cause: a session started and stopped by day is a newer night without sleep and hid the real one.
+- Fix: `BedMore.lastSlept`. Guard: `BedLogicTests.testAnEmptyNewerNightDoesNotHideLastNight`.
+
 ### 2026-12-31 · iPhone app stopped by iOS after a notification was answered (builds 680, 690, 800)
 - Cause (from the frames, not symbolicated): UIKit's "Call must be made on main thread"; the `async` notification delegate finished on a background thread.
 - Fix: completion-handler forms, finished on the main thread (iPhone and Watch). Guard: `tests/test_ios_callbacks.py`; UI test `testAnsweringANotificationKeepsTheAppRunning`.

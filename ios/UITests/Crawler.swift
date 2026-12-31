@@ -657,6 +657,8 @@ class CrawlTestCase: XCTestCase {
         let started = Date()
         let deadline = started.addingTimeInterval(budget)
         open()
+        // what is on screen first is replaced as the box answers: press what stays
+        waitQuiet()
         if !waitUntil(20, here) {
             clearSystemAlerts()
             if waitUntil(5, here) {

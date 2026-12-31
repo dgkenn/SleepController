@@ -532,6 +532,17 @@ final class BedLogicTests: XCTestCase {
         XCTAssertNil(BedMore.lastNightHours([]))
     }
 
+    /// The hero's button changed under the finger: "Wind down" became "Going to sleep".
+    func testAButtonThatJustChangedDoesNotStartTheNight() {
+        XCTAssertFalse(HeroTap.accepts(.goingToSleep, shownFor: 0))
+        XCTAssertFalse(HeroTap.accepts(.goingToSleep, shownFor: 0.8))
+        XCTAssertFalse(HeroTap.accepts(.startExperiment("x"), shownFor: 0.8))
+        XCTAssertTrue(HeroTap.accepts(.goingToSleep, shownFor: HeroTap.settleS))
+        XCTAssertTrue(HeroTap.accepts(.goingToSleep, shownFor: Date().timeIntervalSince(.distantPast)))
+        XCTAssertTrue(HeroTap.accepts(.goingToSleep, shownFor: -5), "the clock was set back")
+        XCTAssertTrue(HeroTap.accepts(.screen(.windDown), shownFor: 0))
+    }
+
     /// A session started and stopped by day is a newer night without sleep: the row for the real
     /// one vanished (the iPhone lane, 2026-12-31).
     func testAnEmptyNewerNightDoesNotHideLastNight() throws {
