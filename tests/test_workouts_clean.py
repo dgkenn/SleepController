@@ -165,3 +165,11 @@ def test_fractions_of_a_second_do_not_split_the_average(conn):
             100 if i % 2 else 60)
     got = workouts.hr_minutes(conn, a, a + timedelta(hours=1), tens=True)
     assert [round(v) for _, v in got] == [80]
+
+
+def test_impossible_values_are_not_believed(conn):
+    for h, v in ((8, -20), (9, 1e9), (10, 30)):
+        put(conn, DAY.replace(hour=h), "workout_minutes", v)
+        put(conn, DAY.replace(hour=h), "apple_exercise_time", v)
+    assert workouts.by_day(conn, "workout_minutes") == {"2026-06-10": 30}
+    assert workouts.by_day(conn, "apple_exercise_time") == {"2026-06-10": 30}

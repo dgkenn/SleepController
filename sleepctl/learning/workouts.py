@@ -24,6 +24,7 @@ from sleepctl.learning import night_metrics as nm
 DUPLICATE_OVERLAP = 0.5
 ASLEEP_OVERLAP_MIN = 20.0
 LONG_MIN = 240.0
+DAY_MIN = 1440.0               # no single recording is longer than a day (or shorter than none)
 FLAG_DAY_MIN = 90.0            # exercise minutes in a day from which heart rate must agree
 UP_BPM = 25.0                  # above resting: your heart rate is up (a workout)
 WALK_BPM = 15.0                # above resting: at least a walk (an exercise minute)
@@ -47,7 +48,8 @@ def _rows(conn, metric: str, lo: datetime, hi: datetime) -> List[Tuple[datetime,
     out = []
     for ts, v in rows:
         d, f = nm.parse_local(ts), nm.finite(v)
-        if d is not None and f is not None and lo <= d < hi:
+        if d is not None and f is not None and lo <= d < hi \
+                and (metric not in METRICS or 0.0 <= f <= DAY_MIN):
             out.append((d, f))
     return sorted(out)
 
