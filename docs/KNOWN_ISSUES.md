@@ -8,16 +8,29 @@ Commits: `git show <sha>`.
 
 | Symptom | What is known | Where to look |
 |---|---|---|
-| `biomarkers.last_error` = "store: OperationalError" in the health report | A database error while storing markers; the run stops cleanly and resumes (c8925939). Only the error type is published. A locked database is the usual cause; not confirmed here. | `sleepctl/biomarkers/engine.py`, `tests/test_biomarker_engine.py` |
+| `biomarkers.last_error` = "store: OperationalError" in the health report | Almost certainly "database is locked" for longer than the 5 s wait. The run stops cleanly and resumes; since 2026-12-31 the run also starts again once, 5 s later. If it still shows after a day, look for the writer holding the lock. | `sleepctl/biomarkers/engine.py`; `tests/test_biomarker_engine.py` |
 | Watch stream silent for about 8 days, until 12-31 | `wearable.hr_stage.age_s` about 700,000; night 2026-12-30 has a heart rate on 7% of in-night ticks. Verify on the next night that heart rate is back. | triage "Watch stream" / "heart-rate coverage"; `ios/Shared/AutoOpen.swift`, `ios/Watch/HeartStreamer.swift` |
 | iPhone app crashes, signal 6, builds 680, 690, 800 (12-21, 12-24, 12-30) | Same frame offsets each time (an uncaught ObjC/C++ exception reaching abort, from UIKit/Foundation). Not symbolicated. | `app_crashes.recent` in the health report; `dashboard/api/app/app_crashes.py` |
-| Two shortened workouts in the random-day tests (`fuzz_day` seeds 7 and 8): a 71-minute workout credited 46 and 55 minutes | Reported from that run; the `fuzz_day` harness is not in this repository, so reproduce it before fixing. | `sleepctl/learning/workouts.py`, `tests/test_workouts_clean.py` |
 | DREAMT training blocked: PhysioNet answers 403 | Credentialing and the data use agreement must both be approved. Owner's step, not a code bug. | `dreamt` block; `docs/DREAMT_TRAINING.md` |
-| Playbook `calendar_ics_unreachable` matches | The calendar check says no calendar is configured. The match is a keyword search for "ics" (also found inside "diagnostics") or "calendar", plus any fetch/timeout/404 text: likely a false match. | `sleepctl/diagnostics_playbook.py`, `tests/test_diagnostics_playbook.py` |
 | Live sleep stages not trusted to steer (0 of 7 nights at kappa 0.4) | Expected behaviour of the trust gate until the stager improves. | `controller.staging_trust`; `docs/LIVE_STAGING_EVAL.md` |
 | Armed pre-emption never engaged on 2026-12-30 (967 ticks); one 15.3 h session on 12-26 | Health checks `preemption_ran`, `preemption_dead_zone`, `session_span` warn. Cause not established. | `sleepctl/controller/wake_risk.py`, `sleepctl/controller/bed_exit.py` |
 
 ## Fixed
+
+### 2026-12-31 · A real workout cut short, or gone
+- Cause: a workout left running overnight ended at the LAST minute the heart rate was up, which was in the next morning's workout, so the two merged.
+- Fix: an hour of calm ends it (`REST_ENDS_MIN`). Guard: `tests/test_workouts_clean.py`; random days: `python scripts/claude/fuzz_day.py SEED` (45 s).
+- Recognise: a workout much longer than you did, and the next one missing.
+
+### 2026-12-31 · "The work-shift calendar isn't updating" with no calendar set
+- Cause: the playbook looked for "ics" and "timeout" anywhere in the whole report ("diagnostics" contains "ics").
+- Fix: both must be in the same check or event. Guard: `tests/test_diagnostics_playbook.py`.
+- Recognise: a playbook match about something that is not configured.
+
+### 2026-12-31 · The Watch was silent for eight days and nothing said so
+- Cause: preflight calls a silent Apple Watch outside a night only a note.
+- Fix: tonight's check (`dashboard/api/app/evening_check.py`), one push an evening. Guard: `dashboard/api/tests/test_evening_check.py`.
+- Recognise: `evening_check.states` in the health report.
 
 ### 2026-12-31 · Off was sent once: with the internet down the bed stayed on
 - Cause: Power off, Emergency stop and Away had one attempt.

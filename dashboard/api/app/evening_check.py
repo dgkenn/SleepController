@@ -30,6 +30,8 @@ RUN_AT_MIN = 21 * 60
 EARLIEST_MIN = 19 * 60
 BEFORE_BED_MIN = 60
 AGAIN_MIN = 10
+#: the same warning is not pushed again for this many days (a failure is, every evening)
+SAME_AGAIN_DAYS = 3
 #: the Watch or the phone unheard for longer than this is worth a look
 SILENT_H = 36.0
 HR_LOW = 0.5
@@ -320,6 +322,10 @@ def _push(repo, items: List[dict], now: datetime) -> bool:
     except Exception:
         pass
     first = next((i for i in bad if i["state"] == "fail"), bad[0])
+    sent = _kv(repo, SENT_KV) or {}
+    if first["state"] == "warn" and sent.get("key") == first["key"] and str(
+            sent.get("night")) > (now.date() - timedelta(days=SAME_AGAIN_DAYS)).isoformat():
+        return False                      # said already; a Watch left charging is not nagged about
     _put(repo, SENT_KV, {"night": today, "key": first["key"]})
     services._phone_push(repo, f"Tonight's check: {first['title'].lower()}",
                          f"{first['detail']} {first['fix'] or ''}".strip(), tag=TAG,

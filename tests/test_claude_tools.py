@@ -122,6 +122,11 @@ HEALTH_BREAKS = [
     ("errors in the report", _set(["new_block"], {"fit_error": "KeyError"}), "new_block.fit_error"),
     ("iPhone crashes", _set(["app_crashes"], {"last_7_days": 1, "recent": [{"build": "7"}]}),
      "crashed 1"),
+    ("tonight's check", _set(["evening_check"], {"checked_at": stamp(5), "ok": False,
+                                                 "states": {"watch": "warn", "bed": "ok"}}), "watch"),
+    ("look-ahead steering", _set(["controller", "look_ahead"], {"moves": {
+        "protect": {"status": "off", "why": "it woke you"}, "ahead_rem": {"status": "watch"}}}),
+     "switched off: 1"),
     ("tonight's check", _set(["evening_check"], {"checked_at": stamp(5), "items": [
         {"key": "bed", "state": "fail", "title": "Bed"}]}), "Tonight's check: Bed"),
     ("weekly scorecard", _set(["scorecard"], {"items": [{"label": "Awakenings", "change": "worse"}]}),

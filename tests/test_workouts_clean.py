@@ -61,6 +61,16 @@ def test_a_workout_left_running_ends_when_your_heart_rate_came_down(conn):
     assert [s["min"] for s in workouts.sessions(conn)] == [45]
 
 
+def test_a_workout_left_running_does_not_swallow_the_next_mornings(conn):
+    a, b = DAY.replace(hour=20), DAY.replace(hour=8) + timedelta(days=1)
+    put(conn, a, "workout_minutes", 780)                  # left on until 09:00
+    put(conn, b, "workout_minutes", 71)
+    hr(conn, a, 45, 140)
+    hr(conn, a + timedelta(minutes=45), 675, 62, step=5)
+    hr(conn, b, 71, 145)
+    assert [(s["start"], s["min"]) for s in workouts.sessions(conn)] == [(a, 45), (b, 71)]
+
+
 def test_a_workout_that_was_only_sleep_is_not_one(conn):
     a = DAY.replace(hour=21)
     put(conn, a, "workout_minutes", 600)

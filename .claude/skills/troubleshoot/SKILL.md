@@ -34,6 +34,7 @@ Paths are from the repo root. `health` = `git show origin/health:latest.json` (b
 | App won't load / screen empty / slow | `ios/CLAUDE.md`, `ios/Shared/APIClient.swift`, `dashboard/api/app/main.py`, `ready_reply.py` | `ios/scripts/contract_check.sh`, `dashboard/api/tests/test_read_queue.py` | `api_reads`, `checks` `web`/`api`, `log_tails.web_err` |
 | App crashes | `dashboard/api/app/app_crashes.py`, `ios/` | `dashboard/api/tests/test_app_crashes.py` | `app_crashes.recent` (build, frames) |
 | Sleep stages look wrong / not steering | `sleepctl/controller/state_estimator.py`, `sleepctl/learning/wearable_consensus.py`, `docs/LIVE_STAGING_EVAL.md` | `tests/test_staging_*.py` | `controller.staging_trust`, `staging_consensus` |
+| Bed moved (or didn't) ahead of time; is steering helping? | `docs/LOOK_AHEAD.md`, `sleepctl/controller/look_ahead.py`, `sleepctl/learning/steer_skill.py` | `tests/test_look_ahead.py` | `controller.look_ahead` (status and why per move); `scorecard.json` on `night-data` |
 | Night didn't end / started by itself | `sleepctl/controller/bed_exit.py`, `session_recovery.py` | `tests/test_bed_exit.py`, `test_session_end_after_wake.py` | checks `session_span`; night `bed_exit_events` |
 | Data tab values missing | `sleepctl/biomarkers/engine.py`, `dashboard/api/app/datacenter.py` | `tests/test_biomarker_engine.py`, `dashboard/api/tests/test_datacenter_api.py` | `biomarkers`, `data_center` |
 | CI red | `.github/workflows/`, `ios/scripts/ci_build.sh` | the failing one | check-run annotations (below) |

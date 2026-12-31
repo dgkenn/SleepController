@@ -308,6 +308,44 @@ def test_an_hour_of_everything_at_once(monkeypatch, seed):
     assert set(w.bed.writes) == {lv}
 
 
+def _steer_ahead(d, probs):
+    """Every look-ahead move switched on, and a "usual change" window open all day long."""
+    c = d.cycle.controller
+    policy = {"moves": {"anticipate": {"status": "on", "windows": [
+        {"start_min": 0, "end_min": 1439, "f": -1.5}]}}}
+    policy["moves"].update({m: {"status": "on"} for m in ("ahead_deep", "ahead_rem", "protect")})
+    c.set_look_ahead(policy)
+    c.set_look_ahead = lambda *a, **k: None          # the daemon's own (watch only: no record)
+    c._steer_probs = lambda frame: probs
+    return c
+
+
+@pytest.mark.parametrize("probs", [{"deep": 0.95, "awake": 0.02, "rem": 0.02, "light": 0.01},
+                                   {"deep": 0.02, "awake": 0.02, "rem": 0.95, "light": 0.01}])
+@pytest.mark.parametrize("level", [-60, 20])
+def test_steering_ahead_never_moves_what_you_set(monkeypatch, probs, level):
+    """docs/LOOK_AHEAD.md: with all of it on and pulling, the bed stays on your temperature for
+    the whole window, and what moves it is still put back."""
+    w = World(monkeypatch)
+    c = _steer_ahead(w.d, probs)
+    lv = w.tap(level)
+    assert w.run(30 * 60) == 0
+    w.bed.target = lv - 25
+    assert w.run(120) <= 24
+    assert w.run(26 * 60) == 0
+    assert set(w.bed.writes) == {lv} and set(w.parked) == {lv}
+    assert c.look_ahead.policy["anticipate"]["status"] == "on"      # it was never off
+    assert not c.thermal.look_ahead_f                              # ...and it yielded
+
+
+def test_without_a_hand_on_it_the_same_steering_does_move_the_bed(monkeypatch):
+    """The test above would mean nothing if these settings never moved anything."""
+    w = World(monkeypatch)
+    c = _steer_ahead(w.d, {"deep": 0.02, "awake": 0.02, "rem": 0.02, "light": 0.94})
+    w.run(40 * 60)
+    assert c.thermal.look_ahead_f < -0.5
+
+
 def test_the_window_is_reported_with_its_time_zone(monkeypatch):
     """A phone in another zone read a bare local time as its own and took the window for over
     (the iPhone lane, 2026-12-23: Manual, held, and the phone did not say so)."""

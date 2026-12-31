@@ -427,6 +427,12 @@ def test_one_experiment_a_night_over_many_nights():
     from sleepctl.learning import night_arbiter as na
     owners = [na.choose(n, na.OTHERS) for n in _nights(30)]
     assert set(owners) == set(na.OTHERS) and all(isinstance(o, str) for o in owners)
+    # with your temperature still varying, one night in three is theirs, and each gets its turn
+    all_nights = _nights(3 * len(na.OTHERS) * 2)
+    owners = [na.choose(n, na.ALL) for n in all_nights]
+    theirs = [o for o in owners if o in na.OTHERS]
+    assert len(theirs) == len(all_nights) / 3 and set(theirs) == set(na.OTHERS)
+    assert {o for o in owners if o not in na.OTHERS} == set(na.TEMPERATURE)
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE settings_kv (key TEXT PRIMARY KEY, value TEXT)")
     for n in _nights(30):

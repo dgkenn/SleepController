@@ -271,3 +271,15 @@ def test_the_route_needs_a_login_and_answers(client, auth_client):
     assert r.status_code == 200 and set(r.json()) == {"checked_at", "ok", "next", "items"}
     client.cookies.clear()
     assert client.get("/evening-check").status_code == 401
+
+
+def test_the_same_warning_is_not_pushed_every_evening_but_a_failure_is(repo, pushes):
+    _all_good(repo)
+    repo.conn.execute("DELETE FROM sensor_samples")
+    repo.conn.execute("DELETE FROM actigraphy")
+    _watch(repo, NOW - timedelta(days=8))                 # the Watch stays on its charger
+    items = [evening_check._item("watch", "warn", "Nothing from your Watch.", "Charge it.")]
+    sent = [evening_check._push(repo, items, NOW + timedelta(days=d)) for d in range(4)]
+    assert sent == [True, False, False, True]
+    items = [evening_check._item("bed", "fail", "The bed is offline.", "Check the hub.")]
+    assert [evening_check._push(repo, items, NOW + timedelta(days=d)) for d in (4, 5)] == [True] * 2

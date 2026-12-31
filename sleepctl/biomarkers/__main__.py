@@ -7,9 +7,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 from sleepctl.biomarkers import engine
 from sleepctl.storage import schema
+
+#: after a run a database error stopped, one more try this much later
+RETRY_AFTER_S = 5.0
 
 
 def main(argv=None) -> int:
@@ -29,7 +33,12 @@ def main(argv=None) -> int:
     try:
         c = open_conn()
         try:
+            started = time.monotonic()
             rep = engine.run(c, budget_s=a.budget)
+            left = a.budget - (time.monotonic() - started)
+            if rep.get("error") and left > RETRY_AFTER_S:      # locked: the writer is usually brief
+                time.sleep(RETRY_AFTER_S)
+                rep = engine.run(c, budget_s=left - RETRY_AFTER_S)     # from the saved progress
         finally:
             c.close()
     except Exception as exc:

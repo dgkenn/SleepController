@@ -453,7 +453,7 @@ def rule_ci(c):
 def _evening(c):
     for src in (c.health.get("evening_check"), c.extras.get("events"), c.extras.get("usage")):
         d = as_dict(src)
-        d = d if "items" in d and "checked_at" in d else as_dict(d.get("evening_check"))
+        d = d if ("items" in d or "states" in d) and "checked_at" in d else as_dict(d.get("evening_check"))
         if d:
             return d
     return {}
@@ -461,7 +461,10 @@ def _evening(c):
 
 def rule_evening(c):
     ev = _evening(c)
-    bad = [as_dict(i) for i in as_list(ev.get("items")) if as_dict(i).get("state") in ("fail", "warn")]
+    items = as_list(ev.get("items")) or [       # the public report has states only, no wording
+        {"key": k, "state": v, "detail": f"{k} is {v}", "fix": "wording: GET /evening-check"}
+        for k, v in as_dict(ev.get("states")).items()]
+    bad = [as_dict(i) for i in items if as_dict(i).get("state") in ("fail", "warn")]
     if not bad:
         return
     age = c.age_of(ev.get("checked_at"))
@@ -471,6 +474,18 @@ def rule_evening(c):
         yield found(CRITICAL if i.get("state") == "fail" else PROBLEM,
                     f"Tonight's check: {i.get('title') or i.get('key')}",
                     f"{clip(i.get('detail'))} (checked {age_text(age)})", clip(i.get("fix") or "see the item"))
+
+
+def rule_look_ahead(c):
+    la = as_dict(as_dict(c.health.get("controller")).get("look_ahead"))
+    if la.get("error"):
+        yield found(PROBLEM, "Look-ahead steering could not be read", clip(la["error"]),
+                    "steer_skill.policy raised; the moves stay at watch")
+    off = [f"{k}: {clip(as_dict(v).get('why') or 'no reason given')}" for k, v in as_dict(la.get("moves")).items()
+           if as_dict(v).get("status") == "off"]
+    if off:
+        yield found(NOTICE, f"Look-ahead moves switched off: {len(off)}", "; ".join(off),
+                    "its own record says it did not help (expected behaviour, not a fault)")
 
 
 def rule_scorecard(c):
@@ -561,6 +576,9 @@ RULES = [
         "pytest dashboard/api/tests/test_health_snapshot.py", _SHOW)),
     ("known problems", rule_playbook, _play(
         ["sleepctl/diagnostics_playbook.py"], "pytest tests/test_diagnostics_playbook.py", _SHOW)),
+    ("look-ahead steering", rule_look_ahead, _play(
+        ["docs/LOOK_AHEAD.md", "sleepctl/learning/steer_skill.py", "sleepctl/controller/look_ahead.py"],
+        "pytest tests/test_look_ahead.py", _SHOW)),
     ("weekly scorecard", rule_scorecard, _play(
         ["sleepctl/insight/scorecard.py", "sleepctl/insight/night_facts.py", "ops/changes.json"],
         "pytest tests/", "git show origin/night-data:scorecard.json")),
@@ -586,6 +604,7 @@ def has_data(area: str, c: Ctx) -> bool:
         "Apple Health sync": bool(h.get("apple_health")),
         "sleep staging": bool(h.get("staging_consensus")),
         "errors in the report": bool(h), "known problems": "playbook_matches" in h,
+        "look-ahead steering": bool(c.block("controller", "look_ahead")),
         "weekly scorecard": bool(c.extras.get("scorecard") or h.get("scorecard")),
         "events": bool(c.extras.get("events")),
     }
