@@ -68,10 +68,11 @@ class CrawlTestCase: XCTestCase {
 
     // MARK: launching
 
-    func launch(localHour: Double? = nil, boxURL: String? = nil) {
+    func launch(localHour: Double? = nil, boxURL: String? = nil, extra: [String: String] = [:]) {
         if app.state != .notRunning { app.terminate() }
         var env = ["SLEEPCTL_UITEST_BOX": boxURL ?? box.base]
         if let h = localHour { env["TZ"] = Self.zone(localHour: h) }
+        for (k, v) in extra { env[k] = v }
         app.launchEnvironment = env
         app.launch()
         _ = app.wait(for: .runningForeground, timeout: 20)

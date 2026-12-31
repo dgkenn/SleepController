@@ -18,6 +18,8 @@ Frame offsets are into the binary named; to turn them into code lines you need t
 dSYM (the TestFlight upload sends symbols to Apple).
 
 Known crash classes and their guards: NaN/infinity or a non-JSON value in a request body
-(`JSONSafe.clean`, every request), the microphone tap with no input format or a double start
+(`JSONSafe.clean`, every request), a notification answered through the `async` delegate method
+(finished off the main thread: signal 6, UIKitCore > Foundation > objc throw;
+`tests/test_ios_callbacks.py`, `testAnsweringANotificationKeepsTheAppRunning`), the microphone tap with no input format or a double start
 (`NightstandMonitor`), an unsupported camera frame rate (`PulseCheckView`), a second workout
 session on the Watch (`HeartStreamer`).

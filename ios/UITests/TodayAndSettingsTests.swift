@@ -86,4 +86,44 @@ final class QuickLogFlowTests: CrawlTestCase {
         quiet.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         Thread.sleep(forTimeInterval: 1.5)
     }
+
+    /// A notification tapped, and one answered from its buttons, with the app in the background:
+    /// the app must still be running afterwards (builds 680, 690 and 800 were stopped by iOS).
+    func testAnsweringANotificationKeepsTheAppRunning() {
+        let flow = "Flow · notification answered"
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for (how, button) in [("tapped", ""), ("answered Great", "Great")] {
+            launch(extra: ["SLEEPCTL_UITEST_NOTIFY": "12"])
+            for _ in 0..<4 {                      // the permission question, the first time
+                clearSystemAlerts()
+                Thread.sleep(forTimeInterval: 1)
+            }
+            XCUIDevice.shared.press(.home)
+            let banner = sb.otherElements["NotificationShortLookView"].firstMatch
+            guard banner.waitForExistence(timeout: 30) else {
+                step(flow, "\(how): the notification shows", false, describeScreen())
+                continue
+            }
+            step(flow, "\(how): the notification shows", true)
+            if button.isEmpty {
+                banner.tap()
+                step(flow, "\(how): the app opens", app.wait(for: .runningForeground, timeout: 15))
+            } else {
+                let r0 = box.requestMark
+                banner.press(forDuration: 1.5)
+                let b = sb.buttons[button].firstMatch
+                guard b.waitForExistence(timeout: 8) else {
+                    step(flow, "\(how): its buttons show", false, sb.buttons.debugDescription.prefix(300).description)
+                    continue
+                }
+                b.tap()
+                let sent = waitCall(Call(method: "POST", path: "/checkin", body: ["rested": "*"]),
+                                    since: r0, cmdSince: box.commandMark)
+                step(flow, "\(how): the answer reaches the box", sent == nil, sent ?? "")
+            }
+            Thread.sleep(forTimeInterval: 5)
+            step(flow, "\(how): the app is still running", app.state != .notRunning,
+                 "state \(app.state.rawValue)")
+        }
+    }
 }

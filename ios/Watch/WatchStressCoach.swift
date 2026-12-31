@@ -214,20 +214,28 @@ final class WatchStressCoach: NSObject, UNUserNotificationCenterDelegate, @unche
 
     // MARK: UNUserNotificationCenterDelegate
 
+    // The completion-handler forms, answered on the main thread (App/AlarmNotifications.swift).
+
     func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                didReceive response: UNNotificationResponse) async {
-        guard response.notification.request.content.categoryIdentifier == Self.category else { return }
-        if response.actionIdentifier == Self.actionLater {
-            UserDefaults.standard.set(Date().addingTimeInterval(2 * 3600).timeIntervalSince1970,
-                                      forKey: Self.snoozeKey)
-        } else if response.actionIdentifier != UNNotificationDismissActionIdentifier {
-            await MainActor.run { self.showBreathe = true }
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let ours = response.notification.request.content.categoryIdentifier == Self.category
+        let action = response.actionIdentifier
+        Task { @MainActor in
+            if ours && action == Self.actionLater {
+                UserDefaults.standard.set(Date().addingTimeInterval(2 * 3600).timeIntervalSince1970,
+                                          forKey: Self.snoozeKey)
+            } else if ours && action != UNNotificationDismissActionIdentifier {
+                self.showBreathe = true
+            }
+            completionHandler()
         }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                willPresent notification: UNNotification) async
-        -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler:
+                                    @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 }
