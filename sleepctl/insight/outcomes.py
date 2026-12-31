@@ -38,6 +38,13 @@ of the three continuity components (awakenings, time awake, efficiency), otherwi
 The two "against YOUR baseline" components use ``insight.baselines`` (the 90 nights before,
 never the night itself) and are left out until that baseline has 7 nights.
 
+Corrections by hand (2026-12-31). Each time you had to change the temperature yourself in the
+night (``insight.night_facts``; a burst of taps is one) takes ``HAND_POINTS`` off the night
+score, up to ``HAND_MAX``: 42 of the 48 awakenings on record came with a hand on the dial, and it
+is the one thing no sensor has to guess. It is a deduction, not a weighted component, so a night
+from before the record is scored exactly as it was. Not applied to ``THERMAL_WEIGHTS``: Autopilot
+already takes each hand change as its own evidence, with its direction.
+
 ``THERMAL_WEIGHTS`` is the same vector restricted to what the bed's overnight temperature can
 move (no time-to-fall-asleep, duration, nadir timing or stage minutes): Autopilot's reward.
 
@@ -60,7 +67,7 @@ import statistics
 from datetime import date, datetime, timedelta
 from typing import Callable, Dict, List, Optional
 
-from sleepctl.insight import baselines, tunables
+from sleepctl.insight import baselines, night_facts, tunables
 from sleepctl.learning import night_metrics as nm
 
 #: component -> (label, unit, weight, value scored 0, value scored 1, kind)
@@ -85,6 +92,8 @@ WEIGHTS: Dict[str, float] = {k: v[2] for k, v in COMPONENTS.items()}
 THERMAL_WEIGHTS: Dict[str, float] = {
     "awakenings_per_h": 0.30, "waso_min": 0.22, "efficiency": 0.15, "stable_sleep_frac": 0.08,
     "hr_nadir": 0.06, "hrv": 0.06, "comfort_band_frac": 0.08, "rating": 0.05}
+#: points off the night score per correction by hand, and the most a night can lose
+HAND_POINTS, HAND_MAX = 4.0, 12.0
 CONTINUITY = ("awakenings_per_h", "waso_min", "efficiency")
 CORE = CONTINUITY + ("hr_nadir", "hrv")
 MIN_CONTINUITY = 2
@@ -185,7 +194,7 @@ def signal_coverage(conn, night_date: str) -> Optional[float]:
 # ------------------------------------------------------------------ one night
 def _judge(d: str, vector: Dict[str, Optional[float]], sources: Dict[str, str],
            bases: Dict[str, baselines.Baseline], weights: Dict[str, float], which: str,
-           coverage_min: float, signal: Optional[float]) -> dict:
+           coverage_min: float, signal: Optional[float], by_hand: Optional[int] = None) -> dict:
     comps: Dict[str, dict] = {}
     for key, w in weights.items():
         s = component_score(key, vector.get(key), bases.get(key))
@@ -199,6 +208,10 @@ def _judge(d: str, vector: Dict[str, Optional[float]], sources: Dict[str, str],
     if have >= MIN_CONTINUITY:
         wsum = sum(c["weight"] for c in comps.values())
         score = round(100.0 * sum(c["weight"] * c["score"] for c in comps.values()) / wsum, 1)
+    off = 0.0
+    if score is not None and by_hand and which == "default":
+        off = min(HAND_MAX, HAND_POINTS * by_hand)
+        score = round(max(0.0, score - off), 1)
     # coverage: core components present x how far the source is trusted over the whole night
     core_w = sum(WEIGHTS[k] for k in CORE)
     present = sum(WEIGHTS[k] for k in CORE if vector.get(k) is not None)
@@ -212,7 +225,7 @@ def _judge(d: str, vector: Dict[str, Optional[float]], sources: Dict[str, str],
     quality = "good" if cov >= GOOD_COVERAGE else "partial" if cov >= coverage_min else "low"
     return {"date": d, "vector": {k: (None if vector.get(k) is None else round(vector[k], 3))
                                   for k in COMPONENTS},
-            "components": comps, "score": score,
+            "components": comps, "score": score, "hand_changes": by_hand, "hand_points_off": off,
             "coverage": {"score": cov, "quality": quality,
                          "components": round(present / core_w, 3), "reliability": round(rel, 3),
                          "signal": signal, "core_source": core_src, "threshold": coverage_min,
@@ -238,6 +251,8 @@ def table(conn, days: int = 90, today: Optional[date] = None,
     bio = _biomarkers(conn, hist_lo)
     ratings = _ratings(conn, lo)
     in_band = _in_band(conn, lo, comfort_band(conn))
+    by_hand = {d: f["hand_changes"] for d, f in night_facts.load(conn, lo).items()
+               if f.get("hand_changes") is not None}
     rel_keys = [k for k, v in COMPONENTS.items() if v[5] == "rel"]
     # one vector per night over the whole history (the relative components need it)
     vectors: Dict[str, dict] = {}
@@ -284,7 +299,7 @@ def table(conn, days: int = 90, today: Optional[date] = None,
                 signal = coverage_fn(conn, d)
             except Exception:
                 signal = None
-        out[d] = _judge(d, v, srcs[d], bases, weights, which, coverage_min, signal)
+        out[d] = _judge(d, v, srcs[d], bases, weights, which, coverage_min, signal, by_hand.get(d))
     return out
 
 
@@ -303,7 +318,7 @@ def night_outcomes(conn, night_date, weights: Optional[Dict[str, float]] = None,
     if got is not None:
         return got
     return {"date": d.isoformat(), "vector": {k: None for k in COMPONENTS}, "components": {},
-            "score": None,
+            "score": None, "hand_changes": None, "hand_points_off": 0.0,
             "coverage": {"score": 0.0, "quality": "low", "components": 0.0, "reliability": 0.0,
                          "signal": None, "core_source": None, "threshold": None,
                          "missing": list(CORE)},
