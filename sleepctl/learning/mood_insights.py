@@ -32,6 +32,9 @@ def _local(ts: str) -> Optional[datetime]:
 
 
 def _by_day(conn, metric: str, agg: str = "sum") -> Dict[str, float]:
+    from sleepctl.learning import workouts
+    if metric in workouts.METRICS and agg == "sum":
+        return workouts.by_day(conn, metric)
     vals: Dict[str, List[float]] = {}
     try:
         rows = conn.execute("SELECT ts, value FROM apple_health WHERE metric=?", (metric,)).fetchall()

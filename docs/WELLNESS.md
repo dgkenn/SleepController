@@ -119,3 +119,24 @@ nudges above; each switchable, `GET/PUT /day/nudges/config`; never during a slee
 Tests: `tests/test_nap_coach.py`, `tests/test_shower_timing.py`, `tests/test_work_air.py`,
 `tests/test_monthly_report.py`, `dashboard/api/tests/test_day_coach_api.py`,
 `ios/Tests/StressCheckTests.swift`.
+
+## The day, simpler (2026-12-31)
+
+- **Right now** (`ios/Shared/RightNow.swift`): one card on top of Today and the Watch, chosen on the
+  device from the last `/watch/today` and the clock: illness, a nap, last coffee, daylight, the focus
+  window, a heavy training week, the day's call; in the evening the recap, then "Get the bed ready"
+  (90 min before bed), then "Going to sleep". Away it never offers the bed. Everything else is one tap
+  away ("More for today", the Watch's "More today").
+- **Exercise, cleaned** (`sleepctl/learning/workouts.py`): every analysis reads workouts and exercise
+  minutes here. Two recordings overlapping for half of the shorter count once; a workout left running
+  ends where your heart rate came down; minutes asleep, or at a resting heart rate on a day with 90+,
+  are ignored. Nothing stored is changed.
+- **Training load** (`sleepctl/learning/training_load.py`, `day_plan.load`): the last 7 days' effort
+  (minutes weighted by heart rate) over your average week of the 4 before, and the split into easy /
+  moderate / hard. From 1.5x it rules out a Push day, and means Recover only when HRV is down too.
+- **Evening recap** (`sleepctl/learning/evening_recap.py`, `/watch/today` `recap`): what today means for
+  tonight and the bedtime to aim for. Pushed once, 2 to 3.5 h before bed, only when something matters
+  (switch `recap`). What your own nights have refuted is left out.
+- **Nearly home** (`ios/Shared/HeadingHome.swift`): a 3 km ring around the home you set. Coming back
+  after 20+ min, from 90 min before bedtime to 3 h after: a notification with Warm +3 / Cool −3, once
+  an evening. Never sets the bed by itself; no new permission.

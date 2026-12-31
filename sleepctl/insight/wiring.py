@@ -245,6 +245,9 @@ SHORT_SLEEP_MIN, DEBT_H = 390.0, 2.0
 
 
 def _health_since(conn, metric: str, lo: datetime, hi: datetime) -> List[tuple]:
+    from sleepctl.learning import workouts
+    if metric in workouts.METRICS:
+        return workouts.rows(conn, metric, lo, hi)
     try:
         rows = conn.execute("SELECT ts, value FROM apple_health WHERE metric = ? AND ts >= ?",
                             (metric, (lo - timedelta(days=1)).date().isoformat())).fetchall()

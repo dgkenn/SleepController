@@ -9,6 +9,8 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
     static let shared = HomePresence()
     private let manager = CLLocationManager()
     private let regionID = "sleepctl.home"
+    /// A wider ring around the same place: "nearly home" (Shared/HeadingHome.swift).
+    private let nearID = "sleepctl.near"
     private let radius: CLLocationDistance = 150
     private var pendingSetHome = false
 
@@ -31,6 +33,7 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
             DispatchQueue.main.async {
                 if let home {
                     self.manager.requestState(for: home)
+                    self.watchNear(home)      // homes set before the ring existed
                 } else if Store.shared.atHome != nil {
                     Store.shared.atHome = nil
                 }
@@ -51,8 +54,17 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
         }
     }
 
+    private func watchNear(_ home: CLRegion) {
+        guard let c = home as? CLCircularRegion,
+              !manager.monitoredRegions.contains(where: { $0.identifier == nearID }) else { return }
+        let ring = CLCircularRegion(center: c.center, radius: HeadingHome.ringMeters, identifier: nearID)
+        ring.notifyOnEntry = true
+        ring.notifyOnExit = false
+        manager.startMonitoring(for: ring)
+    }
+
     func clearHome() {
-        for r in manager.monitoredRegions where r.identifier == regionID {
+        for r in manager.monitoredRegions where r.identifier == regionID || r.identifier == nearID {
             manager.stopMonitoring(for: r)
         }
         Store.shared.atHome = nil
@@ -76,6 +88,7 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
         region.notifyOnEntry = true
         region.notifyOnExit = true
         m.startMonitoring(for: region)
+        watchNear(region)
         report(atHome: true)
     }
 
@@ -83,10 +96,16 @@ final class HomePresence: NSObject, CLLocationManagerDelegate, @unchecked Sendab
 
     func locationManager(_ m: CLLocationManager, didEnterRegion region: CLRegion) {
         if region.identifier == regionID { report(atHome: true) }
+        if region.identifier == regionID || region.identifier == nearID {
+            Task { await HeadingHomeOffer.comingHome() }
+        }
     }
 
     func locationManager(_ m: CLLocationManager, didExitRegion region: CLRegion) {
-        if region.identifier == regionID { report(atHome: false) }
+        if region.identifier == regionID {
+            HeadingHomeOffer.leftHome()
+            report(atHome: false)
+        }
     }
 
     /// The answer to `requestState` at launch: kept for the address choice, not sent to the box

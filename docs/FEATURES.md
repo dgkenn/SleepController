@@ -189,3 +189,10 @@ the UI tests).
 | Insight feed: every module's findings ranked, de-duplicated, dismissible (`GET /insights/feed`, `POST /insights/feed/{id}/dismiss`), and the one thing for Home (`GET /insights/now`) | box, iPhone | `INSIGHT_SPINE.md` (D) | same |
 | Closed loop: the strongest confirmed driver is offered as a 2-week experiment (generic `change_<factor>` template); its result is published and fed back as a confirmed / refuted effect | box, iPhone | `INSIGHT_SPINE.md` (E) | same |
 | Readiness and day plan name the markers that moved the call (`drivers`); illness watch gains supporting signals; `/watch/today` gains `attention` and `tonight.suggested_bed` / `regularity_note`; the doctor report gains the breathing markers; `GET /tonight/context` (advisory: tonight's factors, confirmed effects, a controller-neutral adjustment) | box, Watch, iPhone | `INSIGHT_SPINE.md` (F) | same |
+
+## Added 2026-12-31: a simpler day
+
+| What | Where | Tests |
+|---|---|---|
+| "Right now" card, everything else one tap away; training load; evening recap; nearly-home preheat offer; exercise data cleaned (`WELLNESS.md`, "The day, simpler") | Today tab, Watch, box | `tests/test_workouts_clean.py`, `dashboard/api/tests/test_day_coach_api.py`, `ios/Tests/RightNowTests.swift` |
+| Off means off: a switch-off is retried until the bed reads off (`BED_CONTROL.md`) | box, iPhone | `dashboard/api/tests/test_off_owed.py` |

@@ -101,6 +101,10 @@ CATALOG: tuple = (
      "store": ("day", "alcohol"), "tags": ("sleepctl-day-alcohol",),
      "why": "On an evening you log a drink, once the bed has enough of your own nights to say "
             "what it usually does to them."},
+    {"key": "recap", "group": "coaching", "fresh_h": 2, "title": "What today means for tonight",
+     "store": ("day", "recap"), "tags": ("sleepctl-day-recap",),
+     "why": "About three hours before bed, only when something you did today matters: one line "
+            "and the bedtime to aim for."},
     {"key": "illness", "group": "health", "title": "You may be getting ill",
      "tags": ("sleepctl-illness",),
      "why": "Your overnight heart rate, breathing or wrist temperature moved away from your "

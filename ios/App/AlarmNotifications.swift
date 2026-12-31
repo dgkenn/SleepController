@@ -34,6 +34,7 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
         // + the check-ins: each question's answers are its buttons (CheckinNotifications.swift)
         var all = CheckinNotifications.categories()
         all.insert(cat)
+        all.insert(HeadingHomeOffer.categoryForButtons())
         center.setNotificationCategories(all)
     }
 
@@ -194,6 +195,7 @@ final class AlarmNotifications: NSObject, UNUserNotificationCenterDelegate, @unc
                                                             trigger: nil))
             }
         default:
+            if await HeadingHomeOffer.handle(response.actionIdentifier) { return }
             // a check-in's answer (Poor / OK / Great, Too cold / Too warm, drinks, ...)
             _ = await CheckinNotifications.shared.handle(actionIdentifier: response.actionIdentifier)
         }

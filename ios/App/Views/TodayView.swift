@@ -1,59 +1,40 @@
 import SwiftUI
 
-/// Today: log what affects tonight in one tap (the bar on top), then the day's cards, each
-/// leading with one sentence; numbers and detail sit behind it. Logs go to Apple Health and on
-/// to the box's analysis (App/QuickLogger.swift).
+/// Today: the one thing worth doing right now, one-tap logging, and everything else one tap
+/// away (App/Views/RightNowViews.swift). Logs go to Apple Health and on to the box's analysis
+/// (App/QuickLogger.swift).
 struct TodayView: View {
-    @State private var clock: CircadianModelView?
-    @State private var showClock = false
-
     var body: some View {
         let _ = PerfProbe.render("TodayView")
         NavigationStack {
             Form {
-                BriefSection()
+                RightNowSection()
                 Section {
                     QuickLogBar()
                 } header: { Text("Log it") } footer: {
                     Text("Saved to Apple Health and counted in tonight's sleep. A meal after 9 pm counts as a late meal.")
                 }
                 Section {
-                    CaffeineTodayRow()
-                }
-                MovementTargetSection()
-                Section { DaylightCard(); MealTimingCard() }
-                    .listRowBackground(Color.clear)
-                DayCoachSections()
+                    NavigationLink("Your day") { YourDayView() }
+                        .accessibilityIdentifier("today.day")
+                    NavigationLink("Coffee, light and meals") { IntakeAndLightView() }
+                        .accessibilityIdentifier("today.intake")
+                    NavigationLink("Movement and training") { MoveAndTrainView() }
+                        .accessibilityIdentifier("today.move")
+                    NavigationLink("Nap, shower and air") { NapAndShowerView() }
+                        .accessibilityIdentifier("today.rest")
+                    NavigationLink("Body clock") { BodyClockView() }
+                        .accessibilityIdentifier("today.clock")
+                } header: { Text("More for today") }
                 Section {
-                    if let line = PlainWords.bodyClock(sleepyFrom: clock?.dlmoClock,
-                                                       naturalWake: clock?.naturalWakeClock) {
-                        Text(line).font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
-                        DisclosureGroup("The details", isExpanded: $showClock) {
-                            LabeledContent("Melatonin starts rising", value: clock?.dlmoClock ?? "–")
-                            LabeledContent("Body temperature lowest", value: clock?.cbtminClock ?? "–")
-                            LabeledContent("Natural wake-up", value: clock?.naturalWakeClock ?? "–")
-                            Text("Worked out once a day from your nights and your daylight.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        .accessibilityIdentifier("today.clock.details")
-                    } else {
-                        Text("Your body clock shows here after a week of nights and daylight from Health.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
                     NavigationLink("Plan a trip or a schedule change") { TravelView() }
                     NavigationLink("Your experiments") { ExperimentsView() }
-                } header: { Text("Body clock") }
-                Section {
                     NavigationLink("Pulse check (60 s, fingertip)") { PulseCheckView() }
-                } header: { Text("Morning check") } footer: {
-                    Text("Optional. The stand test runs by itself when you get out of bed with the Watch on.")
+                    NavigationLink("Apple Health sync") { HealthView() }
                 }
-                Section { NavigationLink("Apple Health sync") { HealthView() } }
             }
             .nightBackground()
             .navigationTitle("Today")
-            .task { clock = try? await APIClient.shared.bodyClock() }
         }
     }
 }

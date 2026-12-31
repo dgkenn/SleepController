@@ -113,6 +113,10 @@ public enum LocalNotify {
         key: "alarm_local", group: "bed", title: "Alarm on this phone",
         why: "At your wake time, with Snooze and I'm awake buttons on the lock screen. The bed wakes you either way.",
         defaultsKey: "notify.alarm", defaultOn: true, urgent: true)
+    public static let headingHome = LocalNotifyKind(
+        key: "heading_home", group: "bed", title: "Nearly home near bedtime",
+        why: "Offers to warm or cool the bed before you get in. Needs \"This is home\" in Settings.",
+        defaultsKey: "notify.headingHome", defaultOn: true)
     public static let moveBreaks = LocalNotifyKind(
         key: "move_breaks", group: "coaching", title: "Time to move",
         why: "After about 50 minutes sitting still. Not in meetings, in the evening or at night.",
@@ -138,7 +142,7 @@ public enum LocalNotify {
         why: "About two hours before bed: drinks, last meal, stress. Three taps, no typing.",
         defaultsKey: "notify.checkin.evening", defaultOn: true)
 
-    public static let all: [LocalNotifyKind] = [alarm, moveBreaks, mealWalk, coffeeCheck, workAir,
+    public static let all: [LocalNotifyKind] = [alarm, headingHome, moveBreaks, mealWalk, coffeeCheck, workAir,
                                                morningCheckin, eveningCheckin]
 
     public static func kinds(in group: String) -> [LocalNotifyKind] {

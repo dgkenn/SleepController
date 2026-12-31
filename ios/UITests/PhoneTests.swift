@@ -240,6 +240,29 @@ final class PhoneScreensTests: CrawlTestCase {
               here: { [unowned self] in self.app.navigationBars["Today"].exists })
     }
 
+    private func crawlToday(_ row: String, _ title: String) {
+        crawl(title, open: { [unowned self] in
+            launch(); tab("Today")
+            tapScrolling(row, opened: { self.app.navigationBars[title].exists })
+        }, here: { [unowned self] in self.app.navigationBars[title].exists })
+    }
+
+    func testTodayYourDay() { crawlToday("today.day", "Your day") }
+    func testTodayIntake() { crawlToday("today.intake", "Coffee, light and meals") }
+    func testTodayMove() { crawlToday("today.move", "Movement and training") }
+    func testTodayRest() { crawlToday("today.rest", "Nap, shower and air") }
+    func testTodayClock() { crawlToday("today.clock", "Body clock") }
+
+    /// The Right now card says something at every part of the day.
+    func testRightNowThroughTheDay() {
+        for h in [8.0, 13.0, 19.0, 22.0] {
+            launch(localHour: h)
+            tab("Today")
+            let title = app.descendants(matching: .any).matching(identifier: "now.title").firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 40), "\(h): " + describeScreen())
+        }
+    }
+
     func testTravel() {
         crawl("Travel", open: { [unowned self] in
             launch(); tab("Today")

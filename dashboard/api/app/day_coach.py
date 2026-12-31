@@ -38,7 +38,8 @@ router = APIRouter(route_class=StrictJSONRoute)
 
 CONFIG_KV = "day_nudges_config"
 SENT_KV = "day_nudges_sent"
-KINDS = ("nap", "shower", "monthly", "alcohol")
+KINDS = ("nap", "shower", "monthly", "alcohol", "recap")
+RECAP_BEFORE_BED_MIN = (120, 210)     # before the evening check-in (2 h) and the wind-down
 NAP_NUDGE_HOURS = ((12, 0), (14, 30))
 MONTHLY_NUDGE_HOURS = (9, 20)
 WORK_ROOM = "work"
@@ -190,6 +191,28 @@ def _alcohol_nudge(repo, now: datetime, sent: dict) -> Optional[dict]:
         return None
 
 
+def _recap_nudge(repo, now: datetime, audit: dict) -> Optional[dict]:
+    """What today means for tonight, about 3 h before bed. Only when there is something to act
+    on: an ordinary day sends nothing. Never raises."""
+    try:
+        from app import day_features
+        from sleepctl.learning.day_plan import evening_min
+        bed = evening_min((audit.get("tonight") or {}).get("in_bed_by"))
+        if bed is None:
+            return None
+        at = now.hour * 60 + now.minute + (1440 if now.hour < 12 else 0)
+        if not RECAP_BEFORE_BED_MIN[0] <= bed - at <= RECAP_BEFORE_BED_MIN[1]:
+            return None
+        ill = (day_features.illness_view(repo, audit, now) or {}).get("level")
+        r = day_features.recap(repo, audit, now, illness_level=ill)
+        if r["quiet"]:
+            return None
+        return {"kind": "recap", "title": "Tonight", "body": r["text"],
+                "why": "From what you logged and did today."}
+    except Exception:
+        return None
+
+
 def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
     """``[{"kind", "key", "title", "body"}]`` due now (local naive ``now``), not yet sent."""
     now = now or datetime.now()
@@ -219,6 +242,11 @@ def due_day_nudges(repo, now: Optional[datetime] = None) -> list:
                         "body": f"A warm shower or bath now (104-108 °F, 10+ min) helps you fall "
                                 f"asleep faster; you're in bed by {p.get('in_bed_by')}.",
                         "why": "Timed 1-2 hours before tonight's bedtime (a schedule reminder)."})
+    if cfg["recap"] and sent.get("recap") != evening and (now.hour >= 17 or now.hour < 3):
+        audit = _audit(repo) if audit is None else audit
+        n = _recap_nudge(repo, now, audit)
+        if n:
+            out.append({**n, "key": evening})
     if cfg["alcohol"] and sent.get("alcohol") != today:
         n = _alcohol_nudge(repo, now, sent)
         if n:
@@ -319,6 +347,7 @@ class DayNudgesBody(BaseModel):
     shower: bool | None = None
     monthly: bool | None = None
     alcohol: bool | None = None
+    recap: bool | None = None
 
 
 @router.get("/day/nudges/config")

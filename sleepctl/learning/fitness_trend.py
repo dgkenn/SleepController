@@ -225,7 +225,10 @@ def _rows(conn, metric: str, lo: datetime, hi: datetime) -> List[Tuple[datetime,
 
 def workout_recoveries(conn, lo: datetime, hi: datetime) -> List[WorkoutRecovery]:
     """Every workout of ``MIN_WORKOUT_MIN``+ between ``lo`` and ``hi`` with a recovery value."""
-    workouts = _rows(conn, "workout_minutes", lo, hi)
+    from sleepctl.learning import workouts as wk
+    workouts = [(t.astimezone(), v) for t, v in
+                wk.rows(conn, "workout_minutes", lo.astimezone().replace(tzinfo=None),
+                        hi.astimezone().replace(tzinfo=None))]
     apple = _rows(conn, "heart_rate_recovery", lo, hi + timedelta(hours=1))
     out: List[WorkoutRecovery] = []
     for start, minutes in workouts:

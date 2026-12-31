@@ -103,14 +103,18 @@ def late_exertion(conn) -> Dict[str, int]:
     seen: set = set()
     late_effort: Dict[str, float] = {}
     late_ex: Dict[str, float] = {}
+    from sleepctl.learning import workouts
+    seen.update(workouts.by_day(conn, "apple_exercise_time"))    # thrown out is 0, not missing
     for metric in ("physical_effort", "apple_exercise_time"):
-        try:
-            rows = conn.execute("SELECT ts, value FROM apple_health WHERE metric = ?",
-                                (metric,)).fetchall()
-        except Exception:
-            rows = []
-        for ts, v in rows:
-            d, f = nm.parse_local(ts), nm.finite(v)
+        if metric == "apple_exercise_time":
+            rows = workouts.minutes(conn)
+        else:
+            try:
+                rows = [(nm.parse_local(ts), nm.finite(v)) for ts, v in conn.execute(
+                    "SELECT ts, value FROM apple_health WHERE metric = ?", (metric,)).fetchall()]
+            except Exception:
+                rows = []
+        for d, f in rows:
             if d is None or f is None:
                 continue
             k = d.date().isoformat()
