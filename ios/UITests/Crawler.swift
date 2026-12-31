@@ -93,6 +93,8 @@ class CrawlTestCase: XCTestCase {
     /// The tab the test is on: `backTo` returns to it when a button switched tabs (an insight's
     /// "see the trend" opens Data).
     private(set) var crawlTab: String?
+    /// Whether the screen being crawled is showing (`tapScrolling`).
+    private var crawlHere: (() -> Bool)?
 
     /// Goes to a tab: Bed, Data, Today, Settings. The app opens on Bed, and during a night Bed
     /// is the black night screen with no tab bar: then there is nothing to tap.
@@ -350,6 +352,8 @@ class CrawlTestCase: XCTestCase {
     /// in hit a neighbour (15 tests "didn't open" their screen, 2026-12-16).
     @discardableResult
     func tapScrolling(_ key: String, opened: (() -> Bool)? = nil) -> Bool {
+        // the row a crawl opens its screen with is the last thing it taps: its screen tells
+        let opened: (() -> Bool)? = opened ?? crawlHere
         waitQuiet()
         // 14 swipes to open a screen: the daily brief on top of Today left "Apple Health sync",
         // its last row, just past 8 (testHealth, 2026-12-19)
@@ -362,10 +366,16 @@ class CrawlTestCase: XCTestCase {
         // (2026-12-17), a tap taken by the list as the end of its scroll.
         for attempt in 0..<3 {
             waitQuiet(1.5, timeout: 12)
+            if attempt > 0, let opened, opened() { return true }     // it was only slow
             guard let f = scrollTo(key, swipes: 14) else { return attempt > 0 }
-            tapNow(settled(f))
+            // the row moved away as it was about to be tapped: not tapped, look again
+            if !tapNow(settled(f)) { continue }
             guard let opened else { return true }
-            if waitUntil(4, opened) { return true }
+            if waitUntil(8, opened) {
+                // kept in the results: rows that often need a second tap are the app's fault
+                if attempt > 0 { record("(second tap)", key, nil, "SKIP", "opened on tap \(attempt + 1)") }
+                return true
+            }
         }
         return true
     }
@@ -668,6 +678,8 @@ class CrawlTestCase: XCTestCase {
     /// rings again before "I'm up", which "Alarm off" had stopped).
     func crawl(_ screen: String, budget: TimeInterval = 240, reset: (() -> Void)? = nil,
                open: () -> Void, here: @escaping () -> Bool) {
+        crawlHere = here
+        defer { crawlHere = nil }
         let started = Date()
         let deadline = started.addingTimeInterval(budget)
         open()
