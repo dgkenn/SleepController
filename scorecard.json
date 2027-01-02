@@ -1,0 +1,138 @@
+{
+  "available": true,
+  "changes": [
+    {
+      "date": "2026-12-31",
+      "text": "Training load, evening recap and cleaner exercise data"
+    },
+    {
+      "date": "2026-12-31",
+      "text": "Sleep staging learns from the bed's own signals; a night you mark can be left out"
+    },
+    {
+      "date": "2026-12-31",
+      "text": "Weekly scorecard, tonight's check, and look-ahead steering (watching only until proven)"
+    }
+  ],
+  "freeze": {
+    "from": "2027-01-01",
+    "on": true,
+    "text": "No new features until 15 January, only fixes, so a change in these numbers means something.",
+    "to": "2027-01-15"
+  },
+  "headline": "Better: awakenings and time asleep.",
+  "items": [
+    {
+      "before": null,
+      "change": "new",
+      "key": "bed_obeyed",
+      "label": "Bed did what you asked",
+      "nights": 6,
+      "text": "15 of 20 changes, 6 slowly",
+      "unit": "%",
+      "value": 75.0
+    },
+    {
+      "before": null,
+      "change": "new",
+      "key": "hand_changes",
+      "label": "Changes by hand",
+      "nights": 6,
+      "text": "6 nights",
+      "unit": "a night",
+      "value": 3.2
+    },
+    {
+      "before": 6.3,
+      "change": "better",
+      "key": "awakenings",
+      "label": "Awakenings",
+      "nights": 6,
+      "text": "6 nights",
+      "unit": "a night",
+      "value": 5.0
+    },
+    {
+      "before": 423.8,
+      "change": "better",
+      "key": "sleep_min",
+      "label": "Time asleep",
+      "nights": 6,
+      "text": "6 nights",
+      "unit": "min",
+      "value": 532.5
+    },
+    {
+      "before": null,
+      "change": "new",
+      "key": "rested",
+      "label": "How rested you felt",
+      "nights": 0,
+      "text": "not enough nights yet",
+      "unit": "/10",
+      "value": null
+    },
+    {
+      "before": null,
+      "change": "new",
+      "key": "heart_rate_nights",
+      "label": "Nights with a heart rate",
+      "nights": 6,
+      "text": "4 of 6 nights",
+      "unit": "%",
+      "value": 66.7
+    }
+  ],
+  "week": {
+    "from": "2026-12-25",
+    "nights": 6,
+    "to": "2026-12-31"
+  },
+  "weeks": [
+    {
+      "from": "2026-11-20",
+      "values": {
+        "awakenings": 6.2,
+        "sleep_min": 420.0
+      }
+    },
+    {
+      "from": "2026-11-27",
+      "values": {
+        "awakenings": 10.3,
+        "sleep_min": 351.5
+      }
+    },
+    {
+      "from": "2026-12-04",
+      "values": {
+        "awakenings": 3.4,
+        "sleep_min": 414.3
+      }
+    },
+    {
+      "from": "2026-12-11",
+      "values": {
+        "awakenings": 5.4,
+        "sleep_min": 416.1
+      }
+    },
+    {
+      "from": "2026-12-18",
+      "values": {
+        "awakenings": 6.0,
+        "sleep_min": 513.5
+      }
+    },
+    {
+      "from": "2026-12-25",
+      "values": {
+        "awakenings": 5.0,
+        "bed_obeyed": 75.0,
+        "hand_changes": 3.2,
+        "heart_rate_nights": 66.7,
+        "sleep_min": 532.5
+      }
+    }
+  ]
+}
